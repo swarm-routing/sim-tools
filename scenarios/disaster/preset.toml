@@ -6,8 +6,8 @@
 # swarm-routing/AntHocNet docs/benchmarks/scenarios/disaster.md and
 # tools/bench/disaster_scene.py (GPL-2.0-only docs, MIT OR GPL-2.0-only script;
 # AntHocNet #580). The scene is fixtures/, written by
-# `python3 -m ns3_tool.disaster_scene gen --seed 1` (python/tests/test_disaster_scene.py
-# holds them equal). Format: scenarios/README.md.
+# `python3 -m ns3_tool.disaster_scene gen --out scenarios/disaster/fixtures --seed 1`
+# (python/tests/test_disaster_scene.py holds them equal). Format: scenarios/README.md.
 schema = 1
 family = "disaster"
 title = "Disaster area: responders by role around a walled incident site"

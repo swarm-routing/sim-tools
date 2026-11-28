@@ -147,7 +147,11 @@ checks the buildings against the field: 20 of 47 nodes start indoors.
 |---|---|---|---|---|
 | **disaster-arm** | regression | the scene at `--time=300 --runs=2`, arms `aodv`, `olsr` | Each native stock arm routes on the walled scene. AntHocNet measured AODV 68.7 % and OLSR 63.1 %. | `disaster_arm_pdr_min = 50.0` |
 
+Run the anchor cell into `disaster-arm.txt`, in the ns-3 tree (`F` is the
+checkout's `scenarios/disaster/fixtures`, absolute), then judge it:
+
 ```bash
+cd /opt/ns-3 && ./ns3 run "routing-compare --scenario=disaster --traceFile=$F/disaster.ns2 --flowsFile=$F/disaster.flows --buildings=$(cat $F/disaster.buildings) --time=300 --runs=2 --protocols=aodv,olsr" > disaster-arm.txt
 ns3-scenario-check results disaster-arm.txt \
   --anchors scenarios/disaster/anchors.toml --anchor disaster-arm --anchor-arms aodv,olsr
 ```
@@ -170,7 +174,8 @@ them here and in `anchors.toml`'s `margin`, not as floors.
   partition, which only a store-carry-forward (DTN) arm can close
   (AntHocNet #727).
 - **One scene seed.** Every cell replays the same scene (seed 1), so the
-  harness seeds vary the radio and the flows' timing, not the motion. A
+  harness seeds vary the radio and routing randomness, not the motion or
+  the flow start times, which come from `disaster.flows`. A
   second scene is `disaster_scene gen --seed 2`: a new cell, not a seed of
   this one.
 - **Pass the buildings exactly.** `--buildings` must name the same
