@@ -19,7 +19,10 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
 
 Every GitHub command takes `--repo owner/name` (default: the plan's `repo`)
 and `--workflow FILE` (default: the plan's `workflow`, else
-benchmark-cell.yml): the repository's thin caller of the reusable cell. State
+benchmark-cell.yml): the repository's thin caller of the reusable cell, and
+`--dispatcher gh|rest` (default $NS3_CAMPAIGN_DISPATCHER, else gh): `gh api`,
+or the same calls through urllib with GH_TOKEN/GITHUB_TOKEN for a session
+that may not run gh (`rest_api`, #435; campaign.py's docstring). State
 (pins, dispatch date, the label -> run id log `runs.tsv`, downloaded
 artifacts) lives in `--work`, default .campaign/<generation>/, so `dispatch`
 is resumable: it dispatches until the cap and exits, and is re-run until every
@@ -200,6 +203,7 @@ Plans are YAML (PyYAML, imported only for a .yaml/.yml plan), TOML or JSON.
 import argparse
 import base64
 import datetime
+import http.client
 import json
 import os
 import re
@@ -208,6 +212,8 @@ import sys
 import tempfile
 import time
 import tomllib
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -241,6 +247,11 @@ DEP_RE = re.compile(
 )
 MODULES_RE = re.compile(r"^\s*modules:\s*(\S.*?)\s*$", re.M)
 POLL = float(os.environ.get("NS3_TOOL_POLL", "15"))  # seconds between GitHub polls
+# How GitHub is reached (#435): `gh api`, or the REST API through urllib for a
+# session that may not run gh. campaign.py reads the same setting.
+DISPATCHERS = ("gh", "rest")
+DISPATCHER = os.environ.get("NS3_CAMPAIGN_DISPATCHER") or "gh"
+JQ_RE = re.compile(r"(\.[A-Za-z_][A-Za-z0-9_]*)+")  # the only --jq the rest dispatcher reads
 # What `isolates:` may name (#89), and what else may differ with it.
 ISOLATES = {"image": {"image"}, "ns3": {"ns3", "image"}, "source_sha": {"source_sha", "image"},
             "args": {"args"}}  # fmt: skip
@@ -796,6 +807,8 @@ def check_confounds(plan, rows):
 
 
 def gh(*args, stdin=None, binary=False):
+    if DISPATCHER == "rest":
+        return rest_api(*args, stdin=stdin, binary=binary)
     p = subprocess.run(
         ["gh", "api", *args], input=stdin, capture_output=True, text=not binary, check=False
     )
@@ -803,6 +816,110 @@ def gh(*args, stdin=None, binary=False):
         err = p.stderr if not binary else p.stderr.decode(errors="replace")
         raise RuntimeError(f"gh api {args[0]}: {err.strip()}")
     return p.stdout
+
+
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect with the same method and body (a renamed repository
+    answers a dispatch with 307), and never carry the token to another host
+    (an artifact zip redirects to blob storage), as gh does."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(req.full_url).scheme == "https" and (
+            urllib.parse.urlsplit(newurl).scheme != "https"
+        ):  # never the path, body or token over cleartext
+            raise RuntimeError(f"rest dispatcher: refusing a redirect off https, to {newurl}")
+        method = "GET" if code == 303 else req.get_method()
+        data = None if method in ("GET", "HEAD") else req.data
+        drop = {"host", "content-length"} | (set() if data is not None else {"content-type"})
+        if urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            drop.add("authorization")
+        hdrs = {k: v for k, v in req.header_items() if k.lower() not in drop}
+        return urllib.request.Request(newurl, data=data, headers=hdrs, method=method)
+
+
+def rest_api(*args, stdin=None, binary=False):
+    """`gh api ARGS` sent through urllib (--dispatcher rest, #435): the same
+    output, so every caller of gh() is unchanged. It reads only the arguments
+    this tool passes (the path, -X, --input -, -f k=v, --jq .a.b) and raises on
+    any other. $GITHUB_API_URL (default https://api.github.com); the token is
+    GH_TOKEN, else GITHUB_TOKEN (gh's order), and none is sent when neither is
+    set."""
+    path, method, body, fields, jq = None, None, None, {}, None
+    it = iter(args)
+    for x in it:
+        if x == "-X":
+            method = next(it)
+        elif x == "--input":
+            if next(it) != "-":
+                raise RuntimeError(f"rest dispatcher: only --input - is read, in {args}")
+            body = stdin.encode() if isinstance(stdin, str) else stdin
+        elif x == "-f":
+            k, _, v = next(it).partition("=")
+            fields[k] = v
+        elif x == "--jq":
+            jq = next(it)
+            if not JQ_RE.fullmatch(jq):
+                raise RuntimeError(f"rest dispatcher: --jq {jq!r} is not a plain .a.b path")
+        elif x.startswith("-") or path is not None:
+            raise RuntimeError(f"rest dispatcher: unsupported gh api argument {x!r} in {args}")
+        else:
+            path = x
+    if path is None:
+        raise RuntimeError(f"rest dispatcher: no path in {args}")
+    if fields:
+        body = json.dumps(fields).encode()
+    method = method or ("POST" if body is not None else "GET")
+    base = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "ns3-campaign",
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    url = f"{base.rstrip('/')}/{path.lstrip('/')}"
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    opener = urllib.request.build_opener(_Redirect())
+    try:
+        with opener.open(req, timeout=120) as r:
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        try:  # a truncated error body still raises with its status code
+            detail = e.read().decode(errors="replace")
+        except (http.client.HTTPException, OSError) as r:
+            detail = repr(r)
+        try:
+            detail = json.loads(detail).get("message", detail)
+        except (ValueError, AttributeError):
+            pass
+        raise RuntimeError(f"rest {method} {path}: HTTP {e.code}: {e.reason} ({detail})") from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"rest {method} {path}: {e.reason}") from None
+    except (http.client.HTTPException, OSError) as e:  # a short read, a reset, a timeout
+        raise RuntimeError(f"rest {method} {path}: {e!r}") from None
+    if binary:
+        return data
+    text = data.decode()
+    if jq is None:
+        return text
+    value = json.loads(text)
+    for k in jq.split(".")[1:]:
+        value = value.get(k) if isinstance(value, dict) else None
+    return (value if isinstance(value, str) else json.dumps(value)) + "\n"
+
+
+def add_dispatcher(s):
+    """The --dispatcher option of a command that reaches GitHub."""
+    s.add_argument(
+        "--dispatcher",
+        default=os.environ.get("NS3_CAMPAIGN_DISPATCHER") or "gh",  # checked by set_dispatcher
+        help="how GitHub is reached: gh (`gh api`, the default) or rest (the REST API "
+        "through urllib with GH_TOKEN or GITHUB_TOKEN, for a session that may not run gh); "
+        "default $NS3_CAMPAIGN_DISPATCHER, else gh",
+    )
 
 
 def target(plan, a):
@@ -1431,6 +1548,7 @@ def main(argv=None):
         s.add_argument("plan")
         s.add_argument("--arm", help="only this arm's jobs")
         if name in ("dispatch", "status", "collect"):
+            add_dispatcher(s)
             s.add_argument("--work", help="state directory (default .campaign/<generation>)")
             s.add_argument(
                 "--repo",
@@ -1486,7 +1604,18 @@ def main(argv=None):
         if name == "verdicts":
             s.add_argument("--dir", required=True, help="the directory collect wrote")
     a = p.parse_args(argv)
+    set_dispatcher(getattr(a, "dispatcher", None))
     COMMANDS[a.cmd](load_plan(a.plan), a)
+
+
+def set_dispatcher(name):
+    """Use `name` (gh or rest) for every GitHub call; None keeps the current one."""
+    global DISPATCHER
+    if name is None:
+        return
+    if name not in DISPATCHERS:
+        sys.exit(f"--dispatcher / NS3_CAMPAIGN_DISPATCHER: {name!r} is not one of {DISPATCHERS}")
+    DISPATCHER = name
 
 
 if __name__ == "__main__":

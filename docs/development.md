@@ -20,7 +20,7 @@ request. The rules a change must keep are in [AGENTS.md](../AGENTS.md)
 | Docker | any recent; about 4 GB free for the debug image | the harness module |
 | ruff | 0.17.1 | Python lint and format |
 | PyYAML | 6.0.3 (optional) | only to read a `.yaml` plan, and one corpus test |
-| GitHub CLI `gh`, logged in | any recent | only `ns3-campaign build`/`dispatch`/`status`/`collect` |
+| GitHub CLI `gh`, logged in | any recent | only `ns3-campaign build`/`dispatch`/`status`/`collect` (or `--dispatcher rest` with `GH_TOKEN`/`GITHUB_TOKEN`, no `gh`) |
 
 The Python package uses the standard library only. You do not install ns-3:
 the harness builds inside the org's prebuilt image
@@ -112,7 +112,11 @@ ns3-campaign plan campaigns/anthocnet-aodv-smoke.toml   # offline: the image and
 `ns3-campaign build`, `dispatch`, `status` and `collect` run the plan on
 GitHub Actions through `campaign-image.yml` (one image per plan) and
 `campaign-cell.yml` (one cell, pulled by digest); they need `gh` and write
-access to the repository. The plan format is the docstring of
+access to the repository. Where `gh api` cannot run (an agent session that
+may use `gh` only for search), `--dispatcher rest` (or
+`NS3_CAMPAIGN_DISPATCHER=rest`) sends the same calls to the REST API with
+the standard library, authenticated by `GH_TOKEN`, else `GITHUB_TOKEN`
+(#435); `campaign.py`'s docstring says how. The plan format is the docstring of
 `python/ns3_tool/campaign.py`. Once `collect` has recorded `##PERF##`
 samples, `plan` also prints the estimated runner-minutes and elapsed time per
 arm and in total, and `dispatch --budget-minutes N` refuses a larger estimate
@@ -191,4 +195,6 @@ approval step (the `release` environment is ungated). A release ships the
 - **Docker on Apple silicon is slow or fails with an exec format error.** The
   `ns3-dev` images are `linux/amd64` only; `make shell PLATFORM=linux/amd64`.
 - **`ns3-campaign dispatch` is refused.** It dispatches workflows in a
-  repository, so it needs `gh` logged in with write access there.
+  repository, so it needs `gh` logged in with write access there (with
+  `--dispatcher rest`: a token with write access in `GH_TOKEN` or
+  `GITHUB_TOKEN`).

@@ -27,6 +27,24 @@ reusable-benchmark-cell.yml, pinned to the plan's source_sha and image (#81);
 a change test that is never published may name the image by tag with
 `rolling_image: true`, resolved to one digest per campaign (change_plan.py).
 
+GitHub (#435): `plan`, `build`, `dispatch`, `status` and `collect` (and a
+change-test plan's `dispatch`, `status` and `collect`) reach GitHub through
+one seam, `gh()`. `--dispatcher gh` (the default) runs `gh api`;
+`--dispatcher rest` sends the same calls to the REST API through urllib, for
+an agent session that may not run `gh api` (change_plan.rest_api: the token
+is GH_TOKEN, else GITHUB_TOKEN; GITHUB_API_URL overrides
+https://api.github.com; a redirect to another host, an artifact zip, never
+carries the token). NS3_CAMPAIGN_DISPATCHER=rest makes it the default. Nothing
+above the seam changes: state.json, the run logs, keys, reuse and freeze are
+the same either way. A worker runs a campaign with
+
+    export NS3_CAMPAIGN_DISPATCHER=rest NS3_TOOL_REPO=swarm-routing/sim-tools
+    ns3-campaign build PLAN && ns3-campaign dispatch PLAN --wait
+    ns3-campaign status PLAN && ns3-campaign collect PLAN --out RUNS_ROOT
+
+(NS3_TOOL_REPO: a session's proxy may refuse the repository's old name,
+which the default still names).
+
 State (the image, the dispatch date, the label -> run id log, downloaded
 artifacts) lives in --work, default .campaign/<name>/, so every command is
 resumable: `dispatch` dispatches until the cap and exits, and is re-run until
@@ -444,6 +462,8 @@ def key_of_text(text):
 
 
 def gh(*args, stdin=None, binary=False):
+    if change_plan.DISPATCHER == "rest":  # --dispatcher rest (#435): one setting for both
+        return change_plan.rest_api(*args, stdin=stdin, binary=binary)
     p = subprocess.run(
         ["gh", "api", *args], input=stdin, capture_output=True, text=not binary, check=False
     )
@@ -1276,6 +1296,8 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("plan")
         s.add_argument("--work", help="state directory (default .campaign/<name>)")
+        if name in ("plan", "build", "dispatch", "status", "collect"):
+            change_plan.add_dispatcher(s)
         if name == "stage":
             s.add_argument("--root", default=".stage")
         if name == "build":
@@ -1318,6 +1340,7 @@ def main(argv=None):
         if name == "verdicts":
             s.add_argument("--dir", required=True, help="the run directory collect wrote")
     a = p.parse_args(argv)
+    change_plan.set_dispatcher(getattr(a, "dispatcher", None))
     COMMANDS[a.cmd](load_plan(a.plan), a)
 
 
