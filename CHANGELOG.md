@@ -1,3 +1,25 @@
+## v1.2.0 (2026-11-29)
+
+### Feat
+
+- **scenarios**: the disaster family (the scene's fixtures and its generator) (#429)
+- **scenarios**: the static wi-fi mesh family (802.11a, --standard/--rateManager) (#428)
+- **scenarios**: the legacy-default cells (dense-small, heavy-load) (#427)
+- **routing-bench**: --failures scripts node and link failures, identical for every arm (#361)
+- **ns3**: ns3/patches/ convention, runner and ns3-001's patch (#389)
+- **packaging**: check the agnostic / ns-3 boundary inside ns3_tool (#387)
+- **campaign**: dispatch every cell of a change plan at a frozen tag (#368)
+- **scenarios**: a network-family catalogue with manet, fanet and vanet (#365)
+- **campaign**: verdicts print per-arm cost from ##PERF## as descriptive numbers (#347)
+- **campaign**: runner-minute estimate from ##PERF## samples and a dispatch budget guard (#343)
+
+### Fix
+
+- **checks**: match a published-path exemption by whole path (#399)
+- **packaging**: drop the boundary check's path arguments (#390)
+- **ns3**: patch ns-3's aodv route lifetime overflow (NS3-005) (#386)
+- **routing-bench**: protocol-agnostic help and scaffold, diagnose warns on a flooding arm (#356)
+
 ## v1.1.4 (2026-11-24)
 
 A seed now draws the same scenario on every ns-3 release: ns-3.49's ad-hoc
