@@ -203,6 +203,7 @@ Plans are YAML (PyYAML, imported only for a .yaml/.yml plan), TOML or JSON.
 import argparse
 import base64
 import datetime
+import http.client
 import json
 import os
 import re
@@ -823,6 +824,10 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
     (an artifact zip redirects to blob storage), as gh does."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(req.full_url).scheme == "https" and (
+            urllib.parse.urlsplit(newurl).scheme != "https"
+        ):  # never the path, body or token over cleartext
+            raise RuntimeError(f"rest dispatcher: refusing a redirect off https, to {newurl}")
         method = "GET" if code == 303 else req.get_method()
         data = None if method in ("GET", "HEAD") else req.data
         drop = {"host", "content-length"} | (set() if data is not None else {"content-type"})
@@ -890,6 +895,8 @@ def rest_api(*args, stdin=None, binary=False):
         raise RuntimeError(f"rest {method} {path}: HTTP {e.code}: {e.reason} ({detail})") from None
     except urllib.error.URLError as e:
         raise RuntimeError(f"rest {method} {path}: {e.reason}") from None
+    except (http.client.HTTPException, OSError) as e:  # a short read, a reset, a timeout
+        raise RuntimeError(f"rest {method} {path}: {e!r}") from None
     if binary:
         return data
     text = data.decode()

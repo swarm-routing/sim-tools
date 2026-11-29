@@ -67,7 +67,8 @@ class Server:
                 self.send_response(status)
                 for k, v in headers.items():
                     self.send_header(k, v)
-                self.send_header("Content-Length", str(len(data)))
+                if "Content-Length" not in headers:  # a route may promise more (a short read)
+                    self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -112,6 +113,8 @@ def test_translation():
             return 302, {"Location": f"http://localhost:{h.server.server_address[1]}/blob"}, b""
         if path == "/blob":
             return 200, {}, b"PK\x03\x04zip"
+        if path == "/repos/o/r/short":
+            return 200, {"Content-Length": "100"}, b"{}"
         return js({"message": "Not Found"}, 404)
 
     with Server(route) as s:
@@ -166,6 +169,19 @@ def test_translation():
             check(False, "rest: a 404 raises")
         except RuntimeError as e:
             check("404" in str(e) and "Not Found" in str(e), f"rest: a 404 raises ({e})")
+        try:
+            chp.gh("repos/o/r/short")
+            check(False, "rest: a short read raises")
+        except RuntimeError as e:
+            check("IncompleteRead" in str(e), f"rest: a short read is a RuntimeError ({e})")
+        try:
+            req = chp.urllib.request.Request(
+                "https://api.example/x", headers={"Authorization": "t"}
+            )
+            chp._Redirect().redirect_request(req, None, 302, "Found", {}, "http://api.example/y")
+            check(False, "rest: a redirect off https raises")
+        except RuntimeError as e:
+            check("off https" in str(e), "rest: a redirect off https is refused, token unsent")
         del os.environ["GH_TOKEN"]
         chp.gh("repos/o/r/thing")
         check(s.seen[-1][3].get("Authorization") == "Bearer tok-github", "rest: else GITHUB_TOKEN")
