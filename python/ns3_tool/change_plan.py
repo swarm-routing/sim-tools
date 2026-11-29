@@ -887,7 +887,10 @@ def rest_api(*args, stdin=None, binary=False):
         with opener.open(req, timeout=120) as r:
             data = r.read()
     except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
+        try:  # a truncated error body still raises with its status code
+            detail = e.read().decode(errors="replace")
+        except (http.client.HTTPException, OSError) as r:
+            detail = repr(r)
         try:
             detail = json.loads(detail).get("message", detail)
         except (ValueError, AttributeError):

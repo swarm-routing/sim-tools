@@ -115,6 +115,8 @@ def test_translation():
             return 200, {}, b"PK\x03\x04zip"
         if path == "/repos/o/r/short":
             return 200, {"Content-Length": "100"}, b"{}"
+        if path == "/repos/o/r/short-404":
+            return 404, {"Content-Length": "100"}, b"{}"
         return js({"message": "Not Found"}, 404)
 
     with Server(route) as s:
@@ -174,6 +176,11 @@ def test_translation():
             check(False, "rest: a short read raises")
         except RuntimeError as e:
             check("IncompleteRead" in str(e), f"rest: a short read is a RuntimeError ({e})")
+        try:
+            chp.gh("repos/o/r/short-404")
+            check(False, "rest: a truncated 404 raises")
+        except RuntimeError as e:
+            check("HTTP 404" in str(e), f"rest: a truncated error body keeps its status ({e})")
         try:
             req = chp.urllib.request.Request(
                 "https://api.example/x", headers={"Authorization": "t"}
