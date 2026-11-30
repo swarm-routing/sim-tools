@@ -73,7 +73,7 @@ ours, which must be at or after the commit that added the version you want):
 ```cmake
 cmake_minimum_required(VERSION 3.28)
 project(my-simulation CXX)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)  # ns-3.49's headers need C++23; its exported targets do not say so
 find_package(sim-tools-ns3 CONFIG REQUIRED)
 add_executable(my-simulation main.cc)
 target_link_libraries(my-simulation PRIVATE ns3::routing-bench)
@@ -100,7 +100,7 @@ installing over it). Run here, from a checkout of this repository:
 ```bash
 pip install ./python        # installs swarm-sim-tools; or: pip install swarm-sim-tools
 ns3-tool --help             # compare, sweep, diagnose, scaffold
-for t in python/tests/test_*.py; do python3 "$t"; done   # the self-tests: no output on success
+fail=0; for t in python/tests/test_*.py; do python3 "$t" || fail=1; done; test $fail -eq 0   # the self-tests: exit status 0 only if all pass
 ```
 
 ## ns-3
