@@ -26,6 +26,8 @@ swarm-sim-tools`. If both are already installed, run `pip uninstall
 ns3-tools` and then `pip install --force-reinstall swarm-sim-tools`, since
 uninstalling `ns3-tools` deletes files the new distribution shares.
 
+Install it (vcpkg, the ns-3 module, `ns3-tool`): [docs/install.md](docs/install.md).
+
 Bring your own protocol: from the released packages to a paired, gated
 comparison of a new arm against AODV, OLSR and DSDV, with a worked example:
 [docs/bring-your-own-protocol.md](docs/bring-your-own-protocol.md).
