@@ -1,34 +1,32 @@
 # Install sim-tools
 
-<!--
-The org's skeleton for docs/install.md (swarm-routing/.github#881, #884), an
-org-sync seed for every C++ repository: written once, then the repository's
-own. Fill every section from what actually works today (the commands CI
-runs, the release assets, the vcpkg port); never invent a command or a
-version. A section with nothing to say for this repository keeps one sentence
-saying so (an ns-3 module has no vcpkg port until the registry's `ns3` port
-lands; a core-only repository supports no simulator). The "Known simulator
-bugs" block is org-managed: generated from swarm-routing/sim-tools
-docs/ns3-bugs.md by swarm-routing/.github cmd/ns3-bugs where the repository
-builds on ns-3 (else one line that it does not apply), and refreshed by
-org-bot's org-sync PRs; never edit it here. Delete this comment.
--->
-
-What a user installs from this repository (the C++ library, the ns-3 module,
-the tools) and which of the sections below applies to which part.
+What a user installs from this repository: the `routing-bench` ns-3 module
+(the comparison harness, `routing-compare`) and the `ns3-tool` Python CLI.
+There is no simulator-free C++ `core/` here. Each section below says which
+part it installs, and which commands this document's author ran and which
+come from CI.
 
 ## Supported platforms
 
 | Part | Platform | Compiler, C++ standard | CMake | Simulator |
 |------|----------|------------------------|-------|-----------|
-| `core/` | Linux x64 (Ubuntu 24.04, as CI) | GCC 13 / Clang 18, C++20 | 3.28 | none |
-| ns-3 module | Linux x64 | as the ns-3 release | as the ns-3 release | ns-3.48, ns-3.49 |
+| `routing-bench` ns-3 module | Linux x64 (the `ns3-dev` container images CI builds in) | as the ns-3 release | as the ns-3 release | ns-3.49 (`latest`, what CI builds on every change); an older release only on demand (3.48 and earlier) |
+| `ns3-tool` (Python) | any platform with Python 3.11+ | none | none | none (the readers need no simulator) |
 
 ## Linux through vcpkg (manifest mode)
 
-The C++ core is published as a port in the org's registry,
-[swarm-routing/vcpkg-registry](https://github.com/swarm-routing/vcpkg-registry);
-every release opens its port PR (`vcpkg-ports` of the release workflow).
+The module is the `sim-tools-ns3` port in the org's registry,
+[swarm-routing/vcpkg-registry](https://github.com/swarm-routing/vcpkg-registry)
+(`sim-tools-ns3` 1.2.0, landed in swarm-routing/vcpkg-registry#110; every
+release opens its port bump, `vcpkg-ports` of the release workflow). It is
+built on the registry's `ns3` port, takes its source from the release asset
+`routing-bench-<version>.tar.gz`, and supports x64 Linux only.
+
+> **Not run in this document's session:** the vcpkg commands below come from
+> the port's own `usage` file, `vcpkg.json` and `portfile.cmake`; the
+> registry's `registry.yml` (install job, x64-linux) and its `test/consumer/`
+> are where they run. Building the `ns3` port takes long.
+
 Install vcpkg once:
 
 ```bash
@@ -43,27 +41,28 @@ Then, in your project, declare the dependency. `vcpkg.json`:
 {
   "name": "my-simulation",
   "version": "0.1.0",
-  "dependencies": ["<port>"]
+  "dependencies": ["sim-tools-ns3"]
 }
 ```
 
 `vcpkg-configuration.json` takes the port from the org's registry and
 vcpkg's helper ports from the builtin one; each `baseline` is a commit of
 that registry (`git -C "$VCPKG_ROOT" rev-parse HEAD` for the builtin one,
-the registry's `main` for ours):
+`git ls-remote https://github.com/swarm-routing/vcpkg-registry main` for
+ours, which must be at or after the commit that added the version you want):
 
 ```json
 {
   "default-registry": {
     "kind": "builtin",
-    "baseline": "<vcpkg commit>"
+    "baseline": "<output of git -C $VCPKG_ROOT rev-parse HEAD>"
   },
   "registries": [
     {
       "kind": "git",
       "repository": "https://github.com/swarm-routing/vcpkg-registry",
-      "baseline": "<vcpkg-registry commit>",
-      "packages": ["swarm-core", "<port>"]
+      "baseline": "<commit printed by git ls-remote ... main>",
+      "packages": ["ns3", "sim-tools-ns3", "swarm-core"]
     }
   ]
 }
@@ -74,10 +73,10 @@ the registry's `main` for ours):
 ```cmake
 cmake_minimum_required(VERSION 3.28)
 project(my-simulation CXX)
-set(CMAKE_CXX_STANDARD 20)
-find_package(<port> CONFIG REQUIRED)
+set(CMAKE_CXX_STANDARD 23)  # ns-3.49's headers need C++23; its exported targets do not say so
+find_package(sim-tools-ns3 CONFIG REQUIRED)
 add_executable(my-simulation main.cc)
-target_link_libraries(my-simulation PRIVATE <imported target>)
+target_link_libraries(my-simulation PRIVATE ns3::routing-bench)
 ```
 
 Configure with the vcpkg toolchain, which installs the manifest's ports
@@ -88,35 +87,67 @@ cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcp
 cmake --build build -j
 ```
 
-A minimal `main.cc` that uses the library, and what it prints.
+In `main.cc`, `#include "ns3/routing-bench-module.h"`. The harness programs
+(`routing-compare`, run it with `--PrintHelp`) are installed under
+`tools/sim-tools-ns3/` in the port's package directory.
+
+## Python: `ns3-tool`
+
+The readers, statistics and CLI are published on PyPI as `swarm-sim-tools`
+(`ns3-tools` up to v1.1.2; see the README's "Moving from `ns3-tools`" before
+installing over it). Run here, from a checkout of this repository:
+
+```bash
+pip install ./python        # installs swarm-sim-tools; or: pip install swarm-sim-tools
+ns3-tool --help             # compare, sweep, diagnose, scaffold
+fail=0; for t in python/tests/test_*.py; do python3 "$t" || fail=1; done; test $fail -eq 0   # the self-tests: exit status 0 only if all pass
+```
 
 ## ns-3
 
-One subsection per ns-3 release this repository supports (the releases its
-CI builds on), newest first. Each is a complete example install.
+One subsection per ns-3 release this repository's CI builds on. The
+automatic CI (`.github/workflows/ns3.yml`, which calls the org's
+`reusable-ns3-ci.yml`) builds on `ns3-dev:latest-{debug,sanitized}`, the
+release ns-3 supports (3.49 today). An older release runs only on demand,
+through a manual `workflow_dispatch` with `ns3-versions` set to a JSON list
+such as `["3.48"]`. The register of upstream ns-3 bugs, with what this
+repository does about each, is
+[docs/ns3-bugs.md](ns3-bugs.md); the block "Known simulator bugs" below is
+generated from it.
 
-### ns-3.49
+### ns-3.49 (`latest`)
 
-- **Required tools**: the compiler and CMake above, Python 3, Git, Ninja or
-  Make; what ns-3 itself requires for the modules this one depends on.
-- **Optional tools**: the `ns3-dev` container image (everything preinstalled),
-  `ccache`, `gdb`, NetAnim, Python bindings; what each adds.
-- **Install**: the commands, from a clean machine to a run of the module's
-  example, with the ns-3 release tag and this repository's release tag:
+- **Required tools**: Docker. The module builds inside the `ns3-dev`
+  image, which has a warm ns-3 tree, the compiler, CMake and Ninja
+  preinstalled; only the module compiles.
+- **Optional tools**: `ccache`, `gdb` and NetAnim, none of which CI uses.
+- **Install**: the command CI's `module` job runs in the container
+  (`reusable-ns3-ci.yml` runs `ns3-build-contrib` in
+  `ns3-dev:<version>-<profile>`), as in AGENTS.md "Build & verify". It
+  builds the module, runs its `test.py` suites, then runs the stock-arm
+  delivery check. *Not run in this document's session (no Docker daemon
+  here); run by CI's `module` job.*
 
 ```bash
-git clone --branch ns-3.49 --depth 1 https://gitlab.com/nsnam/ns-3-dev.git ns-3
-git clone --branch v<version> --depth 1 https://github.com/swarm-routing/sim-tools.git ns-3/contrib/routing-bench
-cd ns-3
-./ns3 configure --enable-examples --enable-tests
-./ns3 build
-./test.py --suite=routing-bench
+docker run --rm -v "$PWD:/src:ro" ghcr.io/swarm-routing/ns3-dev:latest-debug bash -c \
+    'ns3-build-contrib --strict-warnings --test routing-bench=/src/ns3/routing-bench &&
+     bash /src/tools/checks/check-stock-arms.sh /opt/ns-3 "aodv olsr dsdv hwmp"'
 ```
 
-- **Or the container**: `docker run --rm -it ghcr.io/swarm-routing/ns3-dev:3.49`
-  and the commands that build this module in it.
-- **Known bugs on this release**: the IDs from the table below that affect it,
-  and what this repository does about each.
+- **Run the harness**: CI's determinism gate runs this inside the same
+  image after the build (`ns3.yml`'s `determinism:` input): `routing-compare
+  --scenario=paper --nNodes=20 --time=30 --runs=1 --protocols=olsr --perf=0
+  --firstRun=1`. Its output is the `##CONFIG##`/`##RUN##` marker lines
+  ([markers.md](markers.md)).
+- **Known bugs on this release**: NS3-001 (stock AODV livelocks; the `aodv`
+  arm runs behind the harness's ICMP no-route guard) and NS3-005 (AODV
+  lifetime overflow; patched in the `-patched` images). Details in the table
+  below and in [ns3-bugs.md](ns3-bugs.md).
+
+### Older releases
+
+On demand only (see above); there is no automatic CI on them, so this guide
+gives no install for one. NS3-001 does not affect 3.48.
 
 ## OMNeT++
 
@@ -147,7 +178,19 @@ Fixed upstream, but present in an older ns-3 release you may still pin:
 | Four wifi unit suites (`wifi-txop`, `wifi-mlo`, `wifi-gcr`, `wifi-emlsr-basic-exchanges`) fail when `test-runner` is built without the `test` module: the tests match frames by packet UID, which needs packet metadata on, and 3.48 turns it on only through `src/test`'s `ns3tcp` suites (a test bug; `wifi-txop` then reads past its frame list) | 3.48 (run) | 3.49 (the tests use the MPDU's own UID) | strict XFAIL `3.48 unit:<suite>` in swarm-routing/sim-containers `test/known-failures.txt` |
 <!-- org-sync:end known-bugs -->
 
+
 ## Troubleshooting
 
-The failures people meet installing this repository (a missing port, a
-baseline without the version, an ns-3 configure error) and their fixes.
+- **vcpkg cannot find `sim-tools-ns3`**: `vcpkg-configuration.json` must list
+  it (and `ns3`) under the registry's `packages`, and the registry `baseline`
+  must be at or after the commit that added the version you ask for.
+- **vcpkg refuses the port on another platform**: the port supports x64
+  Linux only.
+- **`ns3-tool` or its console scripts misbehave after upgrading from
+  `ns3-tools`**: both distributions install the same package, so follow the
+  README's "Moving from `ns3-tools`" (uninstall the old one first).
+- **A stock `aodv` run on ns-3.49 hangs**: NS3-001; use the harness's
+  `aodv` arm, which installs the guard (see the table above).
+- **The module build fails on an older ns-3 image**: automatic CI builds
+  `latest` only; an older release is on demand and may predate
+  `--strict-warnings`, which `ns3.yml` leaves off for it.

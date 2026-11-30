@@ -89,7 +89,7 @@ struct DropDetail {
     uint64_t reinjected = 0;     ///< data packets re-routed after a MAC drop
 };
 
-/// Pending-queue hold times by hold reason (#308), for ##HOLD##.
+/// Pending-queue hold times by hold reason (#308), for \#\#HOLD\#\#.
 struct HoldTime {
     uint64_t deliveredCount = 0;
     double deliveredSumS = 0.0;
@@ -163,10 +163,10 @@ public:
     /// #761: book every data packet's terminal fate, not its loss events, for
     /// a protocol that re-routes after a MAC or an ARP drop (UDP only: the
     /// (flow, seq) key does not exist under TCP). The drop book's mac, route,
-    /// ttl and chan columns then count packets, and ##DROPID## gains the fate
+    /// ttl and chan columns then count packets, and \#\#DROPID\#\# gains the fate
     /// partition.
     virtual void TrackPacketFate() = 0;
-    /// #229: pending-queue conservation (pqSilent/pqEcb on ##DROPID##).
+    /// #229: pending-queue conservation (pqSilent/pqEcb on \#\#DROPID\#\#).
     virtual void TrackPendingQueue() = 0;
     /// #708: 802.11s frames, counted where they are queued.
     virtual void MeshManagementEnqueue(Ptr<const BENCH_WIFI_MPDU> mpdu) = 0;
@@ -199,7 +199,7 @@ public:
     /// Refuse a configuration the arm cannot run honestly. Called once per
     /// listed arm before any run.
     virtual void Validate(const RunContext& /*scenario*/) const {}
-    /// ##CONFIG## lines this arm adds when it is listed.
+    /// \#\#CONFIG\#\# lines this arm adds when it is listed.
     virtual void EmitConfig(std::ostream& /*out*/) const {}
 
     /// True if the arm installs its own devices instead of ad-hoc Wi-Fi.
@@ -238,7 +238,7 @@ public:
     }
     /// Fields appended to the `# diag` line.
     virtual void AppendDiag(RunContext& /*run*/, const Measurement& /*m*/, std::ostream& /*out*/) {}
-    /// Diagnostics after the markers (e.g. ##ORACLE##).
+    /// Diagnostics after the markers (e.g. \#\#ORACLE\#\#).
     virtual void EmitDiagnostics(RunContext& /*run*/, const Measurement& /*m*/, double /*nrl*/,
                                  std::ostream& /*out*/) {}
     /// Abort on a broken invariant of the arm.
@@ -246,7 +246,7 @@ public:
 };
 
 using ArmFactory = Ptr<Arm> (*)();
-/// Module-level ##CONFIG## lines, printed whether or not the arm is listed.
+/// Module-level \#\#CONFIG\#\# lines, printed whether or not the arm is listed.
 using ConfigDump = void (*)(std::ostream&);
 
 /// A name → factory table. The harness uses the process-wide one below; a
