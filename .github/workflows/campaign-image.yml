@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Daniel Joppi (https://github.com/swarm-routing)
 # SPDX-License-Identifier: MIT OR GPL-2.0-only
 name: Campaign image
-run-name: image ${{ inputs.plan }}
+run-name: image ${{ inputs.plan || inputs.label || 'inline plan' }}
 
 # One campaign image per plan's modules (#66, swarm-routing/.github#107
 # option B): `ns3-campaign build` dispatches this, waits, and reads the
@@ -16,12 +16,26 @@ run-name: image ${{ inputs.plan }}
 # dev-images job, on main, deletes its versions older than 2 days that no
 # committed file pins (a benchmarks manifest pins its campaign image by digest).
 # Images built before the rename stay in ns3-tools-ns3-campaign, frozen.
+# A plan generated elsewhere (swarm-routing/benchmarks' release runs,
+# swarm-routing/benchmarks#24) comes as its text, `plan_toml`, instead of a
+# committed path: exactly one of the two. The text reaches the validator only
+# through the environment, on stdin (`campaign.py image-inputs -`), never as
+# shell text, and a plan handed that way may not have an [install] table.
 on:
   workflow_dispatch:
     inputs:
       plan:
-        description: 'The campaign plan, campaigns/<name>.toml'
-        required: true
+        description: 'The campaign plan, campaigns/<name>.toml (or give plan_toml)'
+        required: false
+        default: ''
+      plan_toml:
+        description: 'The campaign plan itself, TOML text, no [install] (exclusive with plan)'
+        required: false
+        default: ''
+      label:
+        description: 'With plan_toml: the run name after "image " (ns3-campaign build --inline sets it)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -51,9 +65,22 @@ jobs:
         id: plan
         env:
           PLAN: ${{ inputs.plan }}
+          PLAN_TOML: ${{ inputs.plan_toml }}
         # image-inputs refuses a path other than campaigns/<name>.toml, so the
-        # stage command it writes holds no caller-controlled shell text.
-        run: python3 python/ns3_tool/campaign.py image-inputs "$PLAN" | tee -a "$GITHUB_OUTPUT"
+        # stage command it writes holds no caller-controlled shell text; a
+        # plan_toml is read from the environment on stdin, validated like a
+        # committed plan, and never staged.
+        run: |
+          set -euo pipefail
+          if [ -n "$PLAN" ] && [ -n "$PLAN_TOML" ]; then
+            echo "::error::give plan or plan_toml, not both"; exit 1
+          elif [ -n "$PLAN_TOML" ]; then
+            printf '%s\n' "$PLAN_TOML" | python3 python/ns3_tool/campaign.py image-inputs - | tee -a "$GITHUB_OUTPUT"
+          elif [ -n "$PLAN" ]; then
+            python3 python/ns3_tool/campaign.py image-inputs "$PLAN" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "::error::give plan (campaigns/<name>.toml) or plan_toml"; exit 1
+          fi
 
   image:
     needs: inputs
@@ -62,7 +89,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@826263431b7ec5bf11997150216caa10a1950584 # main@2026-12-02
+    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@125e41e005a44ec60d88b726751e9108b4c75cac # main@2026-12-02
     with:
       dependencies: ${{ needs.inputs.outputs.dependencies }}
       modules: ${{ needs.inputs.outputs.modules }}
