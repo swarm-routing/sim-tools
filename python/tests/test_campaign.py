@@ -386,7 +386,10 @@ class FakeGitHub:
             body = json.loads(stdin)
             wf, inputs = m[1], body["inputs"]
             rid = self.next_id = self.next_id + 1
-            title = inputs["label"] if wf == cp.CELL_WORKFLOW else f"image {inputs['plan']}"
+            if wf == cp.CELL_WORKFLOW:
+                title = inputs["label"]
+            else:  # campaign-image.yml's run-name: image ${{ plan || label || 'inline plan' }}
+                title = f"image {inputs.get('plan') or inputs.get('label') or 'inline plan'}"
             self.runs[rid] = {
                 "id": rid,
                 "display_title": title,
@@ -616,6 +619,60 @@ def test_campaign():
             )
     finally:
         os.chdir(old)
+
+
+def test_build_inline():
+    # build --inline: the plan's text as campaign-image.yml's plan_toml (#448).
+    plan = example()
+    del plan["install"]
+    plan["modules"] = [
+        "anthocnet=swarm-routing/AntHocNet@" + "a" * 40 + ":ns3",
+        *plan["modules"][1:],
+    ]
+    text = toml_of(plan)
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "release-anthocnet.toml")
+        with open(path, "w") as f:
+            f.write(text)
+        fake = FakeGitHub(cp.load_plan(path))
+        cp.gh = fake
+        work = os.path.join(d, "work")
+        code, _o, _e = run(["build", path, "--work", work])
+        check(
+            code and "--inline" in code and not fake.dispatched,
+            "build: a plan outside campaigns/ is refused, naming --inline",
+        )
+        code, out, _e = run(["build", path, "--inline", "--work", work])
+        check(code is None and IMAGE in out, f"build --inline: records the image ({code})")
+        label = f"inline {plan['name']}@{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+        check(
+            fake.dispatched[0][1]["inputs"] == {"plan_toml": text, "label": label},
+            "build --inline: dispatches the plan's text and a label naming its sha256",
+        )
+        state = cp.load_state(work)
+        check(
+            state["image_inputs"]["plan_toml"] == text and state["plan"] == path,
+            "build --inline: the state records the inputs the image was built from",
+        )
+        run_dir = os.path.join(d, "runs")
+        run(["dispatch", path, "--work", work])
+        code, _o, _e = run(["collect", path, "--work", work, "--out", run_dir])
+        check(code is None, f"build --inline: the campaign collects ({code})")
+        (manifest,) = [
+            os.path.join(r, "manifest.json")
+            for r, _ds, fs in os.walk(run_dir)
+            if "manifest.json" in fs
+        ]
+        with open(manifest) as f:
+            first = json.load(f)["commands"][0]
+        check(
+            "/campaign-image.yml/dispatches" in first and '"plan_toml"' in first,
+            "build --inline: the manifest's image command carries the plan's text",
+        )
+        with_install = os.path.join(d, "with-install.toml")
+        shutil.copyfile(EXAMPLE, with_install)
+        code, _o, _e = run(["build", with_install, "--inline", "--work", os.path.join(d, "w2")])
+        check(code and "[install]" in code, "build --inline: refuses a plan with [install]")
 
 
 def test_cell_key():
@@ -1195,6 +1252,7 @@ if __name__ == "__main__":
     test_plan_and_inputs()
     test_stage()
     test_campaign()
+    test_build_inline()
     test_cell_key()
     test_reuse()
     test_image_gone()
