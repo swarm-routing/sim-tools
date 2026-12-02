@@ -208,16 +208,18 @@ CACHE = os.environ.get("NS3_CAMPAIGN_CACHE") or os.path.join(
 CACHE_BYTES = int(os.environ.get("NS3_CAMPAIGN_CACHE_MB", "1024")) * 1024 * 1024
 POLL = float(os.environ.get("NS3_TOOL_POLL", "15"))  # seconds between GitHub polls
 
-NAME = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-CELL = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+# \Z, not $: $ also matches before a final newline, which a plan_toml could
+# carry into $GITHUB_OUTPUT (#449).
+NAME = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?\Z")
+CELL = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 MODULE = re.compile(
-    r"^([a-z0-9][a-z0-9-]*)=([A-Za-z0-9-]+/[A-Za-z0-9._-]+)@([0-9a-f]{40})(?::([A-Za-z0-9._/-]+))?$"
+    r"^([a-z0-9][a-z0-9-]*)=([A-Za-z0-9-]+/[A-Za-z0-9._-]+)@([0-9a-f]{40})(?::([A-Za-z0-9._/-]+))?\Z"
 )
-BASE = re.compile(r"^(latest|[0-9]+\.[0-9]+(?:\.[0-9]+)?)-optimized$")
-ARM = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-PROGRAM = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-PLAN_PATH = re.compile(r"^campaigns/[A-Za-z0-9._-]+\.toml$")
-SUITE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+BASE = re.compile(r"^(latest|[0-9]+\.[0-9]+(?:\.[0-9]+)?)-optimized\Z")
+ARM = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*\Z")
+PROGRAM = re.compile(r"^[a-z0-9][a-z0-9-]*\Z")
+PLAN_PATH = re.compile(r"^campaigns/[A-Za-z0-9._-]+\.toml\Z")
+SUITE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 INLINE = "-"  # image-inputs reads the plan from stdin: campaign-image.yml's plan_toml
 RESERVED = ("--runs", "--firstRun", "--protocols")
 KEYS = {
