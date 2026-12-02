@@ -245,8 +245,6 @@ def erfc(x):
         return 0.0
     if x <= -6.0:
         return 2.0
-    if x == 0.0:
-        return 1.0
     ax = abs(x)
     prec = 40 + int(ax * ax / 2.302585092994046) if x > 0 else 40
     with decimal.localcontext(_context(prec)):
