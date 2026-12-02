@@ -134,3 +134,57 @@ jobs:
           # a re-run of a partly uploaded release skips what is already there and
           # uploads the rest ("Re-run all jobs" recovers it)
           skip-existing: true
+
+  # swarm-routing/benchmarks' release runs (its #24): a release here reruns the
+  # global suite for every admitted protocol with routing-bench at the released
+  # commit. The trigger is repository_dispatch `tool-release`
+  # {repository, tag, commit} to swarm-routing/benchmarks (its release-run.yml,
+  # tools/release_run.py validates the payload), sent with the org bot's token
+  # (the GitHub App, else ORG_BOT_TOKEN; the job's own token cannot reach
+  # another repository). Without a token it sends nothing and says how to run
+  # it by hand; a refused dispatch fails this job, never the release ("Re-run
+  # failed jobs" sends it again). #448.
+  tool-release:
+    needs: release
+    if: ${{ needs.release.outputs.mode == 'release' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        timeout-minutes: 2
+        with:
+          egress-policy: audit
+      - name: Bot token
+        id: bot
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: swarm-routing/.github/.github/actions/bot-token@826263431b7ec5bf11997150216caa10a1950584 # main@2026-12-02
+        with:
+          app-id: ${{ secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+          fallback-token: ${{ secrets.ORG_BOT_TOKEN }}
+      - name: Send tool-release to swarm-routing/benchmarks
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          SOURCE: ${{ steps.bot.outputs.source }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # the payload release_run.py accepts: owner/repo, vX.Y.Z, a 40-hex commit
+          [[ "$REPOSITORY" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::repository '$REPOSITORY'"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::tag '$TAG' is not vX.Y.Z"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit '$COMMIT' is not 40 hex"; exit 1; }
+          payload=$(jq -nc --arg r "$REPOSITORY" --arg t "$TAG" --arg c "$COMMIT" \
+            '{repository: $r, tag: $t, commit: $c}')
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::no bot token (BOT_APP_ID/BOT_APP_PRIVATE_KEY or ORG_BOT_TOKEN): tool-release not sent; dispatch swarm-routing/benchmarks' release-run.yml by hand with type tool-release and payload $payload"
+            exit 0
+          fi
+          jq -nc --argjson p "$payload" '{event_type: "tool-release", client_payload: $p}' \
+            | gh api -X POST repos/swarm-routing/benchmarks/dispatches --input -
+          echo "tool-release $payload sent to swarm-routing/benchmarks (token: ${SOURCE:-unknown})" | tee -a "$GITHUB_STEP_SUMMARY"
