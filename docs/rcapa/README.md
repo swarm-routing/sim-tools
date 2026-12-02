@@ -56,6 +56,7 @@ sequenceDiagram
 
 | ID | RCAPA | RCAPA ticket | Fixed in |
 |----|-------|--------------|----------|
+| NST-001 | [the Wilcoxon p differs in its last digit across platforms](rcapa-wilcoxon-p-last-digit-differs-across-platforms.md) | [swarm-routing/sim-tools#444](https://github.com/swarm-routing/sim-tools/issues/444) | `main` (swarm-routing/sim-tools#PR); no release yet |
 
 ## Adding one: the ticket first
 
