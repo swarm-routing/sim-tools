@@ -12,7 +12,7 @@ protocol.
 
     ns3-campaign validate PLAN                  # the plan checker (also run by every command)
     ns3-campaign plan     PLAN                  # the image and every cell's command; dispatches nothing
-    ns3-campaign build    PLAN [--ref main]     # the campaign image (campaign-image.yml), waits for it
+    ns3-campaign build    PLAN [--ref main] [--inline]  # the campaign image (campaign-image.yml), waits for it
     ns3-campaign dispatch PLAN [--cap N] [--wait]   # every cell in that image by digest, throttled
     ns3-campaign status   PLAN [--brief]
     ns3-campaign collect  PLAN --out RUNS_ROOT  # runs/<date>-<name>/: cells/, plan.toml, manifest.json
@@ -77,7 +77,9 @@ pre-registration, copied into the run directory):
 campaign-image.yml also takes a plan's text instead of its path (its
 `plan_toml` input, exclusive with `plan`; `label` names the run): a plan
 generated elsewhere, swarm-routing/benchmarks' release runs (its #24), builds
-its image without a commit here. The workflow reads the text from the
+its image without a commit here (`build --inline PLAN`, a file anywhere; the
+run is named `image inline <name>@<sha256 of the text, 12 hex>`, and the
+manifest's command carries the text). The workflow reads the text from the
 environment and pipes it to `image-inputs -`, which validates it like a
 committed plan and refuses an `install` table (stage reads committed plans
 only).
@@ -936,14 +938,27 @@ def cmd_build(plan, a):
         print(f"image\t{state['image']}\t{state['tag']} (built by run {state['image_run']})")
         return
     path = plan["_path"]
-    if not PLAN_PATH.match(path):
+    if a.inline:
+        if plan["install"]:
+            sys.exit(
+                f"{path}: --inline sends the plan's text, which cannot hold an [install] "
+                "module (stage reads committed plans): commit it as campaigns/<name>.toml"
+            )
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        label = f"inline {plan['name']}@{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+        inputs, title = {"plan_toml": text, "label": label}, f"image {label}"
+    elif not PLAN_PATH.match(path):
         sys.exit(
-            f"{path}: build reads the plan from {REPO} at --ref: pass it as campaigns/<name>.toml"
+            f"{path}: build reads the plan from {REPO} at --ref: pass it as "
+            "campaigns/<name>.toml, or send its text with --inline"
         )
+    else:
+        inputs, title = {"plan": path}, f"image {path}"
     rid = state.get("image_run")
     if not rid:
-        rid = dispatch_run(IMAGE_WORKFLOW, a.ref, {"plan": path}, f"image {path}")
-        state.update(image_run=rid, ref=a.ref, plan=path)
+        rid = dispatch_run(IMAGE_WORKFLOW, a.ref, inputs, title)
+        state.update(image_run=rid, ref=a.ref, plan=path, image_inputs=inputs)
         save_state(work, state)
         print(f"dispatched {IMAGE_WORKFLOW} run {rid}", file=sys.stderr)
     while (s := run_state(rid)) in ("queued", "in_progress", "waiting", "pending", "requested"):
@@ -1254,7 +1269,9 @@ def cmd_collect(plan, a):
         "seeds": seeds(plan),
         "commands": [
             dispatch_command(
-                IMAGE_WORKFLOW, state.get("ref", "main"), {"plan": state.get("plan", plan["_path"])}
+                IMAGE_WORKFLOW,
+                state.get("ref", "main"),
+                state.get("image_inputs") or {"plan": state.get("plan", plan["_path"])},
             ),
             *commands,
         ],
@@ -1328,6 +1345,12 @@ def main(argv=None):
             s.add_argument("--root", default=".stage")
         if name == "build":
             s.add_argument("--ref", default="main", help=f"the {REPO} ref holding the plan")
+            s.add_argument(
+                "--inline",
+                action="store_true",
+                help="send the plan's text (campaign-image.yml's plan_toml): a plan from "
+                "anywhere, no [install]",
+            )
         if name in ("plan", "dispatch"):
             s.add_argument(
                 "--no-reuse",
