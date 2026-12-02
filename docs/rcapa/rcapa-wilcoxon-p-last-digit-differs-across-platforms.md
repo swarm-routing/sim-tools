@@ -6,12 +6,12 @@
 |---|---|
 | ID | NST-001 |
 | RCAPA ticket | [swarm-routing/sim-tools#444](https://github.com/swarm-routing/sim-tools/issues/444): `[rcapa] NST-001 bench_parse.paired_stats: the Wilcoxon p differs in its last digit across platforms` |
-| Status | fixed on `main` (swarm-routing/sim-tools#PR) |
+| Status | fixed on `main` ([swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447)) |
 | Releases | fails: v1.2.0 (tag `v1.2.0`, commit `8c1a9b36d1aa4f20242b24b8692c69256b1f8564`; `swarm-sim-tools` 1.2.0 on PyPI), and every release before it: `stats_util.wilcoxon` calls `math.erfc` in v0.1.0 to v1.2.0 alike (ported from AntHocNet's `tools/bench/stats_util.py`); last good: none |
 | Found | 2026-12-02, in [swarm-routing/benchmarks#196](https://github.com/swarm-routing/benchmarks/pull/196) |
 | Last checked | 2026-12-02 (benchmarks' `verdicts.py check` re-run against v1.2.0 and against the fix; the CPython and sim-tools sources read) |
 | Impact | Every Wilcoxon p that takes the normal approximation (ties, or n > 25), wherever it is printed or serialised: `bench_parse` paired reads, `ns3-campaign verdicts`, and swarm-routing/benchmarks' verdict files, whose CI regenerates them and requires byte-identical output. The value is off by at most 1 ulp, never in a verdict. The exact branch (n <= 25 without ties), the deltas and the t and bootstrap CIs are unaffected. |
-| Fixed in | swarm-routing/sim-tools#PR; release: not yet (a sim-tools release is the maintainer's) |
+| Fixed in | [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447); release: not yet (a sim-tools release is the maintainer's) |
 
 `stats_util.wilcoxon` computed the normal-approximation p with `math.erfc`,
 which is the platform C library's `erfc`. That function is not correctly
@@ -141,15 +141,15 @@ classDiagram
 
 | Action | Where | Status |
 |--------|-------|--------|
-| `stats_util.erfc`: erfc from a positive-term series summed in `decimal` (40 digits beyond the cancellation in 1 - erf), `float()` of the result correctly rounded; `wilcoxon` uses it instead of `math.erfc`. It matched mpmath's correctly rounded erfc on all 4811 points of a sweep over [-6, 27.3] | swarm-routing/sim-tools#PR | done |
+| `stats_util.erfc`: erfc from a positive-term series summed in `decimal` (40 digits beyond the cancellation in 1 - erf), `float()` of the result correctly rounded; `wilcoxon` uses it instead of `math.erfc`. It matched mpmath's correctly rounded erfc on all 4811 points of a sweep over [-6, 27.3] | [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447) | done |
 | A sim-tools release carrying the fix, and swarm-routing/benchmarks green on it | the maintainer's release | open |
 
 ## Preventive actions
 
 | Action | Where | Status |
 |--------|-------|--------|
-| `test_stats.py` "erfc: correctly rounded on reference points": 15 arguments with their correctly rounded erfc as `float.hex()`, NST-001's among them and eight where the container's libm is 1 ulp off; it fails on any platform whose result is not those bits | swarm-routing/sim-tools#PR | done |
-| `test_stats.py` "wilcoxon's normal branch never calls the platform libm's erfc": `math.erfc` replaced by a function that fails, so a libm call back on that path fails the test on every platform | swarm-routing/sim-tools#PR | done |
+| `test_stats.py` "erfc: correctly rounded on reference points": 15 arguments with their correctly rounded erfc as `float.hex()`, NST-001's among them and eight where the container's libm is 1 ulp off; it fails on any platform whose result is not those bits | [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447) | done |
+| `test_stats.py` "wilcoxon's normal branch never calls the platform libm's erfc": `math.erfc` replaced by a function that fails, so a libm call back on that path fails the test on every platform | [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447) | done |
 | swarm-routing/benchmarks#196 serialises every number once at 12 significant digits, so a 1-ulp difference in any other number cannot break its byte-identical check | swarm-routing/benchmarks#196 | the consumer's workaround |
 
 ## Timeline
@@ -161,7 +161,8 @@ classDiagram
 | 2026-12-02 | duplicate-search: none ([log](https://github.com/swarm-routing/sim-tools/issues/444#issuecomment-7346987412)) |
 | 2026-12-02 | reproduce: the argument and both values, the correctly rounded one is `ubuntu-latest`'s ([log](https://github.com/swarm-routing/sim-tools/issues/444#issuecomment-7346991156)) |
 | 2026-12-02 | source: `math.erfc` is libm's; glibc's code path follows the CPU ([log](https://github.com/swarm-routing/sim-tools/issues/444#issuecomment-7346995029)) |
-| 2026-12-02 | fix: swarm-routing/sim-tools#PR |
+| 2026-12-02 | hypothesis, untested: why `ubuntu-latest`'s libm is correctly rounded here ([log](https://github.com/swarm-routing/sim-tools/issues/444#issuecomment-7347195320)) |
+| 2026-12-02 | fix: [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447) ([log](https://github.com/swarm-routing/sim-tools/issues/444#issuecomment-7347198756)) |
 
 ## Links
 
