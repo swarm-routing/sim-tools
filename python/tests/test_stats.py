@@ -248,6 +248,77 @@ def _():
     assert method == "normal" and p < 0.001
 
 
+# ---- erfc: the same bits on every platform (NST-001) -------------------------
+
+# (x, erfc(x) correctly rounded), both as float.hex(): the reference is mpmath's
+# erfc at 400 bits printed to 60 digits and read back with float(). The first
+# row is NST-001's: x of the pdr Wilcoxon p in swarm-routing/benchmarks'
+# 2026-11-10-anthocnet-aodv-smoke verdicts, where glibc 2.39's erfc in a Claude
+# cloud container gave 0x1.903bff3642b19p-14 (1 ulp high) and ubuntu-latest's
+# the value below. The rows marked "libm" were 1 ulp off in that container too.
+_ERFC = [
+    ("0x1.6129e447de006p+1", "0x1.903bff3642b18p-14"),  # NST-001, libm
+    ("0x1.0000000000000p-1", "0x1.eb02147ce245cp-2"),
+    ("0x1.0000000000000p+0", "0x1.4226162fbddd5p-3"),
+    ("0x1.8000000000000p+0", "0x1.15aaa8ec85205p-5"),
+    ("0x1.2000000000000p+1", "0x1.7f713f9cc9784p-10"),
+    ("0x1.c000000000000p+1", "0x1.8ef2a9a18d857p-21"),
+    ("0x1.4000000000000p+2", "0x1.b0c1a759f7739p-40"),  # libm
+    ("0x1.0000000000000p+3", "0x1.c74fc41217dfbp-97"),  # libm
+    ("0x1.e000000000000p+3", "0x1.93e1b371520a1p-330"),  # libm
+    ("-0x1.8000000000000p-1", "0x1.b60e4bace8730p+0"),
+    ("-0x1.4000000000000p+1", "0x1.ffe5547a64df5p+0"),
+    ("0x1.6c757ca10d8f8p+1", "0x1.da6bd902540e4p-15"),  # libm
+    ("0x1.c8649d2386d93p+1", "0x1.ed6dbd0cb42cap-22"),  # libm
+    ("0x1.3082cfce2d271p+0", "0x1.7b008443f8c73p-4"),  # libm
+    ("0x1.e87cc83b8ec65p+1", "0x1.22ecc574dfb33p-24"),  # libm
+]
+
+
+@case("erfc: correctly rounded on reference points, wherever libm is off (NST-001)")
+def _():
+    for xh, want in _ERFC:
+        got = su.erfc(float.fromhex(xh)).hex()
+        assert got == want, f"erfc({xh}) = {got}, want {want}"
+    assert su.erfc(0.0) == 1.0 and su.erfc(30.0) == 0.0 and su.erfc(-30.0) == 2.0
+    assert math.isnan(su.erfc(float("nan")))
+
+
+@case("erfc ignores the caller's decimal context (traps, precision)")
+def _():
+    import decimal
+
+    want = su.erfc(float.fromhex(_ERFC[0][0])).hex()
+    with decimal.localcontext() as ctx:
+        ctx.prec = 3
+        ctx.rounding = decimal.ROUND_FLOOR
+        ctx.traps[decimal.FloatOperation] = True
+        ctx.traps[decimal.Inexact] = True
+        su._PI.clear()  # pi is computed under the private context, not this one
+        got = su.erfc(float.fromhex(_ERFC[0][0])).hex()
+        _, _, p, method = su.wilcoxon([1, 1, -1, 2, 2, -2, 3, 3])
+    assert got == want, (got, want)
+    assert method == "normal" and 0.0 < p <= 1.0
+
+
+@case("wilcoxon's normal branch never calls the platform libm's erfc (NST-001)")
+def _():
+    def refuse(_x):
+        raise AssertionError("math.erfc called: its last bit follows the platform libm")
+
+    real = su.math.erfc
+    su.math.erfc = refuse
+    try:
+        _, _, p, method = su.wilcoxon([1, 1, -1, 2, 2, -2, 3, 3])
+    finally:
+        su.math.erfc = real
+    assert method == "normal"
+    # ranks 2,2,2,5,5,5,7.5,7.5: W+ = 2+2+5+5+7.5+7.5 = 29, mu = 18,
+    # var = 51 - (24+24+6)/48 = 49.875, z = (29-18-0.5)/sqrt(49.875).
+    z = 10.5 / math.sqrt(49.875)
+    assert p == su.erfc(abs(z) / math.sqrt(2.0)), p
+
+
 # ---- bench_parse: per-run parsing + CI lines --------------------------------
 
 

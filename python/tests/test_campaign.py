@@ -263,6 +263,16 @@ def test_image_inputs_inline():
     bad = dict(plan, suites=["routing-bench\nstage=evil"])
     code, _o, _e = run_stdin(["image-inputs", "-"], toml_of(bad))
     check(code and "suites" in code, "image-inputs -: a suite name cannot carry a new output line")
+    for key, change in (
+        ("suites", {"suites": ["routing-bench\n"]}),
+        ("module", {"modules": [plan["modules"][0] + "\n", *plan["modules"][1:]]}),
+        ("base", {"base": plan["base"] + "\n"}),
+        ("name", {"name": plan["name"] + "\n"}),
+    ):
+        code, _o, _e = run_stdin(["image-inputs", "-"], toml_of(dict(plan, **change)))
+        check(
+            code and "invalid plan" in code, f"image-inputs -: a final newline in {key} is refused"
+        )
     code, _o, _e = run_stdin(["image-inputs", "-"], "name = [")
     check(code and code.startswith("-:"), "image-inputs -: a TOML error names stdin")
 

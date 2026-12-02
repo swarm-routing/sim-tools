@@ -24,6 +24,7 @@ The choice of methods is recorded in docs/benchmarks/methodology.md (#293
 items 4/5); change them there and here together.
 """
 
+import decimal
 import math
 import random
 
@@ -184,5 +185,80 @@ def wilcoxon(diffs):
         return n, w_plus, None, "degenerate"
     cc = 0.5 if w_plus > mu else (-0.5 if w_plus < mu else 0.0)
     z = (w_plus - mu - cc) / math.sqrt(var)
-    p = math.erfc(abs(z) / math.sqrt(2.0))
+    p = erfc(abs(z) / math.sqrt(2.0))
     return n, w_plus, p, "normal"
+
+
+# erfc (NST-001): math.erfc is the platform libm's, which is not correctly
+# rounded and differs in its last bit between libm builds and CPUs (glibc picks
+# its code path by CPU), so a published p differed by 1 ulp between machines.
+# This one uses only decimal's correctly rounded operations, so it returns the
+# same bits everywhere: erfc(x) correctly rounded in all but astronomically
+# rare cases.
+_PI = {}
+
+
+def _context(prec):
+    """A private decimal context: nothing taken from the caller's (its traps,
+    FloatOperation or Inexact included, would stop the series or the float
+    conversion), the default signals trapped, the full exponent range."""
+    return decimal.Context(
+        prec=prec,
+        rounding=decimal.ROUND_HALF_EVEN,
+        Emin=decimal.MIN_EMIN,
+        Emax=decimal.MAX_EMAX,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[decimal.InvalidOperation, decimal.DivisionByZero, decimal.Overflow],
+    )
+
+
+def _pi(prec):
+    """pi to `prec` digits (the decimal module documentation's recipe)."""
+    if prec not in _PI:
+        with decimal.localcontext(_context(prec + 2)):
+            lasts, t, s, n, na, d, da = 0, decimal.Decimal(3), 3, 1, 0, 0, 24
+            while s != lasts:
+                lasts = s
+                n, na = n + na, na + 8
+                d, da = d + da, da + 32
+                t = (t * n) / d
+                s += t
+        with decimal.localcontext(_context(prec)):
+            _PI[prec] = +s
+    return _PI[prec]
+
+
+def erfc(x):
+    """Complementary error function of a float, the same bits on every platform.
+
+    erf(|x|) = 2/sqrt(pi) * exp(-x^2) * sum_k (2x^2)^k |x| / (2k+1)!!, a series
+    of positive terms, summed in decimal with 40 digits more than erfc(x)'s
+    magnitude loses to the cancellation in 1 - erf(x); float() of the result is
+    correctly rounded. Beyond x = 27.3 erfc underflows to 0.0.
+    """
+    x = float(x)
+    if math.isnan(x):
+        return x
+    if x >= 27.3:
+        return 0.0
+    if x <= -6.0:
+        return 2.0
+    if x == 0.0:
+        return 1.0
+    ax = abs(x)
+    prec = 40 + int(ax * ax / 2.302585092994046) if x > 0 else 40
+    with decimal.localcontext(_context(prec)):
+        a = decimal.Decimal(ax)  # exact
+        x2 = a * a
+        two_x2 = 2 * x2
+        eps = decimal.Decimal(10) ** -(prec + 2)
+        term = total = a
+        k = 0
+        while term > total * eps:
+            k += 1
+            term = term * two_x2 / (2 * k + 1)
+            total += term
+        erf = 2 / _pi(prec).sqrt() * (-x2).exp() * total
+        return float(1 - erf if x > 0 else 1 + erf)
