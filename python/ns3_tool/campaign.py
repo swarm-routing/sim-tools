@@ -17,7 +17,7 @@ protocol.
     ns3-campaign status   PLAN [--brief]
     ns3-campaign collect  PLAN --out RUNS_ROOT  # runs/<date>-<name>/: cells/, plan.toml, manifest.json
     ns3-campaign verdicts PLAN --dir RUN_DIR    # each arm minus the reference, paired per seed
-    ns3-campaign image-inputs PLAN | stage PLAN # used by campaign-image.yml
+    ns3-campaign image-inputs PLAN|- | stage PLAN   # used by campaign-image.yml (- = stdin)
 
 A change-test plan (AntHocNet's format, with a `generation` key; .yaml, .yml
 or .json, or a .toml that has the key) is routed to change_plan.py instead:
@@ -73,6 +73,14 @@ pre-registration, copied into the run directory):
     [cells.static-mesh]                   # the harness flags; the driver adds
     args = "--scenario=paper --nNodes=50 --time=300 --pause=300"   # --protocols, --runs, --firstRun
     blocks = 2                            # optional: split the seeds over 2 jobs
+
+campaign-image.yml also takes a plan's text instead of its path (its
+`plan_toml` input, exclusive with `plan`; `label` names the run): a plan
+generated elsewhere, swarm-routing/benchmarks' release runs (its #24), builds
+its image without a commit here. The workflow reads the text from the
+environment and pipes it to `image-inputs -`, which validates it like a
+committed plan and refuses an `install` table (stage reads committed plans
+only).
 
 A module with an `install` command is cloned at its commit and the command
 runs in that clone with NS3DIR pointing at a scratch tree; it must leave the
@@ -209,6 +217,8 @@ BASE = re.compile(r"^(latest|[0-9]+\.[0-9]+(?:\.[0-9]+)?)-optimized$")
 ARM = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 PROGRAM = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 PLAN_PATH = re.compile(r"^campaigns/[A-Za-z0-9._-]+\.toml$")
+SUITE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+INLINE = "-"  # image-inputs reads the plan from stdin: campaign-image.yml's plan_toml
 RESERVED = ("--runs", "--firstRun", "--protocols")
 KEYS = {
     "name", "base", "program", "harness", "arms", "reference", "seeds",
@@ -297,8 +307,10 @@ def validate(plan):
         if not isinstance(cmd, str) or not cmd.strip():
             errs.append(f"install: '{name}' needs a command")
     suites = plan.get("suites", names)
-    if not isinstance(suites, list) or not all(isinstance(s, str) and s for s in suites):
-        errs.append("suites: a list of test.py suite names")
+    if not isinstance(suites, list) or not all(
+        isinstance(s, str) and SUITE.match(s) for s in suites
+    ):
+        errs.append("suites: a list of test.py suite names ([A-Za-z0-9][A-Za-z0-9_.-]*)")
     cells = plan["cells"]
     if not isinstance(cells, dict) or not cells:
         errs.append("cells: at least one [cells.<name>] table")
@@ -329,8 +341,11 @@ def validate(plan):
 
 def load_plan(path):
     try:
-        with open(path, "rb") as f:
-            plan = tomllib.load(f)
+        if path == INLINE:
+            plan = tomllib.loads(sys.stdin.read())
+        else:
+            with open(path, "rb") as f:
+                plan = tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as e:
         sys.exit(f"{path}: {e}")
     errs = validate(plan)
@@ -853,9 +868,20 @@ def cmd_plan(plan, a):
 
 
 def cmd_image_inputs(plan, _a):
-    """reusable-ns3-image.yml's inputs, in $GITHUB_OUTPUT form."""
+    """reusable-ns3-image.yml's inputs, in $GITHUB_OUTPUT form.
+
+    PLAN is a committed campaigns/<name>.toml, or `-`: the plan on stdin, as
+    campaign-image.yml's plan_toml input hands it. A plan handed that way has
+    no [install]: the image workflow's stage step runs `stage` on its own
+    checkout, which holds only the committed plans."""
     path = plan["_path"]
-    if not PLAN_PATH.match(path):
+    if path == INLINE:
+        if plan["install"]:
+            sys.exit(
+                "plan_toml: an [install] module needs a plan committed as "
+                "campaigns/<name>.toml (stage reads it from the checkout)"
+            )
+    elif not PLAN_PATH.match(path):
         sys.exit(f"{path}: the image workflow reads a plan committed as campaigns/<name>.toml")
     deps = [
         f"{m['name']}={m['repo']}@{m['commit']}" + (f":{m['subdir']}" if m["subdir"] else "")

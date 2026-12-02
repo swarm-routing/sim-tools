@@ -201,11 +201,70 @@ def test_plan_and_inputs():
         re.search(r"\nexpect=anthocnet@[0-9a-f]{40},routing-bench@[0-9a-f]{40}\n", out),
         "image-inputs: the modules the image must hold",
     )
+    test_image_inputs_inline()
     check(
         cp.parameters("--nNodes=50 --speed=2.5 --mobility=rwp --diag")
         == {"nNodes": 50, "speed": 2.5, "mobility": "rwp", "diag": True},
         "parameters: typed flags",
     )
+
+
+def run_stdin(argv, text):
+    """run(argv) with `text` on stdin."""
+    old = sys.stdin
+    sys.stdin = io.StringIO(text)
+    try:
+        return run(argv)
+    finally:
+        sys.stdin = old
+
+
+def toml_of(plan):
+    """A minimal TOML writer for a plan's keys (strings, ints, lists, tables)."""
+
+    def val(v):
+        if isinstance(v, list):
+            return "[" + ", ".join(val(x) for x in v) + "]"
+        return json.dumps(v) if isinstance(v, str) else str(v)
+
+    top = [f"{k} = {val(v)}" for k, v in plan.items() if not isinstance(v, dict)]
+    out = "\n".join(top) + "\n"
+    for k, v in plan.items():
+        if k == "cells":
+            for c, cell in v.items():
+                out += f"[cells.{c}]\n" + "".join(f"{ck} = {val(cv)}\n" for ck, cv in cell.items())
+        elif isinstance(v, dict) and v:
+            out += f"[{k}]\n" + "".join(f"{ik} = {val(iv)}\n" for ik, iv in v.items())
+    return out
+
+
+def test_image_inputs_inline():
+    # campaign-image.yml's plan_toml: the plan's text on stdin (`-`).
+    plan = example()
+    lead = "anthocnet=swarm-routing/AntHocNet@" + "a" * 40 + ":ns3"
+    plan["modules"] = [lead, *plan["modules"][1:]]
+    del plan["install"]
+    code, out, _e = run_stdin(["image-inputs", "-"], toml_of(plan))
+    check(code is None, f"image-inputs -: an inline plan is read from stdin ({code})")
+    check(
+        f"dependencies<<EOF_DEPS\n{lead}\nrouting-bench=" in out,
+        "image-inputs -: every module is a dependency, its subdir kept",
+    )
+    check(
+        "\nmodules=\n" in out and "\nstage=\n" in out,
+        "image-inputs -: nothing to stage",
+    )
+    check(f"\ntag={'a' * 7}-{{base7}}\n" in out, "image-inputs -: the tag names the first module")
+    code, _o, _e = run_stdin(["image-inputs", "-"], open(EXAMPLE).read())
+    check(
+        code and "[install]" in code and "campaigns/<name>.toml" in code,
+        "image-inputs -: refuses an inline plan with an [install] table",
+    )
+    bad = dict(plan, suites=["routing-bench\nstage=evil"])
+    code, _o, _e = run_stdin(["image-inputs", "-"], toml_of(bad))
+    check(code and "suites" in code, "image-inputs -: a suite name cannot carry a new output line")
+    code, _o, _e = run_stdin(["image-inputs", "-"], "name = [")
+    check(code and code.startswith("-:"), "image-inputs -: a TOML error names stdin")
 
 
 def test_stage():
