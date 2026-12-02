@@ -284,6 +284,23 @@ def _():
     assert math.isnan(su.erfc(float("nan")))
 
 
+@case("erfc ignores the caller's decimal context (traps, precision)")
+def _():
+    import decimal
+
+    want = su.erfc(float.fromhex(_ERFC[0][0])).hex()
+    with decimal.localcontext() as ctx:
+        ctx.prec = 3
+        ctx.rounding = decimal.ROUND_FLOOR
+        ctx.traps[decimal.FloatOperation] = True
+        ctx.traps[decimal.Inexact] = True
+        su._PI.clear()  # pi is computed under the private context, not this one
+        got = su.erfc(float.fromhex(_ERFC[0][0])).hex()
+        _, _, p, method = su.wilcoxon([1, 1, -1, 2, 2, -2, 3, 3])
+    assert got == want, (got, want)
+    assert method == "normal" and 0.0 < p <= 1.0
+
+
 @case("wilcoxon's normal branch never calls the platform libm's erfc (NST-001)")
 def _():
     def refuse(_x):

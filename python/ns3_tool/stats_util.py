@@ -198,11 +198,26 @@ def wilcoxon(diffs):
 _PI = {}
 
 
+def _context(prec):
+    """A private decimal context: nothing taken from the caller's (its traps,
+    FloatOperation or Inexact included, would stop the series or the float
+    conversion), the default signals trapped, the full exponent range."""
+    return decimal.Context(
+        prec=prec,
+        rounding=decimal.ROUND_HALF_EVEN,
+        Emin=decimal.MIN_EMIN,
+        Emax=decimal.MAX_EMAX,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[decimal.InvalidOperation, decimal.DivisionByZero, decimal.Overflow],
+    )
+
+
 def _pi(prec):
     """pi to `prec` digits (the decimal module documentation's recipe)."""
     if prec not in _PI:
-        with decimal.localcontext() as ctx:
-            ctx.prec = prec + 2
+        with decimal.localcontext(_context(prec + 2)):
             lasts, t, s, n, na, d, da = 0, decimal.Decimal(3), 3, 1, 0, 0, 24
             while s != lasts:
                 lasts = s
@@ -210,8 +225,7 @@ def _pi(prec):
                 d, da = d + da, da + 32
                 t = (t * n) / d
                 s += t
-        with decimal.localcontext() as ctx:
-            ctx.prec = prec
+        with decimal.localcontext(_context(prec)):
             _PI[prec] = +s
     return _PI[prec]
 
@@ -235,9 +249,7 @@ def erfc(x):
         return 1.0
     ax = abs(x)
     prec = 40 + int(ax * ax / 2.302585092994046) if x > 0 else 40
-    with decimal.localcontext() as ctx:
-        ctx.prec = prec
-        ctx.rounding = decimal.ROUND_HALF_EVEN
+    with decimal.localcontext(_context(prec)):
         a = decimal.Decimal(ax)  # exact
         x2 = a * a
         two_x2 = 2 * x2

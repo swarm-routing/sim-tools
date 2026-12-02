@@ -150,7 +150,7 @@ classDiagram
 |--------|-------|--------|
 | `test_stats.py` "erfc: correctly rounded on reference points": 15 arguments with their correctly rounded erfc as `float.hex()`, NST-001's among them and eight where the container's libm is 1 ulp off; it fails on any platform whose result is not those bits | [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447) | done |
 | `test_stats.py` "wilcoxon's normal branch never calls the platform libm's erfc": `math.erfc` replaced by a function that fails, so a libm call back on that path fails the test on every platform | [swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447) | done |
-| swarm-routing/benchmarks#196 serialises every number once at 12 significant digits, so a 1-ulp difference in any other number cannot break its byte-identical check | swarm-routing/benchmarks#196 | the consumer's workaround |
+| swarm-routing/benchmarks#196 serialises every number once at 12 significant digits. That makes a 1-ulp difference in any other number unlikely to reach the file, but cannot rule it out: two adjacent doubles can straddle a 12-digit rounding boundary (`1.0000000000049998` gives `1`, `1.000000000005` gives `1.00000000001`). Only the deterministic computation in sim-tools removes the cause | swarm-routing/benchmarks#196 | the consumer's workaround, a mitigation |
 
 ## Timeline
 
