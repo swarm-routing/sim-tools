@@ -197,6 +197,22 @@ Then, per cell, the arms are compared on ns-3 release, image and source_sha:
   another's could not be (`?`); arms that all print `?` (a historical plan
   with no images pinned) are not compared.
 
+The step limit (#460): `plan` also prints on stderr one `limit` line per
+job, its estimated wall time (each protocol of its --protocols for every
+seed of its --runs, from cost.py's fit over the sample store, or the slowest
+known protocol's upper bound) against the cell's 340-minute run step, and
+flags a job above the margin with the largest seed block that fits:
+
+    step_limit_margin: 0.6        # optional, default 0.7; --step-limit-margin overrides it
+
+A job whose args name no --protocols is `unknown` (the harness runs its
+default arms, filtered to those installed, which the plan cannot know); an
+omitted --runs counts 1 seed, 20 under --scenario=thesis, as the harness does.
+With no sample one line says so (`cost.py seed results/cells --append` seeds
+the store from the repository's committed cells). `dispatch` refuses a job
+not yet logged that is over the margin, unless `--yes-over-limit` (a dry run
+prints the lines and refuses nothing).
+
 Plans are YAML (PyYAML, imported only for a .yaml/.yml plan), TOML or JSON.
 """
 
@@ -1173,8 +1189,27 @@ def cmd_plan(plan, a):
         f"source_sha {', '.join(shas)}",
         file=sys.stderr,
     )
+    for line in limit_lines(plan, selected(plan, a), a)[0]:
+        print(line, file=sys.stderr)
     if check_confounds(plan, rows):
         sys.exit(1)
+
+
+def limit_lines(plan, mine, a):
+    """(cost.step_limit lines, flagged labels) of the jobs `mine` (#460)."""
+    cm = campaign_module()
+    margin = cost.step_margin(getattr(a, "step_limit_margin", None), plan.get("step_limit_margin"))
+    rows = []
+    for label, _cell, _arm, wf, inp in mine:
+        harness, args, _version = legacy_command(wf, inp, plan["program"])
+        p = cm.parameters(args)
+        # No --protocols: the harness runs its default arms, filtered to those
+        # installed beside it, which this cannot know: the job is unknown.
+        protos = str(p["protocols"]).split(",") if p.get("protocols") else None
+        runs = p.get("runs") or (20 if p.get("scenario") == "thesis" else 1)  # the harness's
+        rows.append((label, harness, protos, p.get("nNodes"), p.get("time"), runs))
+    samples = cost.read_samples(cost.store_path(cm.CACHE), cost.SEED_TABLE)
+    return cost.step_limit(rows, samples, margin)
 
 
 def cmd_dispatch(plan, a):
@@ -1225,6 +1260,15 @@ def cmd_dispatch(plan, a):
               file=sys.stderr)  # fmt: skip
     cap = a.cap or plan["cap"]
     done = read_log(work)
+    lines, flagged = limit_lines(plan, [j for j in mine if j[0] not in done], a)
+    if flagged and not getattr(a, "yes_over_limit", False) and not a.dry_run:
+        sys.exit(
+            f"dispatch refused: {len(flagged)} job(s) over the step-limit margin\n"
+            + "\n".join(lines)
+            + "\n(re-cut the seed blocks, or --yes-over-limit dispatches anyway)"
+        )
+    if flagged or a.dry_run:
+        print("\n".join(lines), file=sys.stderr)
     counts = {"reuse": 0, "run": 0}
     for label, cell, arm, jwf, inp in mine:
         if label in done:
@@ -1575,7 +1619,20 @@ def main(argv=None):
             s.add_argument(
                 "--brief", action="store_true", help="only the labels not yet successful"
             )
+        if name in ("plan", "dispatch"):
+            s.add_argument(
+                "--step-limit-margin",
+                type=float,
+                metavar="M",
+                help="flag a job above M of the 340-min step limit (default: the plan's "
+                "step_limit_margin, else 0.7; #460)",
+            )
         if name == "dispatch":
+            s.add_argument(
+                "--yes-over-limit",
+                action="store_true",
+                help="dispatch even when a job is over the step-limit margin",
+            )
             s.add_argument("--cap", type=int)
             s.add_argument(
                 "--dry-run",

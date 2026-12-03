@@ -21,8 +21,31 @@ sum x). The error reported is n and the RMSE in seconds. An arm without
 samples is unknown: it gets the slowest fitted arm's prediction as a stated
 upper bound, and with no fitted arm at all there is no number.
 
-    python3 cost.py fit [FILE...]       # every fit and its error (default: the store)
-    python3 cost.py seed BENCHMARKS     # samples of runs/*/cells/*.txt, as JSON lines
+    python3 cost.py fit [PATH...]       # every fit and its error (default: the store)
+    python3 cost.py seed DIR [--append] # samples of a benchmarks checkout or a cells dir
+
+A PATH is a JSON-line sample file, a cell's results (.txt) or a directory of
+them (every .txt under it). `seed` reads a swarm-routing/benchmarks checkout
+(runs/*/cells/*.txt, each checked against its manifest's sha256) or, when DIR
+has no runs/, every .txt under it: a protocol repository's results/cells/,
+whose cells have no manifest (the harness program comes from each block's
+##ARGS##). It prints the samples as JSON lines, or with --append adds them to
+the store (deduplicated and bounded as `collect` does), so `plan` uses them.
+Before #460 a protocol repository's cells reached no fit: the ##PERF## rows
+of bee-anchor-2 (swarm-routing/BeeAdHoc) parse, but `fit` read only JSON
+lines and `seed` only a benchmarks checkout.
+
+The step limit (#460): a cell runs as one job, whose run step in
+swarm-routing/.github reusable-benchmark-cell.yml (and campaign-cell.yml) is
+capped at STEP_LIMIT_MIN = 340 minutes; a seed block that takes longer is
+cancelled. A job's wall time is its arms run one after another, each for
+every seed of its block (the fit per arm, or the slowest known arm's bound).
+`step_limit` gives one `limit` line per job and flags a job above the margin,
+STEP_MARGIN = 0.70 of the limit unless the plan's `step_limit_margin` or
+`--step-limit-margin` says otherwise, naming the largest seed block that
+fits. `ns3-campaign plan` prints the lines for every plan, `dispatch` refuses
+a flagged job unless `--yes-over-limit`, and with no sample the one line says
+so; a job whose arms or size are unknown is reported, never refused.
 
 Statistics stay scripted (org rule 13): this is the only place a cost is
 estimated, and ##PERF## never feeds a verdict. `ns3-campaign verdicts` prints
@@ -47,6 +70,8 @@ except ImportError:
 
 SEED_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf-seed.jsonl")
 STORE_MAX = int(os.environ.get("NS3_CAMPAIGN_PERF_MAX", "20000"))  # lines kept, newest
+STEP_LIMIT_MIN = 340  # reusable-benchmark-cell.yml's run step, timeout-minutes (#460)
+STEP_MARGIN = 0.70  # flag a job above this share of the step limit
 K_GRID = [round(0.5 + 0.05 * i, 2) for i in range(51)]  # 0.50 .. 3.00
 CONFIG = re.compile(r"^\s*##CONFIG##\s+(\S+=.*)$")
 
@@ -397,7 +422,112 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
     return lines
 
 
+# --- the step limit (#460) -----------------------------------------------------
+
+
+def step_margin(flag=None, plan_value=None):
+    """The margin in force: --step-limit-margin, else the plan's, else STEP_MARGIN."""
+    m = flag if flag is not None else plan_value if plan_value is not None else STEP_MARGIN
+    if isinstance(m, bool) or not isinstance(m, (int, float)) or not 0 < m <= 1:
+        sys.exit(f"step_limit_margin {m!r}: a share of the step limit, 0 < margin <= 1")
+    return float(m)
+
+
+def job_wall(fitted, program, arms, nodes, time, profile="optimized"):
+    """(seconds per seed, basis) of one job: its arms one after another; basis
+    'fit', 'bound:<arm>' (an upper bound) or None with seconds None (unknown)."""
+    if not arms:
+        return None, None
+    total, basis = 0.0, "fit"
+    for arm in arms:
+        w, b = arm_wall(fitted, program, arm, profile, nodes, time)
+        if w is None:
+            return None, None
+        if b != "fit":
+            basis = b
+        total += w
+    return total, basis
+
+
+def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized"):
+    """(lines, flagged labels) of the jobs `rows` [(label, program, arms, nNodes,
+    time, seeds)] against `margin` of the step limit, as `limit` lines."""
+    cap = margin * limit
+    over = f"{round(cap, 1):g} min ({round(margin * 100, 1):g}% of the {limit}-min step limit"
+    fitted = fits(samples)
+    if not fitted:
+        return [
+            f"limit\tno ##PERF## samples: no job's wall time is known, none is checked "
+            f"against {over}; seed the store with cost.py seed DIR --append)"
+        ], []
+    lines, flagged = [], []
+    for label, program, arms, nodes, time, seeds in rows:
+        per, basis = job_wall(fitted, program, arms, nodes, time, profile)
+        if per is None:
+            lines.append(
+                f"limit\t{label}\tunknown\t(no samples for its arms, no --protocols, "
+                "or no --nNodes/--time)"
+            )
+            continue
+        bound = basis != "fit"
+        minutes = per * seeds / 60
+        est = f"{'<=' if bound else '~'}{minutes:.1f} min"
+        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if bound else ""
+        if minutes <= cap:
+            lines.append(f"limit\t{label}\t{est}\tok{why}")
+            continue
+        flagged.append(label)
+        fit_n = int(cap * 60 // per) if per > 0 else seeds
+        hint = (
+            f"blocks of at most {fit_n} seed(s) fit"
+            if fit_n
+            else "not even one seed fits: split the cell"
+        )
+        lines.append(
+            f"limit\t{label}\t{est}\tOVER {over}): {seeds} seed(s) in the block, {hint}{why}"
+        )
+    lines.append(f"limit\t{len(flagged)} of {len(rows)} job(s) over {over})")
+    return lines, flagged
+
+
 # --- the seed table -----------------------------------------------------------
+
+
+def cell_files(root):
+    """(base, [real path of every .txt under `root`]), sorted; a file is itself.
+    A file whose real path (symlinks resolved) leaves `root` is skipped."""
+    base = os.path.realpath(root)
+    if os.path.isfile(base):
+        return os.path.dirname(base), [base]
+    out = []
+    for d, _ds, fs in os.walk(base):
+        for name in fs:
+            real = os.path.realpath(os.path.join(d, name))
+            if name.endswith(".txt") and os.path.commonpath([real, base]) == base:
+                out.append(real)
+    return base, sorted(out)
+
+
+def cells_samples(root, profile="optimized"):
+    """Samples of every .txt under `root`: a protocol repository's results/cells/
+    (no manifest; each block's program from its ##ARGS##)."""
+    out = []
+    base, paths = cell_files(root)
+    for path in paths:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            out += samples_of_text(f.read(), profile, None, os.path.relpath(path, base))
+    return out
+
+
+def path_samples(*paths):
+    """Samples of JSON-line files, cell .txt files and directories of cells."""
+    out = []
+    for path in paths:
+        if os.path.isdir(path) or path.endswith(".txt"):
+            out += cells_samples(path)
+        else:
+            out += read_samples(path)
+    return out
 
 
 def seed_samples(root):
@@ -431,17 +561,29 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("fit", help="every fit and its error")
     s.add_argument("files", nargs="*", help="sample files (default: the store and seed table)")
-    s = sub.add_parser("seed", help="samples of a benchmarks checkout, as JSON lines")
-    s.add_argument("benchmarks")
+    s = sub.add_parser(
+        "seed", help="samples of a benchmarks checkout or a cells directory, as JSON lines"
+    )
+    s.add_argument("benchmarks", help="a benchmarks checkout, or a protocol's results/cells/")
+    s.add_argument("--append", action="store_true", help="add them to the store instead")
     a = p.parse_args(argv)
-    if a.cmd == "seed":
-        for s in seed_samples(a.benchmarks):
-            print(json.dumps(s, sort_keys=True))
-        return
     cache = os.environ.get("NS3_CAMPAIGN_CACHE") or os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ns3-campaign"
     )
-    samples = read_samples(*(a.files or [store_path(cache), SEED_TABLE]))
+    if a.cmd == "seed":
+        root = a.benchmarks
+        if os.path.isdir(os.path.join(root, "runs")):
+            new = seed_samples(root)
+        else:
+            new = cells_samples(root)
+        if a.append:
+            n = append_samples(store_path(cache), new)
+            print(f"{len(new)} sample(s) read, {n} added to {store_path(cache)}", file=sys.stderr)
+            return
+        for s in new:
+            print(json.dumps(s, sort_keys=True))
+        return
+    samples = path_samples(*(a.files or [store_path(cache), SEED_TABLE]))
     for (program, arm, profile), f in sorted(fits(samples).items(), key=str):
         print(
             f"{program}\t{arm}\t{profile}\tn={f['n']}\ta={f['a']:.4g}\tb={f['b']:.4g}\t"

@@ -1481,6 +1481,91 @@ def test_cost():
             os.environ["NS3_CAMPAIGN_PERF"] = old_env
 
 
+def test_step_limit():
+    """#460: plan's limit lines, the margin (flag, plan key), dispatch's refusal."""
+    root = os.path.join(HERE, "..", "..")
+    old, old_env, old_cache = os.getcwd(), os.environ.get("NS3_CAMPAIGN_PERF"), cp.CACHE
+    os.chdir(root)
+    plan_path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan = cp.load_plan(plan_path)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            store = os.environ["NS3_CAMPAIGN_PERF"] = os.path.join(d, "perf.jsonl")
+            cp.CACHE = os.path.join(d, "cache")
+            none = os.path.join(d, "none")
+            _c, _o, err = run(["plan", plan_path, "--work", none])
+            check(
+                "limit\tno ##PERF## samples: no job's wall time is known" in err,
+                f"plan: no sample, said plainly ({err})",
+            )
+            fails(cp, "step_limit_margin", lambda p: p.update(step_limit_margin=0))
+            fails(cp, "step_limit_margin", lambda p: p.update(step_limit_margin=1.5))
+            p = cp.parameters(plan["cells"]["grid-rwp"]["args"])
+            cp.cost.append_samples(store, [
+                {"kind": "perf", "id": f"s{arm}{seed}", "arm": arm, "program": plan["program"],
+                 "profile": "optimized", "scenario": "x", "nNodes": p["nNodes"],
+                 "time": p["time"], "seed": seed, "wall_s": wall}
+                for arm, wall in (("anthocnet", 2.0), ("aodv", 1.0)) for seed in range(3)
+            ])  # fmt: skip
+            _c, _o, err = run(["plan", plan_path, "--work", none])
+            lines = [ln for ln in err.splitlines() if ln.startswith("limit\t")]
+            check(
+                lines[0] == "limit\tgrid-rwp\t~1.0 min\tok"
+                and lines[-1].startswith("limit\t0 of 3 job(s) over 238 min"),
+                f"plan: each job's wall time, ok under the margin ({lines})",
+            )
+            # 0.001 of 340 min is 20.4 s: every job (3 s a seed) is over, 6 seeds fit.
+            _c, _o, err = run(["plan", plan_path, "--work", none, "--step-limit-margin", "0.001"])
+            check(
+                "limit\tgrid-rwp\t~1.0 min\tOVER 0.3 min (0.1% of the 340-min step limit): "
+                "20 seed(s) in the block, blocks of at most 6 seed(s) fit"
+                in err
+                and "limit\tstatic-mesh-s1\t~0.5 min\tOVER" in err,
+                f"plan --step-limit-margin: flags, with the largest block that fits ({err})",
+            )
+            keyed = os.path.join(d, "keyed.toml")
+            with open(plan_path) as f:
+                text = f.read()
+            with open(keyed, "w") as f:
+                f.write("step_limit_margin = 0.001\n" + text)
+            _c, _o, err = run(["plan", keyed, "--work", none])
+            check("blocks of at most 6 seed(s) fit" in err, "plan: the plan's step_limit_margin")
+            code, _o, _e = run(["plan", plan_path, "--work", none, "--step-limit-margin", "2"])
+            check(code and "0 < margin <= 1" in code, "plan: a margin outside (0, 1] is refused")
+
+            def sent(name, *extra, path=plan_path):
+                fake = FakeGitHub(plan)
+                cp.gh = fake
+                w = os.path.join(d, name)
+                run(["build", plan_path, "--work", w])
+                got = run(["dispatch", path, "--work", w, "--no-reuse", *extra])
+                return (*got, len([b for wf, b in fake.dispatched if wf == cp.CELL_WORKFLOW]))
+
+            code, _o, _e, n = sent("l1", "--step-limit-margin", "0.001")
+            check(
+                code and code.startswith("dispatch refused: 3 job(s) over the step-limit margin")
+                and "blocks of at most 6 seed(s) fit" in code and n == 0,
+                f"dispatch: refuses a flagged job before any cell ({code})",
+            )  # fmt: skip
+            code, _o, _e, n = sent("l2", path=keyed)
+            check(code and code.startswith("dispatch refused") and n == 0,
+                  "dispatch: refuses on the plan's margin")  # fmt: skip
+            code, _o, err, n = sent("l3", "--step-limit-margin", "0.001", "--yes-over-limit")
+            check(
+                code is None and n == 3 and "dispatching anyway" in err,
+                f"dispatch --yes-over-limit: dispatches anyway ({code})",
+            )
+            code, _o, _e, n = sent("l4")
+            check(code is None and n == 3, "dispatch: under the margin, no refusal")
+    finally:
+        os.chdir(old)
+        cp.CACHE = old_cache
+        if old_env is None:
+            os.environ.pop("NS3_CAMPAIGN_PERF", None)
+        else:
+            os.environ["NS3_CAMPAIGN_PERF"] = old_env
+
+
 def fails(mod, needle, change):
     plan = example()
     change(plan)
@@ -1500,4 +1585,5 @@ if __name__ == "__main__":
     test_reuse()
     test_image_gone()
     test_cost()
+    test_step_limit()
     print("test_campaign: all ok")

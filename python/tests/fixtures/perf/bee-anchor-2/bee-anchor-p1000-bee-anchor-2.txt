@@ -1,0 +1,134 @@
+# excerpt (##CONFIG##, ##RUN##, ##PERF##, ##ARGS##, ##PROV## lines) of swarm-routing/BeeAdHoc results/cells/bee-anchor-2/bee-anchor-p1000-bee-anchor-2.txt at 470d6c9fca41898c8696db213badd7634eb00f2e (sim-tools#460)
+# bee-anchor-2 campaign bee-anchor-p1000-bee-anchor-2: 4 run(s): 43750800555 (beeadhoc/bee-anchor-p1000-s1) / 43753094875 (beeadhoc/bee-anchor-p1000-s6) / 43754574418 (beeadhoc/bee-anchor-p1000-s11) / 43761882969 (beeadhoc/bee-anchor-p1000-s16); ref main; source_sha bc9cb7d9b296db01c3bd7cdb822bf3966c37e326
+##CONFIG## scenario=paper nNodes=100 time=900 runs=5 firstRun=1 areaX=3000 areaY=1000 speed=10 speedMin=0 pause=1000 range=250 propagation=tworay mobility=rwp transport=udp flows=20 cbrBps=2048 offTime=0 rateManager=constant2 protocols=aodv,dsdv,beeadhoc
+##RUN## 1 aodv 82.3 78.6 833.5 42.07 22.55 64.56 14.5 inf 12.0432
+##PERF## paper aodv 1 1054.029 1054.120 789473140 -
+##RUN## 2 aodv 94.8 18.7 255.5 49.10 10.67 18.36 6.5 84.5 5.6419
+##PERF## paper aodv 2 633.210 633.256 485807680 -
+##RUN## 3 aodv 71.0 125.7 1226.5 38.25 34.43 88.46 76.5 inf 18.4363
+##PERF## paper aodv 3 1557.573 1557.683 1043744288 -
+##RUN## 4 aodv 78.5 79.4 910.5 41.16 26.10 60.16 16.5 inf 13.9030
+##PERF## paper aodv 4 1256.476 1256.553 883528619 -
+##RUN## 5 aodv 81.3 78.9 845.5 43.65 24.55 64.36 15.5 inf 13.1053
+##PERF## paper aodv 5 1303.975 1304.063 895895779 -
+##RUN## 1 dsdv 96.6 22.6 530.5 49.38 9.94 21.08 4.5 20.5 6.8919
+##PERF## paper dsdv 1 604.930 604.974 321813230 -
+##RUN## 2 dsdv 98.7 17.4 421.5 51.14 9.34 15.10 5.5 11.5 6.5112
+##PERF## paper dsdv 2 586.224 586.266 331794768 -
+##RUN## 3 dsdv 97.7 24.4 575.5 52.67 9.45 22.33 4.5 16.5 6.5322
+##PERF## paper dsdv 3 636.162 636.204 346473063 -
+##RUN## 4 dsdv 97.8 22.3 495.5 51.25 9.49 20.24 5.5 22.5 6.5953
+##PERF## paper dsdv 4 647.795 647.841 352272954 -
+##RUN## 5 dsdv 97.8 22.3 522.5 52.48 9.38 19.87 3.5 17.5 6.4989
+##PERF## paper dsdv 5 640.892 640.939 330165147 -
+##RUN## 1 beeadhoc 98.8 160.3 1187.5 50.52 9.19 120.17 9.5 644.5 7.4647
+##PERF## paper beeadhoc 1 487.789 487.822 335715944 -
+##RUN## 2 beeadhoc 98.8 387.5 4801.5 51.18 11.24 186.44 12.5 1080.5 9.7103
+##PERF## paper beeadhoc 2 535.170 535.208 381513265 -
+##RUN## 3 beeadhoc 98.9 195.2 2458.5 53.29 9.23 127.92 8.5 595.5 7.4599
+##PERF## paper beeadhoc 3 525.866 525.907 366122408 -
+##RUN## 4 beeadhoc 94.6 399.7 6115.5 49.57 12.72 185.02 16.5 1707.5 10.6871
+##PERF## paper beeadhoc 4 612.206 612.256 413350870 -
+##RUN## 5 beeadhoc 98.9 258.5 4108.5 53.08 8.51 131.55 7.5 825.5 7.1321
+##PERF## paper beeadhoc 5 475.332 475.367 332392489 -
+##ARGS## routing-compare --scenario=paper --runs=5 --nNodes=100 --time=900 --areaX=3000 --areaY=1000 --flows=20 --cbrBps=2048 --speed=10 --speedMin=0 --propagation=tworay --range=250 --diag --mobility=rwp --transport=udp --protocols=aodv,dsdv,beeadhoc --firstRun=1 --pause=1000
+##PROV## commit=bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 ref=main run_id=43750800555 attempt=1 image=ghcr.io/swarm-routing/ns3-dev@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f profile=release harness=routing-compare base=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f base_tag=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b build_profile=optimized modules=swarm-core@111a67385fbcdaecff5efa49cbdd66b20a355a09,routing-bench@3d279b83392a00288050574cee4288f30205658b,beeadhoc@bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 key=cd18fbc749d7dc432006f6abbc6603911d1261081680e5b606d19d127406e370
+##CONFIG## scenario=paper nNodes=100 time=900 runs=5 firstRun=6 areaX=3000 areaY=1000 speed=10 speedMin=0 pause=1000 range=250 propagation=tworay mobility=rwp transport=udp flows=20 cbrBps=2048 offTime=0 rateManager=constant2 protocols=aodv,dsdv,beeadhoc
+##RUN## 6 aodv 94.8 21.3 319.5 50.09 12.12 21.17 4.5 101.5 6.3839
+##PERF## paper aodv 6 718.573 718.660 523362757 -
+##RUN## 7 aodv 77.5 84.5 925.5 41.54 25.39 66.67 24.5 inf 13.5415
+##PERF## paper aodv 7 1353.762 1353.889 872599837 -
+##RUN## 8 aodv 95.1 15.5 240.5 50.05 8.79 15.65 3.5 63.5 4.6449
+##PERF## paper aodv 8 590.276 590.329 401479338 -
+##RUN## 9 aodv 94.1 23.3 311.5 51.09 12.13 24.31 5.5 129.5 6.4260
+##PERF## paper aodv 9 842.698 842.780 565472764 -
+##RUN## 10 aodv 92.0 34.2 468.5 47.17 14.90 33.13 6.5 330.5 7.8901
+##PERF## paper aodv 10 931.717 931.803 605647571 -
+##RUN## 6 dsdv 98.8 16.5 384.5 52.22 9.15 14.51 3.5 12.5 6.3809
+##PERF## paper dsdv 6 599.618 599.674 314368268 -
+##RUN## 7 dsdv 98.0 22.5 514.5 52.50 8.91 19.85 5.5 18.5 6.2368
+##PERF## paper dsdv 7 666.019 666.080 357192932 -
+##RUN## 8 dsdv 98.8 14.4 363.5 52.02 9.14 13.50 3.5 9.5 6.3787
+##PERF## paper dsdv 8 549.248 549.296 288167716 -
+##RUN## 9 dsdv 98.9 17.4 416.5 53.70 9.05 15.91 4.5 11.5 6.2885
+##PERF## paper dsdv 9 644.364 644.421 343807491 -
+##RUN## 10 dsdv 98.2 18.3 433.5 50.38 9.43 16.01 5.5 14.5 6.5843
+##PERF## paper dsdv 10 609.094 609.146 318648254 -
+##RUN## 6 beeadhoc 94.9 499.2 7890.5 50.19 9.98 182.98 6.5 3390.5 8.5674
+##PERF## paper beeadhoc 6 491.076 491.120 316138984 -
+##RUN## 7 beeadhoc 93.7 623.3 7941.5 50.20 12.50 232.58 17.5 4481.5 10.6372
+##PERF## paper beeadhoc 7 667.105 667.173 417603467 -
+##RUN## 8 beeadhoc 99.6 132.1 1554.5 52.43 6.82 94.02 4.5 534.5 5.7876
+##PERF## paper beeadhoc 8 406.417 406.454 264656725 -
+##RUN## 9 beeadhoc 97.6 419.7 7447.5 52.99 10.65 190.15 9.5 1079.5 9.0224
+##PERF## paper beeadhoc 9 593.779 593.836 381885392 -
+##RUN## 10 beeadhoc 98.6 285.3 4799.5 50.58 9.99 157.92 9.5 851.5 8.3731
+##PERF## paper beeadhoc 10 539.260 539.313 344993505 -
+##ARGS## routing-compare --scenario=paper --runs=5 --nNodes=100 --time=900 --areaX=3000 --areaY=1000 --flows=20 --cbrBps=2048 --speed=10 --speedMin=0 --propagation=tworay --range=250 --diag --mobility=rwp --transport=udp --protocols=aodv,dsdv,beeadhoc --firstRun=6 --pause=1000
+##PROV## commit=bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 ref=main run_id=43753094875 attempt=1 image=ghcr.io/swarm-routing/ns3-dev@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f profile=release harness=routing-compare base=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f base_tag=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b build_profile=optimized modules=swarm-core@111a67385fbcdaecff5efa49cbdd66b20a355a09,routing-bench@3d279b83392a00288050574cee4288f30205658b,beeadhoc@bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 key=82c301476fe70a60be8fc7e67ec0285d5903d31a1180ae705f6ea5976d2d11f7
+##CONFIG## scenario=paper nNodes=100 time=900 runs=5 firstRun=11 areaX=3000 areaY=1000 speed=10 speedMin=0 pause=1000 range=250 propagation=tworay mobility=rwp transport=udp flows=20 cbrBps=2048 offTime=0 rateManager=constant2 protocols=aodv,dsdv,beeadhoc
+##RUN## 11 aodv 94.6 21.6 356.5 49.89 12.04 22.38 4.5 107.5 6.3563
+##PERF## paper aodv 11 645.706 645.765 527738830 -
+##RUN## 12 aodv 81.6 72.0 895.5 43.91 22.75 58.16 8.5 inf 12.2103
+##PERF## paper aodv 12 1210.792 1210.886 834253444 -
+##RUN## 13 aodv 88.7 42.5 542.5 45.88 16.75 40.63 7.5 inf 8.8989
+##PERF## paper aodv 13 906.333 906.402 677697588 -
+##RUN## 14 aodv 89.4 45.0 592.5 47.13 17.32 41.52 7.5 inf 9.1643
+##PERF## paper aodv 14 964.970 965.047 700111432 -
+##RUN## 15 aodv 74.6 95.0 988.5 39.07 31.96 71.87 36.5 inf 17.0629
+##PERF## paper aodv 15 1420.259 1420.362 995217611 -
+##RUN## 11 dsdv 98.5 16.1 406.5 51.93 9.26 14.84 3.5 11.5 6.4485
+##PERF## paper dsdv 11 551.744 551.793 301967906 -
+##RUN## 12 dsdv 97.7 19.0 489.5 52.58 9.20 17.93 3.5 12.5 6.3964
+##PERF## paper dsdv 12 582.907 582.951 325406440 -
+##RUN## 13 dsdv 97.5 19.7 484.5 50.44 9.35 18.57 4.5 12.5 6.5376
+##PERF## paper dsdv 13 534.652 534.693 315373470 -
+##RUN## 14 dsdv 98.7 21.4 494.5 52.00 9.41 19.29 4.5 19.5 6.5305
+##PERF## paper dsdv 14 567.438 567.471 331704477 -
+##RUN## 15 dsdv 97.7 23.4 547.5 51.21 9.55 21.15 5.5 16.5 6.6313
+##PERF## paper dsdv 15 589.151 589.187 347213072 -
+##RUN## 11 beeadhoc 99.3 228.9 4069.5 52.34 7.64 120.52 4.5 790.5 6.5083
+##PERF## paper beeadhoc 11 378.920 378.940 286973183 -
+##RUN## 12 beeadhoc 98.6 196.5 2769.5 53.03 7.98 117.39 6.5 705.5 6.6582
+##PERF## paper beeadhoc 12 443.466 443.492 322610907 -
+##RUN## 13 beeadhoc 98.6 264.0 4160.5 50.99 9.21 147.12 9.5 846.5 7.7961
+##PERF## paper beeadhoc 13 459.133 459.171 340267257 -
+##RUN## 14 beeadhoc 99.2 253.5 2903.5 52.26 9.93 143.28 9.5 855.5 8.3561
+##PERF## paper beeadhoc 14 505.101 505.142 361356551 -
+##RUN## 15 beeadhoc 98.4 288.3 3176.5 51.56 11.51 158.36 13.5 1044.5 9.6467
+##PERF## paper beeadhoc 15 562.669 562.707 409953738 -
+##ARGS## routing-compare --scenario=paper --runs=5 --nNodes=100 --time=900 --areaX=3000 --areaY=1000 --flows=20 --cbrBps=2048 --speed=10 --speedMin=0 --propagation=tworay --range=250 --diag --mobility=rwp --transport=udp --protocols=aodv,dsdv,beeadhoc --firstRun=11 --pause=1000
+##PROV## commit=bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 ref=main run_id=43754574418 attempt=1 image=ghcr.io/swarm-routing/ns3-dev@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f profile=release harness=routing-compare base=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f base_tag=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b build_profile=optimized modules=swarm-core@111a67385fbcdaecff5efa49cbdd66b20a355a09,routing-bench@3d279b83392a00288050574cee4288f30205658b,beeadhoc@bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 key=8fa1a0a83517bfe53861d8e92a994a92e5b34f5bdad2438da2cf8296f68d83f8
+##CONFIG## scenario=paper nNodes=100 time=900 runs=5 firstRun=16 areaX=3000 areaY=1000 speed=10 speedMin=0 pause=1000 range=250 propagation=tworay mobility=rwp transport=udp flows=20 cbrBps=2048 offTime=0 rateManager=constant2 protocols=aodv,dsdv,beeadhoc
+##RUN## 16 aodv 86.3 54.0 680.5 45.20 19.01 47.21 6.5 inf 10.1205
+##PERF## paper aodv 16 974.316 974.395 753877627 -
+##RUN## 17 aodv 84.8 59.4 734.5 45.42 22.15 51.67 9.5 inf 11.7717
+##PERF## paper aodv 17 1188.056 1188.156 871552276 -
+##RUN## 18 aodv 53.0 196.1 1640.5 28.06 58.09 122.97 792.5 inf 31.2057
+##PERF## paper aodv 18 1723.902 1724.013 1177388369 -
+##RUN## 19 aodv 91.4 36.8 506.5 48.21 14.26 36.39 5.5 438.5 7.5622
+##PERF## paper aodv 19 809.456 809.511 596367917 -
+##RUN## 20 aodv 86.5 70.0 811.5 44.76 20.11 56.45 8.5 inf 10.7441
+##PERF## paper aodv 20 1092.554 1092.629 775564357 -
+##RUN## 16 dsdv 98.1 19.3 491.5 51.40 9.52 17.77 4.5 11.5 6.6068
+##PERF## paper dsdv 16 637.532 637.592 341349623 -
+##RUN## 17 dsdv 98.4 21.3 500.5 52.72 9.28 19.13 4.5 15.5 6.4418
+##PERF## paper dsdv 17 642.368 642.427 350017957 -
+##RUN## 18 dsdv 97.2 23.0 520.5 51.44 9.18 20.13 5.5 17.5 6.4166
+##PERF## paper dsdv 18 604.439 604.484 357782624 -
+##RUN## 19 dsdv 98.1 18.1 470.5 51.75 9.21 17.27 2.5 13.5 6.4237
+##PERF## paper dsdv 19 535.582 535.619 296465249 -
+##RUN## 20 dsdv 97.8 20.7 513.5 50.64 9.88 19.20 4.5 11.5 6.8284
+##PERF## paper dsdv 20 614.343 614.395 331775263 -
+##RUN## 16 beeadhoc 98.8 208.9 1762.5 51.77 9.71 138.45 9.5 819.5 8.2092
+##PERF## paper beeadhoc 16 538.048 538.096 372811106 -
+##RUN## 17 beeadhoc 98.0 336.6 5161.5 52.54 10.18 167.23 9.5 1063.5 8.7304
+##PERF## paper beeadhoc 17 538.552 538.597 382360257 -
+##RUN## 18 beeadhoc 90.2 303.4 3445.5 47.75 13.37 171.44 22.5 5699.5 11.0971
+##PERF## paper beeadhoc 18 575.275 575.326 403590143 -
+##RUN## 19 beeadhoc 99.3 146.5 1552.5 52.34 7.82 105.07 6.5 556.5 6.4309
+##PERF## paper beeadhoc 19 407.473 407.508 295279065 -
+##RUN## 20 beeadhoc 99.2 143.0 1141.5 51.35 8.75 116.70 7.5 558.5 7.0684
+##PERF## paper beeadhoc 20 482.501 482.542 338594514 -
+##ARGS## routing-compare --scenario=paper --runs=5 --nNodes=100 --time=900 --areaX=3000 --areaY=1000 --flows=20 --cbrBps=2048 --speed=10 --speedMin=0 --propagation=tworay --range=250 --diag --mobility=rwp --transport=udp --protocols=aodv,dsdv,beeadhoc --firstRun=16 --pause=1000
+##PROV## commit=bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 ref=main run_id=43761882969 attempt=1 image=ghcr.io/swarm-routing/ns3-dev@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f profile=release harness=routing-compare base=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b@sha256:5585a93c5cea1980592539e2d26a4e111e0ff4b0cc63b3dfd6ea5de459d80d3f base_tag=ghcr.io/swarm-routing/ns3-dev:3.48-optimized-fb7596b build_profile=optimized modules=swarm-core@111a67385fbcdaecff5efa49cbdd66b20a355a09,routing-bench@3d279b83392a00288050574cee4288f30205658b,beeadhoc@bc9cb7d9b296db01c3bd7cdb822bf3966c37e326 key=6d5efb40dcbd4da80792778ecf99e5805a858eae6cfef193880f873380bd85b0

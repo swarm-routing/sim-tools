@@ -236,6 +236,69 @@ def _jobs():
            "jobs-block", js["quiet/vanet-s5"])  # fmt: skip
 
 
+@case("step limit (#460): plan's limit lines, the margin, dispatch's refusal")
+def _step_limit():
+    old = os.environ.get("NS3_CAMPAIGN_PERF")
+    with tempfile.TemporaryDirectory() as d:
+        store = os.environ["NS3_CAMPAIGN_PERF"] = os.path.join(d, "perf.jsonl")
+        try:
+            plan = plan_of(d)
+            _code, _out, err = plan_out(plan, offline=True)
+            expect("limit\tno ##PERF## samples" in err, "limit-no-sample", err)
+            # control/grid: paper-benchmark, 20 seeds of anthocnet + aodv, 300 s each.
+            harness = cp.legacy_command("paper-benchmark.yml", {}, plan["program"])[0]
+            cp.campaign_module().cost.append_samples(store, [
+                {"kind": "perf", "id": f"{arm}{seed}", "arm": arm, "program": harness,
+                 "profile": "optimized", "scenario": "paper", "nNodes": 50, "time": 300,
+                 "seed": seed, "wall_s": 300.0}
+                for arm in ("anthocnet", "aodv") for seed in range(3)
+            ])  # fmt: skip
+            _code, _out, err = plan_out(plan, offline=True)
+            expect("limit\tcontrol/grid\t~200.0 min\tok" in err
+                   and "limit\tcontrol/sat\tunknown" in err, "limit-ok", err)  # fmt: skip
+            # 0.5 of 340 min is 170 min: 20 seeds x 600 s is over, 17 seeds fit.
+            over = (
+                "OVER 170 min (50% of the 340-min step limit): 20 seed(s) in the block, "
+                "blocks of at most 17 seed(s) fit"
+            )
+            keyed = plan_of(d, step_limit_margin=0.5)
+            _code, _out, err = plan_out(keyed, offline=True)
+            expect(f"limit\tcontrol/grid\t~200.0 min\t{over}" in err, "limit-plan-key", err)
+            fake = FakeGh()
+            err = dispatch(plan, os.path.join(d, "w1"), fake, step_limit_margin=0.5)
+            expect("dispatch refused: 1 job(s) over the step-limit margin" in err and over in err
+                   and not fake.dispatched, "limit-refused", err)  # fmt: skip
+            err = dispatch(keyed, os.path.join(d, "w2"), fake)
+            expect("dispatch refused" in err and not fake.dispatched, "limit-refused-key", err)
+            err = dispatch(keyed, os.path.join(d, "w3"), fake, dry_run=True)
+            expect("dispatch refused" not in err and over in err, "limit-dry-run", err)
+            err = dispatch(keyed, os.path.join(d, "w4"), fake, yes_over_limit=True)
+            expect(len(fake.dispatched) == 2 and over in err, "limit-yes", err)
+            err = dispatch(plan, os.path.join(d, "w5"), FakeGh())
+            expect("dispatch refused" not in err, "limit-under", err)
+            err = dispatch(plan, os.path.join(d, "w6"), FakeGh(), dry_run=True)
+            expect("limit\tcontrol/grid\t~200.0 min\tok" in err, "limit-dry-run-ok", err)
+            # A benchmark-cell job without --protocols runs the harness's default
+            # arms (filtered to those installed): unknown, never `ok`. Without
+            # --runs, --scenario=thesis runs 20 seeds.
+            bare = plan_of(d, cells={
+                "c": {"workflow": "benchmark-cell.yml",
+                      "inputs": {"harness": harness, "args": "--nNodes=50 --time=300"}},
+                "t": {"workflow": "benchmark-cell.yml",
+                      "inputs": {"harness": harness, "args": "--scenario=thesis "
+                                 "--nNodes=50 --time=300 --protocols=anthocnet,aodv"}},
+            }, jobs=[{"arms": ["control"], "cells": "*"}])  # fmt: skip
+            _code, _out, err = plan_out(bare, offline=True)
+            expect("limit\tcontrol/c\tunknown\t(no samples for its arms, no --protocols"
+                   in err and "limit\tcontrol/t\t~200.0 min\tok" in err,
+                   "limit-defaults", err)  # fmt: skip
+        finally:
+            if old is None:
+                os.environ.pop("NS3_CAMPAIGN_PERF", None)
+            else:
+                os.environ["NS3_CAMPAIGN_PERF"] = old
+
+
 @case("jobs: an unknown arm or cell is refused")
 def _jobs_unknown():
     for bad in ({"arms": ["nope"], "cells": "*"}, {"arms": ["quiet"], "cells": ["nope"]}):
