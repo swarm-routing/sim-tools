@@ -14,6 +14,7 @@ protocol.
     ns3-campaign plan     PLAN                  # the image and every cell's command; dispatches nothing
     ns3-campaign build    PLAN [--ref main] [--inline]  # the campaign image (campaign-image.yml), waits for it
     ns3-campaign dispatch PLAN [--cap N] [--wait]   # every cell in that image by digest, throttled
+    ns3-campaign recover  PLAN [--image-run RID]    # state.json + runs.tsv rebuilt from GitHub (#459)
     ns3-campaign status   PLAN [--brief]
     ns3-campaign collect  PLAN --out RUNS_ROOT  # runs/<date>-<name>/: cells/, plan.toml, manifest.json
     ns3-campaign verdicts PLAN --dir RUN_DIR    # each arm minus the reference, paired per seed
@@ -50,6 +51,26 @@ artifacts) lives in --work, default .campaign/<name>/, so every command is
 resumable: `dispatch` dispatches until the cap and exits, and is re-run until
 every label is logged (as AntHocNet's tools/bench/campaign.py, whose shape this
 ports: throttling, the run log, collect from artifacts).
+
+    state.json   image (by digest), tag, image_run, ref, plan, image_inputs, date
+    runs.tsv     label<TAB>run id, one line per dispatched cell
+    reused.tsv   label<TAB>source, one line per reused cell (#94)
+
+A campaign whose dispatching session is gone (#459): in a new session, with
+an empty --work, `recover PLAN` rebuilds state.json and runs.tsv from GitHub,
+then `status`, `collect` and `verdicts` run as in the first session, with the
+same ##PROV## checks. The image run is the newest successful campaign-image.yml
+run whose run-name is the plan's (`image campaigns/<name>.toml`, or the
+`--inline` name over the plan's text; `--image-run RID` picks one), and image
+and tag come from its artifact, ref from its branch. Each cell's run is the
+newest one titled `<name>/<label>` that uploaded `campaign-cell-<key>`, the
+key over that image's digest, and date is the earliest cell run's creation
+date (UTC). A run still queued or running has no artifact yet, so nothing
+ties it to the campaign: while one titled for a label is newer than that
+label's keyed run, recover writes nothing and asks to be run again once it
+finishes. A reused cell has no run of its own: recover lists it as not found
+and `dispatch` reuses it again (or sends it); with no cell run at all, only
+the image is recovered and that `dispatch` sets the date.
 
 Plan (TOML, committed under campaigns/ before the campaign runs: it is the
 pre-registration, copied into the run directory):
@@ -999,6 +1020,124 @@ def cmd_build(plan, a):
     print(f"image\t{state['image']}\t{state['tag']}")
 
 
+def image_titles(plan):
+    """The run-names `build` gives the plan's image run: by path, or --inline."""
+    path = plan["_path"]
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    titles = [f"image inline {plan['name']}@{hashlib.sha256(text.encode()).hexdigest()[:12]}"]
+    if PLAN_PATH.match(path):
+        titles.insert(0, f"image {path}")
+    return titles, text
+
+
+def all_runs(workflow, query):
+    """Every run of the workflow the query selects, page by page (100 a page)."""
+    out, page = [], 1
+    while True:
+        data = json.loads(
+            gh(f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100&page={page}")
+        )
+        runs = data.get("workflow_runs", [])
+        out += runs
+        if len(runs) < 100:
+            return out
+        page += 1
+
+
+def cmd_recover(plan, a):
+    """Rebuild state.json and runs.tsv from GitHub (#459): the image run by its
+    run-name, each cell's run by its campaign-cell-<key> artifact."""
+    work = work_dir(plan, a)
+    if load_state(work) or read_log(work):
+        sys.exit(f"{work} already holds a campaign's state: recover writes only an empty --work")
+    titles, text = image_titles(plan)
+    if a.image_run:
+        rid = a.image_run
+        title = json.loads(gh(f"repos/{REPO}/actions/runs/{rid}")).get("display_title")
+        if title not in titles:
+            sys.exit(f"image run {rid} is '{title}', not the plan's ({' or '.join(titles)})")
+    else:
+        runs = all_runs(IMAGE_WORKFLOW, "event=workflow_dispatch")
+        rids = {r["id"] for r in runs if r.get("display_title") in titles}
+        ok = sorted((r for r in rids if run_state(r) == "success"), reverse=True)
+        if not ok:
+            sys.exit(f"no successful {IMAGE_WORKFLOW} run named {' or '.join(titles)}")
+        if len(ok) > 1:
+            print(
+                f"image runs {ok}: the newest; --image-run picks another",
+                file=sys.stderr,
+            )
+        rid = ok[0]
+    run = json.loads(gh(f"repos/{REPO}/actions/runs/{rid}"))
+    with tempfile.TemporaryDirectory() as dest:  # nothing lands in --work before the end
+        fetch(rid, dest, "campaign-image")
+        with open(os.path.join(dest, "campaign-image.json")) as f:
+            info = json.load(f)
+    if not re.match(rf"^{re.escape(IMAGE)}@sha256:[0-9a-f]{{64}}$", info.get("image", "")):
+        sys.exit(f"image run {rid} reported no image by digest: {info}")
+    inline = run["display_title"].startswith("image inline ")
+    path = plan["_path"]
+    inputs = {"plan_toml": text, "label": run["display_title"].removeprefix("image ")}
+    state = {
+        "image_run": rid,
+        "ref": run.get("head_branch") or "main",
+        "plan": path,
+        "image_inputs": inputs if inline else {"plan": path},
+        "image": info["image"],
+        "tag": info["tag"],
+    }
+    # Cells: the newest run of this campaign that uploaded the cell's keyed
+    # artifact. A run still queued or running has none yet, so nothing ties it
+    # to this image and these flags: while one newer than the label's keyed
+    # run exists, nothing is recorded.
+    active = {}
+    for status in ("queued", "in_progress"):
+        for r in all_runs(CELL_WORKFLOW, f"status={status}"):
+            active.setdefault(r.get("display_title"), []).append(r["id"])
+    found, created, missing, pending = {}, [], [], []
+    for label, _cell, args in jobs(plan):
+        title = cell_inputs(plan, state, label, args)[0]
+        live, expired = artifact_runs(job_key(plan, state, args))
+        hit = None
+        for cid in live + expired:  # artifact_runs: newest live first
+            r = json.loads(gh(f"repos/{REPO}/actions/runs/{cid}"))
+            if r.get("display_title") == title and (hit is None or cid > hit[0]):
+                hit = (cid, r)
+        if active.get(title) and max(active[title]) > (hit[0] if hit else 0):
+            pending.append(f"{label} (run {max(active[title])})")
+            continue
+        if hit is None:
+            missing.append(label)
+            continue
+        found[label] = hit[0]
+        created.append(hit[1]["created_at"])
+    if pending:
+        sys.exit(
+            f"still queued or running: {', '.join(pending)}; nothing written. Run `recover` "
+            "again once they finish (their keyed artifacts tie them to this campaign)"
+        )
+    if found:  # dispatch's date: its first cell's, UTC; else `dispatch` sets it
+        state["date"] = min(created)[:10]
+    save_state(work, state)
+    with open(os.path.join(work, "runs.tsv"), "w") as f:
+        f.writelines(f"{label}\t{cid}\n" for label, cid in found.items())
+    print(f"image\t{state['image']}\t{state['tag']} (run {rid})")
+    for label, cid in found.items():
+        print(f"{label}\t{cid}")
+    print(
+        f"recovered {len(found)} of {len(jobs(plan))} cell run(s) into {work}",
+        file=sys.stderr,
+    )
+    if missing:
+        print(
+            f"no run found for {', '.join(missing)}: reused at dispatch, or never sent; "
+            "`dispatch` reuses or sends them"
+            + ("" if found else " (no cell run at all: date is set by that dispatch)"),
+            file=sys.stderr,
+        )
+
+
 MANIFESTS = (
     "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,"
     "application/vnd.docker.distribution.manifest.list.v2+json,"
@@ -1212,7 +1351,7 @@ def cmd_collect(plan, a):
     work = work_dir(plan, a)
     state, log = load_state(work), read_log(work)
     if not state.get("date"):
-        sys.exit("nothing dispatched yet")
+        sys.exit("nothing dispatched yet (dispatched from another session? run `recover` first)")
     by_cell, provs, errs, texts = {}, [], [], []
     reused = read_reused(work)
     for label, cell, args in jobs(plan):
@@ -1346,6 +1485,7 @@ COMMANDS = {
     "image-inputs": cmd_image_inputs,
     "stage": cmd_stage,
     "build": cmd_build,
+    "recover": cmd_recover,
     "dispatch": cmd_dispatch,
     "status": cmd_status,
     "collect": cmd_collect,
@@ -1366,7 +1506,7 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("plan")
         s.add_argument("--work", help="state directory (default .campaign/<name>)")
-        if name in ("plan", "build", "dispatch", "status", "collect"):
+        if name in ("plan", "build", "recover", "dispatch", "status", "collect"):
             change_plan.add_dispatcher(s)
         if name == "stage":
             s.add_argument("--root", default=".stage")
@@ -1389,6 +1529,14 @@ def main(argv=None):
                 "--benchmarks",
                 metavar="DIR",
                 help="a swarm-routing/benchmarks checkout to reuse released cells from",
+            )
+        if name == "recover":
+            s.add_argument(
+                "--image-run",
+                type=int,
+                metavar="RID",
+                help="the campaign-image.yml run to recover from (default: the newest "
+                "successful one named for the plan)",
             )
         if name == "dispatch":
             s.add_argument("--cap", type=int)
