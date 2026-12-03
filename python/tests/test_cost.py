@@ -314,7 +314,7 @@ def test_step_limit():
          ("y", "routing-compare", ["aodv"], None, 900, 5)], bee, 0.7)  # fmt: skip
     check(
         flagged == ["x"] and "<=" in lines[0] and "slowest known arm, aodv" in lines[0]
-        and lines[1] == "limit\ty\tunknown\t(no samples for its arms, or no --nNodes/--time)",
+        and lines[1] == "limit\ty\tunknown\t(no samples for its arms, no --protocols, or no --nNodes/--time)",
         f"step limit: an unsampled arm is bounded; a job without a size unknown ({lines})",
     )  # fmt: skip
     lines, flagged = cost.step_limit(rows, [], 0.7)

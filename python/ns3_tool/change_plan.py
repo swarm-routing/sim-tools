@@ -205,6 +205,9 @@ flags a job above the margin with the largest seed block that fits:
 
     step_limit_margin: 0.6        # optional, default 0.7; --step-limit-margin overrides it
 
+A job whose args name no --protocols is `unknown` (the harness runs its
+default arms, filtered to those installed, which the plan cannot know); an
+omitted --runs counts 1 seed, 20 under --scenario=thesis, as the harness does.
 With no sample one line says so (`cost.py seed results/cells --append` seeds
 the store from the repository's committed cells). `dispatch` refuses a job
 not yet logged that is over the margin, unless `--yes-over-limit` (a dry run
@@ -1200,8 +1203,11 @@ def limit_lines(plan, mine, a):
     for label, _cell, _arm, wf, inp in mine:
         harness, args, _version = legacy_command(wf, inp, plan["program"])
         p = cm.parameters(args)
-        protos = str(p.get("protocols") or "anthocnet").split(",")
-        rows.append((label, harness, protos, p.get("nNodes"), p.get("time"), p.get("runs", 1)))
+        # No --protocols: the harness runs its default arms, filtered to those
+        # installed beside it, which this cannot know: the job is unknown.
+        protos = str(p["protocols"]).split(",") if p.get("protocols") else None
+        runs = p.get("runs") or (20 if p.get("scenario") == "thesis" else 1)  # the harness's
+        rows.append((label, harness, protos, p.get("nNodes"), p.get("time"), runs))
     samples = cost.read_samples(cost.store_path(cm.CACHE), cost.SEED_TABLE)
     return cost.step_limit(rows, samples, margin)
 
@@ -1261,7 +1267,7 @@ def cmd_dispatch(plan, a):
             + "\n".join(lines)
             + "\n(re-cut the seed blocks, or --yes-over-limit dispatches anyway)"
         )
-    if flagged:
+    if flagged or a.dry_run:
         print("\n".join(lines), file=sys.stderr)
     counts = {"reuse": 0, "run": 0}
     for label, cell, arm, jwf, inp in mine:

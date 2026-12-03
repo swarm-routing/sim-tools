@@ -436,6 +436,8 @@ def step_margin(flag=None, plan_value=None):
 def job_wall(fitted, program, arms, nodes, time, profile="optimized"):
     """(seconds per seed, basis) of one job: its arms one after another; basis
     'fit', 'bound:<arm>' (an upper bound) or None with seconds None (unknown)."""
+    if not arms:
+        return None, None
     total, basis = 0.0, "fit"
     for arm in arms:
         w, b = arm_wall(fitted, program, arm, profile, nodes, time)
@@ -463,7 +465,8 @@ def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized")
         per, basis = job_wall(fitted, program, arms, nodes, time, profile)
         if per is None:
             lines.append(
-                f"limit\t{label}\tunknown\t(no samples for its arms, or no --nNodes/--time)"
+                f"limit\t{label}\tunknown\t(no samples for its arms, no --protocols, "
+                "or no --nNodes/--time)"
             )
             continue
         bound = basis != "fit"

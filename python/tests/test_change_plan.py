@@ -276,6 +276,22 @@ def _step_limit():
             expect(len(fake.dispatched) == 2 and over in err, "limit-yes", err)
             err = dispatch(plan, os.path.join(d, "w5"), FakeGh())
             expect("dispatch refused" not in err, "limit-under", err)
+            err = dispatch(plan, os.path.join(d, "w6"), FakeGh(), dry_run=True)
+            expect("limit\tcontrol/grid\t~200.0 min\tok" in err, "limit-dry-run-ok", err)
+            # A benchmark-cell job without --protocols runs the harness's default
+            # arms (filtered to those installed): unknown, never `ok`. Without
+            # --runs, --scenario=thesis runs 20 seeds.
+            bare = plan_of(d, cells={
+                "c": {"workflow": "benchmark-cell.yml",
+                      "inputs": {"harness": harness, "args": "--nNodes=50 --time=300"}},
+                "t": {"workflow": "benchmark-cell.yml",
+                      "inputs": {"harness": harness, "args": "--scenario=thesis "
+                                 "--nNodes=50 --time=300 --protocols=anthocnet,aodv"}},
+            }, jobs=[{"arms": ["control"], "cells": "*"}])  # fmt: skip
+            _code, _out, err = plan_out(bare, offline=True)
+            expect("limit\tcontrol/c\tunknown\t(no samples for its arms, no --protocols"
+                   in err and "limit\tcontrol/t\t~200.0 min\tok" in err,
+                   "limit-defaults", err)  # fmt: skip
         finally:
             if old is None:
                 os.environ.pop("NS3_CAMPAIGN_PERF", None)
