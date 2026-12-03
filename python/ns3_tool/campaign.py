@@ -189,6 +189,20 @@ printing the breakdown, unless `--yes-over-budget` is given. Without a
 budget there is no guard. Cells found reusable during that same `dispatch`
 are not subtracted: the guard reads an upper bound.
 
+The step limit (#460): a cell's run step is capped at 340 minutes
+(cost.STEP_LIMIT_MIN), so `plan` prints on stderr one `limit` line per job,
+its estimated wall time (every arm for every seed of its block, from the same
+fit, or the slowest known arm's upper bound) and `ok`, or `OVER` with the
+largest seed block that fits when it exceeds the margin, default 70 % of the
+limit:
+
+    step_limit_margin = 0.6               # optional; --step-limit-margin overrides it
+    limit  static-mesh-s1  ~332.8 min  OVER 238 min (70% of the 340-min step limit): 10 seed(s) in the block, blocks of at most 7 seed(s) fit
+
+With no sample it prints one line saying so, and a job it cannot estimate is
+`unknown`. `dispatch` refuses, before sending any cell, a job not yet
+dispatched or reused that is over the margin, unless `--yes-over-limit`.
+
 Per-arm cost under the verdicts (#91): after every verdict line, `verdicts`
 prints on stderr, per cell and arm with ##PERF## rows, CPU seconds per
 simulated second (cpu_s over the ##CONFIG## time=) and events per wall
@@ -260,7 +274,7 @@ RESERVED = ("--runs", "--firstRun", "--protocols")
 KEYS = {
     "name", "base", "program", "harness", "arms", "reference", "seeds",
     "first_seed", "cap", "modules", "suites", "install", "cells",
-    "budget_minutes",
+    "budget_minutes", "step_limit_margin",
 }  # fmt: skip
 
 
@@ -313,6 +327,11 @@ def validate(plan):
     budget = plan.get("budget_minutes", 1)
     if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0:
         errs.append(f"budget_minutes {budget}: runner-minutes > 0 (#95)")
+    margin = plan.get("step_limit_margin", cost.STEP_MARGIN)
+    if isinstance(margin, bool) or not isinstance(margin, (int, float)) or not 0 < margin <= 1:
+        errs.append(
+            f"step_limit_margin {margin}: a share of the step limit, 0 < margin <= 1 (#460)"
+        )
     specs = plan["modules"] if isinstance(plan["modules"], list) else []
     if not specs:
         errs.append("modules: a list of name=owner/repo@<commit>[:subdir]")
@@ -837,6 +856,24 @@ def cost_lines(plan, todo):
     return lines, est["total"]["minutes"]
 
 
+def limit_rows(plan, todo):
+    """cost.step_limit's rows of the jobs `todo` [(label, args, ...)]."""
+    rows = []
+    for label, args, *_ in todo:
+        p = parameters(args)
+        rows.append(
+            (label, plan["program"], plan["arms"], p.get("nNodes"), p.get("time"), p["runs"])
+        )
+    return rows
+
+
+def limit_lines(plan, todo, a):
+    """(limit lines, flagged labels) of the jobs `todo` (#460)."""
+    margin = cost.step_margin(getattr(a, "step_limit_margin", None), plan.get("step_limit_margin"))
+    samples = cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE)
+    return cost.step_limit(limit_rows(plan, todo), samples, margin)
+
+
 def run_seconds(rid):
     """A run's duration (updated_at - run_started_at), or None if it cannot be read."""
     try:
@@ -907,7 +944,7 @@ def cmd_plan(plan, a):
     if state.get("image"):
         print(f"{n} cells, {reusable} reusable, {n - reusable} to run", file=sys.stderr)
     lines, _total = cost_lines(plan, todo)  # only when a sample exists (#95)
-    for line in lines or []:
+    for line in (lines or []) + limit_lines(plan, todo, a)[0]:
         print(line, file=sys.stderr)
 
 
@@ -1199,6 +1236,21 @@ def cmd_dispatch(plan, a):
                     "(--yes-over-budget dispatches anyway; reusable cells are not subtracted)"
                 )
             print(f"over budget, dispatching anyway: {why}\n{breakdown}", file=sys.stderr)
+    todo = [
+        (label, args)
+        for label, _cell, args in jobs(plan)
+        if not (label in done or (a.reuse and label in reused))
+    ]
+    lines, flagged = limit_lines(plan, todo, a)
+    if flagged:  # the step limit (#460), before any cell is sent
+        if not a.yes_over_limit:
+            sys.exit(
+                f"dispatch refused: {len(flagged)} job(s) over the step-limit margin\n"
+                + "\n".join(lines)
+                + "\n(re-cut the seed blocks, or --yes-over-limit dispatches anyway)"
+            )
+        print("over the step-limit margin, dispatching anyway:\n" + "\n".join(lines),
+              file=sys.stderr)  # fmt: skip
     state.setdefault("date", datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     save_state(work, state)
     cap = a.cap or plan["cap"]
@@ -1538,7 +1590,20 @@ def main(argv=None):
                 help="the campaign-image.yml run to recover from (default: the newest "
                 "successful one named for the plan)",
             )
+        if name in ("plan", "dispatch"):
+            s.add_argument(
+                "--step-limit-margin",
+                type=float,
+                metavar="M",
+                help="flag a job above M of the 340-min step limit (default: the plan's "
+                "step_limit_margin, else 0.7; #460)",
+            )
         if name == "dispatch":
+            s.add_argument(
+                "--yes-over-limit",
+                action="store_true",
+                help="dispatch even when a job is over the step-limit margin",
+            )
             s.add_argument("--cap", type=int)
             s.add_argument(
                 "--wait", action="store_true", help="sleep at the cap instead of exiting"

@@ -12,7 +12,13 @@
 3. The samples: ##PERF## rows joined to their ##CONFIG##, their id from
    ##PROV##; the store deduplicates and stays bounded; the seed table comes
    from a benchmarks checkout whose files match their manifest.
-4. The cost under the verdicts (#91): per arm, CPU s per simulated s and
+4. A protocol repository's cells (#460): bee-anchor-2's ##PERF## rows (an
+   excerpt of two swarm-routing/BeeAdHoc cells in fixtures/perf/) fit through
+   `fit DIR`, `seed DIR` (no manifest) and `seed DIR --append`.
+5. The step limit (#460): each job's wall time against a margin of 340 min,
+   the largest block that fits, a bound, an unknown job, no samples at all,
+   and the margin's range.
+6. The cost under the verdicts (#91): per arm, CPU s per simulated s and
    events/s as median [min..max]; '-' for a value a row cannot give; no line
    at all without a per-arm ##PERF## row.
 
@@ -236,10 +242,97 @@ def test_verdict_cost():
     )
 
 
+BEE = os.path.join(TESTS, "fixtures", "perf", "bee-anchor-2")
+BEE_ARMS = ["aodv", "dsdv", "beeadhoc"]
+
+
+def run_main(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        cost.main(argv)
+    return out.getvalue(), err.getvalue()
+
+
+def test_older_rows():
+    got = cost.cells_samples(BEE)
+    check(
+        len(got) == 2 * 3 * 20
+        and {s["program"] for s in got} == {"routing-compare"}
+        and {(s["nNodes"], s["time"]) for s in got} == {(100, 900)},
+        f"bee-anchor-2: every ##PERF## row, its program from ##ARGS## ({len(got)})",
+    )
+    out, _e = run_main(["fit", BEE])
+    fitted = [ln.split("\t")[1] for ln in out.splitlines() if ln.startswith("routing-compare")]
+    check(sorted(fitted) == sorted(BEE_ARMS), f"fit DIR: one fit per arm of the cells ({out})")
+    one = os.path.join(BEE, "bee-anchor-p30-bee-anchor-2.txt")
+    out1, _e = run_main(["fit", one])
+    check("\tn=20\t" in out1, "fit FILE: a single cell")
+    out, _e = run_main(["seed", BEE])
+    check(len(out.splitlines()) == 120, "seed DIR without runs/: a protocol's results/cells/")
+    with tempfile.TemporaryDirectory() as d:
+        old = os.environ.get("NS3_CAMPAIGN_PERF")
+        os.environ["NS3_CAMPAIGN_PERF"] = os.path.join(d, "perf.jsonl")
+        try:
+            _o, err = run_main(["seed", BEE, "--append"])
+            _o, err2 = run_main(["seed", BEE, "--append"])
+            n = len(cost.read_samples(os.environ["NS3_CAMPAIGN_PERF"]))
+        finally:
+            if old is None:
+                os.environ.pop("NS3_CAMPAIGN_PERF")
+            else:
+                os.environ["NS3_CAMPAIGN_PERF"] = old
+    check(
+        n == 120 and "120 added" in err and "0 added" in err2,
+        f"seed --append: into the store, once ({err}{err2})",
+    )
+
+
+def test_step_limit():
+    bee = cost.cells_samples(BEE)
+    rows = [("s4", "routing-compare", BEE_ARMS, 100, 900, 4),
+            ("s8", "routing-compare", BEE_ARMS, 100, 900, 8)]  # fmt: skip
+    lines, flagged = cost.step_limit(rows, bee, 0.7)
+    per = sum(cost.arm_wall(cost.fits(bee), "routing-compare", a, "optimized", 100, 900)[0]
+              for a in BEE_ARMS)  # fmt: skip
+    most = int(0.7 * 340 * 60 // per)
+    check(
+        flagged == ["s8"]
+        and lines[0] == f"limit\ts4\t~{per * 4 / 60:.1f} min\tok"
+        and lines[1].startswith(f"limit\ts8\t~{per * 8 / 60:.1f} min\tOVER 238 min (70% of")
+        and lines[1].endswith(f"8 seed(s) in the block, blocks of at most {most} seed(s) fit")
+        and lines[-1] == "limit\t1 of 2 job(s) over 238 min (70% of the 340-min step limit)",
+        f"step limit: a block over the margin, the largest that fits ({lines})",
+    )
+    check(cost.step_limit(rows, bee, 1.0)[1] == [], "step limit: the margin moves the line")
+    lines, flagged = cost.step_limit(
+        [("x", "routing-compare", ["aodv", "olsr"], 100, 900, 9),
+         ("y", "routing-compare", ["aodv"], None, 900, 5)], bee, 0.7)  # fmt: skip
+    check(
+        flagged == ["x"] and "<=" in lines[0] and "slowest known arm, aodv" in lines[0]
+        and lines[1] == "limit\ty\tunknown\t(no samples for its arms, or no --nNodes/--time)",
+        f"step limit: an unsampled arm is bounded; a job without a size unknown ({lines})",
+    )  # fmt: skip
+    lines, flagged = cost.step_limit(rows, [], 0.7)
+    check(
+        flagged == [] and len(lines) == 1 and lines[0].startswith("limit\tno ##PERF## samples"),
+        "step limit: no sample says so",
+    )
+    check(cost.step_margin() == 0.7 and cost.step_margin(None, 0.5) == 0.5
+          and cost.step_margin(0.9, 0.5) == 0.9, "step margin: flag, plan, default")  # fmt: skip
+    for bad in (0, 1.5, True, "0.7"):
+        try:
+            cost.step_margin(bad)
+            check(False, f"step margin {bad!r} refused")
+        except SystemExit as e:
+            check("0 < margin <= 1" in str(e.code), f"step margin {bad!r} refused")
+
+
 if __name__ == "__main__":
     test_fit()
     test_estimate()
     test_samples()
     test_seed()
+    test_older_rows()
+    test_step_limit()
     test_verdict_cost()
     print("test_cost: all ok")
