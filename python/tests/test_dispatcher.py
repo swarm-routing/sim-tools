@@ -263,7 +263,7 @@ def test_campaign_through_rest():
         if p.endswith("/zip"):
             return 200, {}, fake(p, binary=True)
         out = fake(p)
-        if "status=" in p:  # the fake answers the --jq .total_count already
+        if "status=" in p and p.endswith("per_page=1"):  # the fake answers the --jq .total_count
             return js({"total_count": int(out)})
         return 200, {"Content-Type": "application/json"}, out.encode()
 

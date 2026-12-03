@@ -18,6 +18,7 @@ Run: python3 test_campaign.py     (no pytest dependency; exits non-zero on the
 
 import contextlib
 import copy
+import datetime
 import hashlib
 import importlib.util
 import io
@@ -60,6 +61,7 @@ BASE = "sha256:" + "b" * 64
 IMAGE = cp.IMAGE + "@sha256:" + "c" * 64
 OTHER = cp.IMAGE + "@sha256:" + "d" * 64
 LEAD7 = "4fe1400"  # the example plan's first module (anthocnet) commit
+TODAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
 def check(cond, what):
@@ -413,6 +415,8 @@ class FakeGitHub:
                 "conclusion": "failure"
                 if self.failed and title.endswith(self.failed)
                 else "success",
+                "created_at": TODAY + "T10:00:00Z",
+                "head_branch": body["ref"],
             }
             if self.perf:
                 self.runs[rid].update(
@@ -433,9 +437,14 @@ class FakeGitHub:
             return ""
         m = re.match(r"repos/[^/]+/[^/]+/actions/workflows/([^/]+)/runs\?(.*)$", path)
         if m:
-            if "status=" in m[2]:
+            if "status=" in m[2] and m[2].endswith("per_page=1"):  # active_runs' count
                 return str(self.active if "queued" in m[2] else 0)
-            runs = [r for r in self.runs.values() if r["wf"] == m[1]]
+            status = re.search(r"status=(\w+)", m[2])
+            runs = [
+                r
+                for r in self.runs.values()
+                if r["wf"] == m[1] and (not status or r["status"] == status[1])
+            ]
             return json.dumps({"workflow_runs": runs})
         m = re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/artifacts$", path)
         if m:
@@ -688,6 +697,141 @@ def test_build_inline():
         shutil.copyfile(EXAMPLE, with_install)
         code, _o, _e = run(["build", with_install, "--inline", "--work", os.path.join(d, "w2")])
         check(code and "[install]" in code, "build --inline: refuses a plan with [install]")
+
+
+def test_recover():
+    # A campaign dispatched in one session, collected in another (#459).
+    root = os.path.join(HERE, "..", "..")
+    old = os.getcwd()
+    os.chdir(root)
+    plan_path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan = cp.load_plan(plan_path)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            fake = FakeGitHub(plan)
+            cp.gh = fake
+            first, again = os.path.join(d, "first"), os.path.join(d, "again")
+            run(["build", plan_path, "--work", first])
+            run(["dispatch", plan_path, "--work", first, "--no-reuse"])
+            run(
+                [
+                    "collect",
+                    plan_path,
+                    "--work",
+                    first,
+                    "--out",
+                    os.path.join(d, "runs1"),
+                ]
+            )
+            code, _o, _e = run(["collect", plan_path, "--work", again, "--out", d])
+            check(code and "recover" in code, "collect: an empty --work points at recover")
+            # Noise the recovery must skip: a failed rebuild of the image.
+            fake.next_id += 100
+            other = copy.deepcopy(fake.runs[min(fake.runs)])
+            other.update(id=fake.next_id + 1, conclusion="failure")
+            fake.runs[other["id"]] = other
+            code, out, err = run(["recover", plan_path, "--work", again])
+            check(code is None, f"recover runs ({code}, {err})")
+            want, got = cp.load_state(first), cp.load_state(again)
+            check(got == want, "recover: state.json as build and dispatch wrote it")
+            check(
+                cp.read_log(again) == cp.read_log(first),
+                "recover: runs.tsv, every label to its run",
+            )
+            code, _o, _e = run(["recover", plan_path, "--work", again])
+            check(code and "already holds" in code, "recover: never overwrites a state")
+            code, _o, _e = run(
+                [
+                    "collect",
+                    plan_path,
+                    "--work",
+                    again,
+                    "--out",
+                    os.path.join(d, "runs2"),
+                ]
+            )
+            check(code is None, f"collect: from the recovered state ({code})")
+            name = f"{TODAY}-anthocnet-aodv-smoke"
+            for f in ("manifest.json", "cells/static-mesh.txt"):
+                a = open(os.path.join(d, "runs1", name, f)).read()
+                b = open(os.path.join(d, "runs2", name, f)).read()
+                check(a == b, f"collect: {f} byte-identical from recovered state")
+
+            # The ##PROV## checks still bite: a cell that ran another image.
+            fake2 = FakeGitHub(plan, wrong=["static-mesh-s11"])
+            cp.gh = fake2
+            w1, w2 = os.path.join(d, "w1"), os.path.join(d, "w2")
+            run(["build", plan_path, "--work", w1])
+            run(["dispatch", plan_path, "--work", w1, "--no-reuse"])
+            code, _o, _e = run(["recover", plan_path, "--work", w2])
+            code, _o, _e = run(["collect", plan_path, "--work", w2, "--out", w2 + "-runs"])
+            check(
+                code and "not the campaign image" in code,
+                "collect from recovered state: the same ##PROV## checks",
+            )
+
+            # A cell still running has no artifact yet: found by its run-name.
+            fake3 = FakeGitHub(plan)
+            cp.gh = fake3
+            w3, w4 = os.path.join(d, "w3"), os.path.join(d, "w4")
+            run(["build", plan_path, "--work", w3])
+            run(["dispatch", plan_path, "--work", w3, "--no-reuse"])
+            log = cp.read_log(w3)
+            busy = int(log["static-mesh-s11"])
+            fake3.runs[busy].update(status="in_progress", conclusion=None)
+            del fake3.artifacts[busy]
+            gone = int(log["static-mesh-s1"])
+            del fake3.artifacts[gone]  # reused at dispatch, or never sent: no run to find
+            code, out, err = run(["recover", plan_path, "--work", w4])
+            check(
+                code is None
+                and cp.read_log(w4) == {"grid-rwp": log["grid-rwp"], "static-mesh-s11": str(busy)}
+                and "no run found for static-mesh-s1" in err,
+                f"recover: a running cell by its title, a missing one named ({cp.read_log(w4)}, {err})",
+            )
+            code, _o, _e = run(
+                [
+                    "recover",
+                    plan_path,
+                    "--work",
+                    os.path.join(d, "w5"),
+                    "--image-run",
+                    str(busy),
+                ]
+            )
+            check(
+                code and "not the plan's" in code,
+                "recover --image-run: refuses another run",
+            )
+            cp.gh = FakeGitHub(plan)
+            code, _o, _e = run(["recover", plan_path, "--work", os.path.join(d, "w7")])
+            check(
+                code and "no successful" in code,
+                "recover: no image run, nothing written",
+            )
+            check(
+                not os.path.exists(os.path.join(d, "w7")),
+                "recover: writes nothing on failure",
+            )
+
+        # build --inline: the image run is found by the inline name.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "inline.toml")
+            text = toml_of({k: v for k, v in example().items() if k != "install"})
+            with open(path, "w") as f:
+                f.write(text)
+            fake = FakeGitHub(cp.load_plan(path))
+            cp.gh = fake
+            first, again = os.path.join(d, "first"), os.path.join(d, "again")
+            code, _o, _e = run(["build", path, "--inline", "--work", first])
+            run(["dispatch", path, "--work", first, "--no-reuse"])
+            code, _o, err = run(["recover", path, "--work", again])
+            check(
+                code is None and cp.load_state(again) == cp.load_state(first),
+                f"recover: an --inline build's state ({code}, {err})",
+            )
+    finally:
+        os.chdir(old)
 
 
 def test_pinned_base():
@@ -1301,6 +1445,7 @@ if __name__ == "__main__":
     test_stage()
     test_campaign()
     test_build_inline()
+    test_recover()
     test_pinned_base()
     test_cell_key()
     test_reuse()
