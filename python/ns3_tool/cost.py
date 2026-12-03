@@ -491,22 +491,28 @@ def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized")
 
 
 def cell_files(root):
-    """Every .txt under `root` (a file is itself), sorted."""
-    if os.path.isfile(root):
-        return [root]
-    return sorted(
-        os.path.join(d, f) for d, _ds, fs in os.walk(root) for f in fs if f.endswith(".txt")
-    )
+    """(base, [real path of every .txt under `root`]), sorted; a file is itself.
+    A file whose real path (symlinks resolved) leaves `root` is skipped."""
+    base = os.path.realpath(root)
+    if os.path.isfile(base):
+        return os.path.dirname(base), [base]
+    out = []
+    for d, _ds, fs in os.walk(base):
+        for name in fs:
+            real = os.path.realpath(os.path.join(d, name))
+            if name.endswith(".txt") and os.path.commonpath([real, base]) == base:
+                out.append(real)
+    return base, sorted(out)
 
 
 def cells_samples(root, profile="optimized"):
     """Samples of every .txt under `root`: a protocol repository's results/cells/
     (no manifest; each block's program from its ##ARGS##)."""
     out = []
-    for path in cell_files(root):
+    base, paths = cell_files(root)
+    for path in paths:
         with open(path, encoding="utf-8", errors="replace") as f:
-            src = path if path == root else os.path.relpath(path, root)
-            out += samples_of_text(f.read(), profile, None, src)
+            out += samples_of_text(f.read(), profile, None, os.path.relpath(path, base))
     return out
 
 

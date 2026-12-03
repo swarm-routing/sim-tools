@@ -270,6 +270,11 @@ def test_older_rows():
     out, _e = run_main(["seed", BEE])
     check(len(out.splitlines()) == 120, "seed DIR without runs/: a protocol's results/cells/")
     with tempfile.TemporaryDirectory() as d:
+        os.mkdir(os.path.join(d, "cells"))
+        os.symlink(one, os.path.join(d, "cells", "outside.txt"))
+        check(cost.cells_samples(os.path.join(d, "cells")) == [],
+              "cells DIR: a .txt whose real path leaves DIR is not read")  # fmt: skip
+    with tempfile.TemporaryDirectory() as d:
         old = os.environ.get("NS3_CAMPAIGN_PERF")
         os.environ["NS3_CAMPAIGN_PERF"] = os.path.join(d, "perf.jsonl")
         try:
