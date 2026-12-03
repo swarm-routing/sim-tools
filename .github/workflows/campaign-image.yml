@@ -25,7 +25,10 @@ run-name: image ${{ inputs.plan || inputs.label || 'inline plan' }}
 # reusable-ns3-image.yml resolves the tag itself and takes no digest, so this
 # workflow refuses the run when the tag no longer resolves to the pin (before
 # the build) and `record` refuses an image whose ns3-dev.digest label, the
-# digest it was built FROM, is another.
+# digest it was built FROM, is another. A tag moving between the two reads
+# still costs a build and pushes a stray image (its own <base7> tag, never
+# recorded, aged out with the dev images); closing that window needs a digest
+# input in reusable-ns3-image.yml (#457).
 on:
   workflow_dispatch:
     inputs:
