@@ -21,6 +21,14 @@ run-name: image ${{ inputs.plan || inputs.label || 'inline plan' }}
 # committed path: exactly one of the two. The text reaches the validator only
 # through the environment, on stdin (`campaign.py image-inputs -`), never as
 # shell text, and a plan handed that way may not have an [install] table.
+# A plan may pin its base, `base = "<ver>-optimized@sha256:..."` (#457):
+# reusable-ns3-image.yml resolves the tag itself and takes no digest, so this
+# workflow refuses the run when the tag no longer resolves to the pin (before
+# the build) and `record` refuses an image whose ns3-dev.digest label, the
+# digest it was built FROM, is another. A tag moving between the two reads
+# still costs a build and pushes a stray image (its own <base7> tag, never
+# recorded, aged out with the dev images); closing that window needs a digest
+# input in reusable-ns3-image.yml (#457).
 on:
   workflow_dispatch:
     inputs:
@@ -49,6 +57,7 @@ jobs:
       modules: ${{ steps.plan.outputs.modules }}
       stage: ${{ steps.plan.outputs.stage }}
       ns3-version: ${{ steps.plan.outputs.ns3-version }}
+      base-digest: ${{ steps.plan.outputs.base-digest }}
       tag: ${{ steps.plan.outputs.tag }}
       test-suites: ${{ steps.plan.outputs.test-suites }}
       expect: ${{ steps.plan.outputs.expect }}
@@ -81,6 +90,20 @@ jobs:
           else
             echo "::error::give plan (campaigns/<name>.toml) or plan_toml"; exit 1
           fi
+      - name: A pinned base is still its tag's digest
+        if: steps.plan.outputs.base-digest != ''
+        timeout-minutes: 3
+        env:
+          VERSION: ${{ steps.plan.outputs.ns3-version }}
+          PIN: ${{ steps.plan.outputs.base-digest }}
+        # The same reading as reusable-ns3-image.yml's resolve step.
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/swarm-routing/ns3-dev:${VERSION}-optimized"
+          got=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          [ "$got" = "$PIN" ] || { echo "::error::$ref is $got now, the plan pins $PIN: the image would build FROM another base"; exit 1; }
+          echo "$ref = $PIN, as the plan pins"
 
   image:
     needs: inputs
@@ -124,6 +147,7 @@ jobs:
           IMAGE: ${{ needs.image.outputs.image }}
           TAG: ${{ needs.image.outputs.tag }}
           EXPECT: ${{ needs.inputs.outputs.expect }}
+          PIN: ${{ needs.inputs.outputs.base-digest }}
         run: |
           set -euo pipefail
           [[ "$IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "::error::no image digest: '$IMAGE'"; exit 1; }
@@ -135,6 +159,10 @@ jobs:
           staged=$(docker run --rm "$IMAGE" bash -c 'cat /src/*/.swarm-module 2>/dev/null || true')
           got=$(printf '%s\n%s\n' "$deps" "$staged" | sed -n 's/^\([^=]*\)=.*@\([0-9a-f]\{40\}\)$/\1@\2/p' | LC_ALL=C sort | paste -sd, -)
           [ "$got" = "$EXPECT" ] || { echo "::error::$IMAGE holds $got, the plan $EXPECT (a reused tag from other commits: bump the first module's commit)"; exit 1; }
+          if [ -n "$PIN" ]; then  # the digest the image was built FROM (#457)
+            from=$(docker inspect --format '{{ index .Config.Labels "io.github.swarm-routing.ns3-dev.digest" }}' "$IMAGE")
+            [ "$from" = "$PIN" ] || { echo "::error::$IMAGE was built FROM ns3-dev@$from, the plan pins $PIN"; exit 1; }
+          fi
           python3 -c 'import json,os; print(json.dumps({"image": os.environ["IMAGE"], "tag": os.environ["TAG"]}))' \
             | tee campaign-image.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
