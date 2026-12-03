@@ -64,10 +64,13 @@ run whose run-name is the plan's (`image campaigns/<name>.toml`, or the
 `--inline` name over the plan's text; `--image-run RID` picks one), and image
 and tag come from its artifact, ref from its branch. Each cell's run is the
 newest one titled `<name>/<label>` that uploaded `campaign-cell-<key>`, the
-key over that image's digest (a run still queued or running: by its title
-alone), and date is the earliest cell run's creation date (UTC). A reused
-cell has no run of its own: recover lists it as not found and `dispatch`
-reuses it again (or sends it).
+key over that image's digest, and date is the earliest cell run's creation
+date (UTC). A run still queued or running has no artifact yet, so nothing
+ties it to the campaign: while one titled for a label is newer than that
+label's keyed run, recover writes nothing and asks to be run again once it
+finishes. A reused cell has no run of its own: recover lists it as not found
+and `dispatch` reuses it again (or sends it); with no cell run at all, only
+the image is recovered and that `dispatch` sets the date.
 
 Plan (TOML, committed under campaigns/ before the campaign runs: it is the
 pre-registration, copied into the run directory):
@@ -1028,6 +1031,20 @@ def image_titles(plan):
     return titles, text
 
 
+def all_runs(workflow, query):
+    """Every run of the workflow the query selects, page by page (100 a page)."""
+    out, page = [], 1
+    while True:
+        data = json.loads(
+            gh(f"repos/{REPO}/actions/workflows/{workflow}/runs?{query}&per_page=100&page={page}")
+        )
+        runs = data.get("workflow_runs", [])
+        out += runs
+        if len(runs) < 100:
+            return out
+        page += 1
+
+
 def cmd_recover(plan, a):
     """Rebuild state.json and runs.tsv from GitHub (#459): the image run by its
     run-name, each cell's run by its campaign-cell-<key> artifact."""
@@ -1041,7 +1058,8 @@ def cmd_recover(plan, a):
         if title not in titles:
             sys.exit(f"image run {rid} is '{title}', not the plan's ({' or '.join(titles)})")
     else:
-        rids = set().union(*(runs_titled(IMAGE_WORKFLOW, t) for t in titles))
+        runs = all_runs(IMAGE_WORKFLOW, "event=workflow_dispatch")
+        rids = {r["id"] for r in runs if r.get("display_title") in titles}
         ok = sorted((r for r in rids if run_state(r) == "success"), reverse=True)
         if not ok:
             sys.exit(f"no successful {IMAGE_WORKFLOW} run named {' or '.join(titles)}")
@@ -1052,10 +1070,10 @@ def cmd_recover(plan, a):
             )
         rid = ok[0]
     run = json.loads(gh(f"repos/{REPO}/actions/runs/{rid}"))
-    dest = os.path.join(work, "artifacts", str(rid))
-    fetch(rid, dest, "campaign-image")
-    with open(os.path.join(dest, "campaign-image.json")) as f:
-        info = json.load(f)
+    with tempfile.TemporaryDirectory() as dest:  # nothing lands in --work before the end
+        fetch(rid, dest, "campaign-image")
+        with open(os.path.join(dest, "campaign-image.json")) as f:
+            info = json.load(f)
     if not re.match(rf"^{re.escape(IMAGE)}@sha256:[0-9a-f]{{64}}$", info.get("image", "")):
         sys.exit(f"image run {rid} reported no image by digest: {info}")
     inline = run["display_title"].startswith("image inline ")
@@ -1070,16 +1088,14 @@ def cmd_recover(plan, a):
         "tag": info["tag"],
     }
     # Cells: the newest run of this campaign that uploaded the cell's keyed
-    # artifact; a run still queued or running has none yet, so it is found by
-    # its run-name among the active ones.
+    # artifact. A run still queued or running has none yet, so nothing ties it
+    # to this image and these flags: while one newer than the label's keyed
+    # run exists, nothing is recorded.
     active = {}
     for status in ("queued", "in_progress"):
-        data = json.loads(
-            gh(f"repos/{REPO}/actions/workflows/{CELL_WORKFLOW}/runs?status={status}&per_page=100")
-        )
-        for r in data["workflow_runs"]:
+        for r in all_runs(CELL_WORKFLOW, f"status={status}"):
             active.setdefault(r.get("display_title"), []).append(r["id"])
-    found, created, missing = {}, [], []
+    found, created, missing, pending = {}, [], [], []
     for label, _cell, args in jobs(plan):
         title = cell_inputs(plan, state, label, args)[0]
         live, expired = artifact_runs(job_key(plan, state, args))
@@ -1088,17 +1104,21 @@ def cmd_recover(plan, a):
             r = json.loads(gh(f"repos/{REPO}/actions/runs/{cid}"))
             if r.get("display_title") == title and (hit is None or cid > hit[0]):
                 hit = (cid, r)
-        if hit is None and active.get(title):
-            cid = max(active[title])
-            hit = (cid, json.loads(gh(f"repos/{REPO}/actions/runs/{cid}")))
+        if active.get(title) and max(active[title]) > (hit[0] if hit else 0):
+            pending.append(f"{label} (run {max(active[title])})")
+            continue
         if hit is None:
             missing.append(label)
             continue
         found[label] = hit[0]
         created.append(hit[1]["created_at"])
-    if not found:
-        sys.exit(f"image run {rid} found, but no cell run of {plan['name']}: nothing to recover")
-    state["date"] = min(created)[:10]  # dispatch's date: its first cell's, UTC
+    if pending:
+        sys.exit(
+            f"still queued or running: {', '.join(pending)}; nothing written. Run `recover` "
+            "again once they finish (their keyed artifacts tie them to this campaign)"
+        )
+    if found:  # dispatch's date: its first cell's, UTC; else `dispatch` sets it
+        state["date"] = min(created)[:10]
     save_state(work, state)
     with open(os.path.join(work, "runs.tsv"), "w") as f:
         f.writelines(f"{label}\t{cid}\n" for label, cid in found.items())
@@ -1112,7 +1132,8 @@ def cmd_recover(plan, a):
     if missing:
         print(
             f"no run found for {', '.join(missing)}: reused at dispatch, or never sent; "
-            "`dispatch` reuses or sends them",
+            "`dispatch` reuses or sends them"
+            + ("" if found else " (no cell run at all: date is set by that dispatch)"),
             file=sys.stderr,
         )
 

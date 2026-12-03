@@ -445,6 +445,11 @@ class FakeGitHub:
                 for r in self.runs.values()
                 if r["wf"] == m[1] and (not status or r["status"] == status[1])
             ]
+            runs.sort(key=lambda r: -r["id"])  # newest first, as GitHub lists them
+            page = re.search(r"[?&]page=(\d+)", "&" + m[2])
+            if page:
+                size = int(re.search(r"per_page=(\d+)", m[2])[1])
+                runs = runs[(int(page[1]) - 1) * size : int(page[1]) * size]
             return json.dumps({"workflow_runs": runs})
         m = re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/artifacts$", path)
         if m:
@@ -770,7 +775,8 @@ def test_recover():
                 "collect from recovered state: the same ##PROV## checks",
             )
 
-            # A cell still running has no artifact yet: found by its run-name.
+            # A cell still running has no artifact yet, so nothing ties it to
+            # the campaign: recover writes nothing until it finishes.
             fake3 = FakeGitHub(plan)
             cp.gh = fake3
             w3, w4 = os.path.join(d, "w3"), os.path.join(d, "w4")
@@ -779,15 +785,58 @@ def test_recover():
             log = cp.read_log(w3)
             busy = int(log["static-mesh-s11"])
             fake3.runs[busy].update(status="in_progress", conclusion=None)
+            saved = fake3.artifacts.pop(busy)
+            code, _o, _e = run(["recover", plan_path, "--work", w4])
+            check(
+                code
+                and "still queued or running: static-mesh-s11" in code
+                and not os.path.exists(w4),
+                f"recover: a running cell, nothing written ({code})",
+            )
+            # ... also when an older keyed run of the label exists (a failed one).
+            fake3.artifacts[busy] = saved
+            older = copy.deepcopy(fake3.runs[busy])
+            older.update(id=busy - 500, status="completed", conclusion="failure")
+            fake3.runs[older["id"]] = older
+            fake3.artifacts[older["id"]] = saved
             del fake3.artifacts[busy]
+            code, _o, _e = run(["recover", plan_path, "--work", w4])
+            check(
+                code and "static-mesh-s11 (run " + str(busy) in code,
+                "recover: a newer running cell wins over an older keyed run",
+            )
+            fake3.runs[busy].update(status="completed", conclusion="success")
+            fake3.artifacts[busy] = saved
             gone = int(log["static-mesh-s1"])
             del fake3.artifacts[gone]  # reused at dispatch, or never sent: no run to find
+            # An image run past the first page: 120 newer image runs of other plans.
+            for i in range(120):
+                fake3.runs[5000 + i] = dict(
+                    fake3.runs[min(fake3.runs)], id=5000 + i, display_title=f"image other-{i}"
+                )
             code, out, err = run(["recover", plan_path, "--work", w4])
             check(
                 code is None
                 and cp.read_log(w4) == {"grid-rwp": log["grid-rwp"], "static-mesh-s11": str(busy)}
                 and "no run found for static-mesh-s1" in err,
-                f"recover: a running cell by its title, a missing one named ({cp.read_log(w4)}, {err})",
+                f"recover: the image run on page 2, a missing cell named ({cp.read_log(w4)}, {err})",
+            )
+            # Every cell reused (no run of this campaign): the image alone is recovered.
+            fake3.artifacts = {
+                k: v for k, v in fake3.artifacts.items() if fake3.runs[k]["wf"] == cp.IMAGE_WORKFLOW
+            }
+            w8 = os.path.join(d, "w8")
+            code, _o, err = run(["recover", plan_path, "--work", w8])
+            check(
+                code is None
+                and cp.read_log(w8) == {}
+                and cp.load_state(w8)["image"] == IMAGE
+                and "date" not in cp.load_state(w8),
+                f"recover: no cell run, the image alone ({code}, {err})",
+            )
+            run(["dispatch", plan_path, "--work", w8])
+            check(
+                "date" in cp.load_state(w8), "dispatch after an image-only recovery sets the date"
             )
             code, _o, _e = run(
                 [
