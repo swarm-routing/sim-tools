@@ -99,6 +99,13 @@ def test_validate():
     fails("missing seeds", "no 'seeds'", lambda p: p.pop("seeds"))
     fails("19 seeds", "at least 20", lambda p: p.update(seeds=19))
     fails("debug base", "optimized", lambda p: p.update(base="3.48-debug"))
+    fails("short digest", "@sha256", lambda p: p.update(base="3.48-optimized@sha256:abc"))
+    fails("digest, no tag", "@sha256", lambda p: p.update(base=BASE))
+    fails("pinned debug base", "@sha256", lambda p: p.update(base="3.48-debug@" + BASE))
+    for base in ("3.48-optimized@" + BASE, "latest-optimized@" + BASE, "3.48.1-optimized"):
+        plan = example()
+        plan["base"] = base
+        check(cp.validate(plan) == [], f"validator: base {base[:30]}... is valid")
     fails("one arm", "two distinct arms", lambda p: p.update(arms=["aodv"]))
     fails("reference off the arms", "is not one of the arms", lambda p: p.update(reference="olsr"))
     fails(
@@ -201,6 +208,7 @@ def test_plan_and_inputs():
         re.search(r"\nexpect=anthocnet@[0-9a-f]{40},routing-bench@[0-9a-f]{40}\n", out),
         "image-inputs: the modules the image must hold",
     )
+    check("\nbase-digest=\n" in out, "image-inputs: a tag-only base pins no digest")
     test_image_inputs_inline()
     check(
         cp.parameters("--nNodes=50 --speed=2.5 --mobility=rwp --diag")
@@ -273,6 +281,13 @@ def test_image_inputs_inline():
         check(
             code and "invalid plan" in code, f"image-inputs -: a final newline in {key} is refused"
         )
+    code, out, _e = run_stdin(
+        ["image-inputs", "-"], toml_of(dict(plan, base="3.48-optimized@" + BASE))
+    )
+    check(
+        code is None and "\nns3-version=3.48\n" in out and f"\nbase-digest={BASE}\n" in out,
+        f"image-inputs -: a pinned base gives the version and its digest ({code})",
+    )
     code, _o, _e = run_stdin(["image-inputs", "-"], "name = [")
     check(code and code.startswith("-:"), "image-inputs -: a TOML error names stdin")
 
@@ -673,6 +688,39 @@ def test_build_inline():
         shutil.copyfile(EXAMPLE, with_install)
         code, _o, _e = run(["build", with_install, "--inline", "--work", os.path.join(d, "w2")])
         check(code and "[install]" in code, "build --inline: refuses a plan with [install]")
+
+
+def test_pinned_base():
+    # #457: a plan pins its base by digest; collect refuses a cell on another.
+    plan = example()
+    del plan["install"]
+    plan["modules"] = [
+        "anthocnet=swarm-routing/AntHocNet@" + "a" * 40 + ":ns3",
+        *plan["modules"][1:],
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        for pin, ok in ((BASE, True), ("sha256:" + "e" * 64, False)):
+            path = os.path.join(d, f"pinned-{ok}.toml")
+            with open(path, "w") as f:
+                f.write(toml_of(dict(plan, base="3.48-optimized@" + pin)))
+            cp.gh = FakeGitHub(cp.load_plan(path))
+            work = os.path.join(d, f"work-{ok}")
+            code, out, _e = run(["plan", path, "--work", work])
+            check(
+                f"FROM ghcr.io/swarm-routing/ns3-dev:3.48-optimized@{pin}" in out,
+                "plan: names the pinned base",
+            )
+            run(["build", path, "--inline", "--work", work])
+            run(["dispatch", path, "--work", work, "--no-reuse"])
+            out_dir = os.path.join(d, f"runs-{ok}")
+            code, _o, _e = run(["collect", path, "--work", work, "--out", out_dir])
+            if ok:
+                check(code is None, f"collect: cells on the pinned base collect ({code})")
+            else:
+                check(
+                    code and f"the plan pins {pin}" in code and not os.path.exists(out_dir),
+                    f"collect: refuses cells on another base than the pin ({code})",
+                )
 
 
 def test_cell_key():
@@ -1253,6 +1301,7 @@ if __name__ == "__main__":
     test_stage()
     test_campaign()
     test_build_inline()
+    test_pinned_base()
     test_cell_key()
     test_reuse()
     test_image_gone()

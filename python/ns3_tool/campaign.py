@@ -38,12 +38,12 @@ carries the token). NS3_CAMPAIGN_DISPATCHER=rest makes it the default. Nothing
 above the seam changes: state.json, the run logs, keys, reuse and freeze are
 the same either way. A worker runs a campaign with
 
-    export NS3_CAMPAIGN_DISPATCHER=rest NS3_TOOL_REPO=swarm-routing/sim-tools
+    export NS3_CAMPAIGN_DISPATCHER=rest
     ns3-campaign build PLAN && ns3-campaign dispatch PLAN --wait
     ns3-campaign status PLAN && ns3-campaign collect PLAN --out RUNS_ROOT
 
-(NS3_TOOL_REPO: a session's proxy may refuse the repository's old name,
-which the default still names).
+(NS3_TOOL_REPO defaults to swarm-routing/sim-tools; a session's proxy may
+refuse the repository's old name, swarm-routing/ns3-tools, #457).
 
 State (the image, the dispatch date, the label -> run id log, downloaded
 artifacts) lives in --work, default .campaign/<name>/, so every command is
@@ -55,7 +55,8 @@ Plan (TOML, committed under campaigns/ before the campaign runs: it is the
 pre-registration, copied into the run directory):
 
     name = "anthocnet-aodv-smoke"         # the run directory is <date>-<name>
-    base = "3.48-optimized"               # ns3-dev <version>-optimized, or latest-optimized
+    base = "3.48-optimized"               # ns3-dev <version>-optimized, or latest-optimized;
+                                          # pinned: "3.48-optimized@sha256:<64 hex>"
     program = "routing-compare"           # default; the harness program
     harness = "routing-bench"             # default; the module that holds it
     arms = ["anthocnet", "aodv"]          # --protocols, every cell, same seeds
@@ -93,7 +94,15 @@ The image is ghcr.io/swarm-routing/ns3-tools-dev:<commit7>-<base7>-optimized:
 commit7 is the plan's first module's commit (the protocol under test: list it
 first), base7 the resolved ns3-dev digest's first 7 hex digits
 (reusable-ns3-image.yml resolves the tag once, builds FROM that digest and
-appends -optimized; skip-existing reuses an image already built). The
+appends -optimized; skip-existing reuses an image already built). A plan
+may pin the base, `base = "<version>-optimized@sha256:<64 hex>"` (#457): a
+tag alone can move between plan and build. image-inputs then emits the digest
+as `base-digest`, and campaign-image.yml refuses the run when the tag no
+longer resolves to it (before the build) or when the image's
+io.github.swarm-routing.ns3-dev.digest label, the digest it was built FROM,
+is another (after it); `collect` refuses a cell whose ##PROV## base names
+another digest. reusable-ns3-image.yml takes no digest yet, so a pinned plan
+whose tag has moved on fails rather than building on another base. The
 manifest names that pushed tag (swarm-routing/benchmarks#17 accepts the
 suffix) and its digest, which is what pins it. Because a reused image may hold
 other commits of the other modules, campaign-image.yml checks the image's
@@ -197,7 +206,7 @@ except ImportError:
     import change_plan
     import cost
 
-REPO = os.environ.get("NS3_TOOL_REPO", "swarm-routing/ns3-tools")
+REPO = os.environ.get("NS3_TOOL_REPO", "swarm-routing/sim-tools")
 GIT = os.environ.get("NS3_TOOL_GIT", "https://github.com")  # where `stage` clones from
 IMAGE_WORKFLOW = "campaign-image.yml"
 CELL_WORKFLOW = "campaign-cell.yml"
@@ -217,7 +226,10 @@ CELL = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 MODULE = re.compile(
     r"^([a-z0-9][a-z0-9-]*)=([A-Za-z0-9-]+/[A-Za-z0-9._-]+)@([0-9a-f]{40})(?::([A-Za-z0-9._/-]+))?\Z"
 )
-BASE = re.compile(r"^(latest|[0-9]+\.[0-9]+(?:\.[0-9]+)?)-optimized\Z")
+# <version>-optimized, optionally pinned @sha256:<digest> (#457).
+BASE = re.compile(
+    r"^((?:latest|[0-9]+\.[0-9]+(?:\.[0-9]+)?)-optimized)(?:@(sha256:[0-9a-f]{64}))?\Z"
+)
 ARM = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*\Z")
 PROGRAM = re.compile(r"^[a-z0-9][a-z0-9-]*\Z")
 PLAN_PATH = re.compile(r"^campaigns/[A-Za-z0-9._-]+\.toml\Z")
@@ -256,8 +268,9 @@ def validate(plan):
         errs.append(f"name '{plan['name']}' is not [a-z0-9-] (the run directory <date>-<name>)")
     if not isinstance(plan["base"], str) or not BASE.match(plan["base"]):
         errs.append(
-            f"base '{plan['base']}' is not <version>-optimized or latest-optimized "
-            "(benchmarks run on the optimized image, benchmarks rule 13)"
+            f"base '{plan['base']}' is not <version>-optimized or latest-optimized, "
+            "optionally @sha256:<64 hex> (benchmarks run on the optimized image, "
+            "benchmarks rule 13)"
         )
     if not PROGRAM.match(str(plan.get("program", "routing-compare"))):
         errs.append(f"program '{plan['program']}' is not a program name")
@@ -389,6 +402,12 @@ def jobs(plan):
             )
             out.append((cell if blocks == 1 else f"{cell}-s{first}", cell, args))
     return out
+
+
+def base_pin(plan):
+    """(tag, digest) of the plan's base; digest '' when it names a tag only."""
+    m = BASE.match(plan["base"])
+    return m[1], m[2] or ""
 
 
 def image_tag(plan):
@@ -896,7 +915,9 @@ def cmd_image_inputs(plan, _a):
     print("dependencies<<EOF_DEPS\n" + "\n".join(deps) + "\nEOF_DEPS")
     print(f"modules={' '.join(own)}")
     print(f"stage={'python3 python/ns3_tool/campaign.py stage ' + path if own else ''}")
-    print(f"ns3-version={plan['base'].removesuffix('-optimized')}")
+    tag, digest = base_pin(plan)
+    print(f"ns3-version={tag.removesuffix('-optimized')}")
+    print(f"base-digest={digest}")
     print(f"tag={image_tag(plan)}")
     print(f"test-suites={' '.join(plan['suites'])}")
     print(f"expect={expected_modules(plan)}")
@@ -1222,6 +1243,10 @@ def cmd_collect(plan, a):
     bases = {p["base"] for p in provs}
     if len(bases) > 1:
         errs.append(f"cells name different bases: {sorted(bases)}")
+    pin = base_pin(plan)[1]
+    for b in sorted(bases):
+        if pin and b.rpartition("@")[2] != pin:
+            errs.append(f"cells ran on base {b}, the plan pins {pin}")
     if errs:
         sys.exit("not collected:\n" + "\n".join(f"  - {e}" for e in errs))
     run_dir = os.path.join(a.out, f"{state['date']}-{plan['name']}")
