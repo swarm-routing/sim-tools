@@ -38,6 +38,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import sys
 import tempfile
 
@@ -3660,6 +3661,106 @@ def _cli():
         "cli-preflight",
         f"rc={r.returncode}\n{r.stdout}{r.stderr}",
     )
+
+
+# --- sim-tools#127 packet-dropping attackers ----------------------------------
+
+# routing-compare's own output: the five-node chain of its suite, a blackhole
+# at the relay, aodv/olsr/dsdv over two seeds (fixtures/attack/README.md).
+ATTACK_CELL = os.path.join(FIXTURES, "attack", "chain-blackhole.txt")
+
+
+def _attack_text():
+    with open(ATTACK_CELL) as fh:
+        return fh.read()
+
+
+@case("#127 an attacked cell is quiet, its identity closing with the attack cause")
+def _attack_clean():
+    _levels, out = run_cell(_attack_text())
+    expect("sim-tools#127" not in out, "attack-clean", f"a clean attacked cell flagged\n{out}")
+    expect("drop causes" not in out, "attack-identity", f"the identity missed\n{out}")
+
+
+@case("#127 the attack cause leaves the identity: it no longer closes (FAIL)")
+def _attack_identity():
+    text = "\n".join(
+        ln.split("] attack=")[0] + "]" if ln.startswith("# drops ") else ln
+        for ln in _attack_text().splitlines()
+    )
+    _levels, out = run_cell(text)
+    expect("drop causes do not account" in out, "attack-identity-miss", out)
+
+
+@case("#127 must-not-fire: attack lines without an attacker on ##CONFIG## FAIL")
+def _attack_must_not_fire():
+    text = _attack_text().replace(" blackhole=2", "")
+    _levels, out = run_cell(text)
+    expect("nobody asked it to" in out and "##DIAG## attack lines" in out, "attack-leak", out)
+
+
+@case("#127 must-fire: attackers that drop nothing over every seed FAIL")
+def _attack_must_fire():
+    text = re.sub(r"(##DIAG## \d+ \S+ attack relayed=)\d+ dropped=\d+", r"\g<1>0 dropped=0",
+                  _attack_text())  # fmt: skip
+    text = re.sub(r"relayedPkts=\d+", "relayedPkts=0", text)
+    _levels, out = run_cell(text)
+    expect("dropped nothing over every seed" in out, "attack-must-fire", out)
+    expect("dropped nothing on this seed" in out, "attack-seed-warn", out)
+
+
+@case("#127 a missing attack line, and a blackhole that forwards, FAIL")
+def _attack_books():
+    lines = _attack_text().splitlines()
+    first = next(ln for ln in lines if ln.startswith("##DIAG## "))
+    _levels, out = run_cell("\n".join(ln for ln in lines if ln != first))
+    expect("no '##DIAG## attack' line" in out, "attack-missing", out)
+    text = re.sub(r"(##DIAG## 1 \S+ attack relayed=\d+ dropped=)\d+", r"\g<1>1", _attack_text())
+    _levels, out = run_cell(text)
+    expect("a blackhole drops all" in out, "attack-blackhole-forwards", out)
+    # With a grayhole named too, forwarding is legitimate.
+    mixed = text.replace(" blackhole=2", " blackhole=2 grayhole=3 grayholeDrop=0.5")
+    _levels, out = run_cell(mixed)
+    expect("a blackhole drops all" not in out, "attack-mixed-kinds", out)
+    for junk in ("231junk", "231.5"):
+        bad = _attack_text().replace("relayed=231 dropped", f"relayed={junk} dropped", 1)
+        _levels, out = run_cell(bad)
+        expect("['relayed'] missing or not an integer" in out, f"attack-counter {junk}", out)
+
+
+@case("#127 preflight: attackers against the flows, and the harness's refusals")
+def _attack_preflight():
+    # 50 nodes, 20 flows: endpoints 0..19 and 30..49, relays 20..29.
+    _, out = run_preflight(pathWindowS=2.0, blackhole="25", grayhole="22,27,0.5")
+    flagged = [ln for ln in out.splitlines() if ln[:5] in ("WARN:", "FAIL:") and "#127" in ln]
+    expect("20 of 20 flows can be attacked" in out and not flagged, "attack-pre-clean", out)
+    _, out = run_preflight(pathWindowS=2.0, blackhole="0,25")
+    expect("are flow endpoints" in out and "20 of 20 flows" in out, "attack-pre-endpoint", out)
+    _, out = run_preflight(pathWindowS=2.0, blackhole="0,49")
+    expect("19 of 20 flows" in out, "attack-pre-endpoints-only", out)
+    flows = write_tmp("0 4 1 59 2048\n")
+    try:
+        _, out = run_preflight(pathWindowS=2.0, nodes=5, flowsFile=flows, blackhole="4")
+        _, out2 = run_preflight(pathWindowS=2.0, nodes=5, flowsFile=flows, blackhole="0,2")
+    finally:
+        os.unlink(flows)
+    expect("the attack cannot drop anything" in out, "attack-pre-own-flow", out)
+    # An attacker at one endpoint does not stop another from dropping the flow.
+    expect("1 of 1 flows can be attacked" in out2 and "cannot drop" not in out2,
+           "attack-pre-other-attacker", out2)  # fmt: skip
+    _, out = run_preflight(pathWindowS=2.0, nodes=5, flows=2, blackhole="1,2,3")
+    expect("no honest relay is left" in out, "attack-pre-no-relay", out)
+    for kw, needle in (
+        ({"blackhole": "50"}, "'50' must be a node id in [0, 50)"),
+        ({"blackhole": "3,3"}, "a node is named twice"),
+        ({"grayhole": "25"}, "expected '<ids>,<dropProb>'"),
+        ({"grayhole": "25,1.5"}, "drop probability '1.5' must be in [0, 1]"),
+        ({"blackhole": "25", "grayhole": "25,0.5"}, "both --blackhole and --grayhole"),
+    ):
+        _, out = run_preflight(pathWindowS=2.0, **kw)
+        expect(f"FAIL: --{next(iter(kw))}" in out or "FAIL: node" in out,
+               f"attack-pre-refuse {kw}", out)  # fmt: skip
+        expect(needle in out, f"attack-pre-refuse {kw}", out)
 
 
 def main():

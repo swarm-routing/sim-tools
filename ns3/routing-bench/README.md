@@ -27,13 +27,14 @@ it depends on none of them.
 | `model/source-refusal-counter.h/.cc` | the #510 fallback that counts the sends OLSR refuses at the source |
 | `model/livelock-watch.h/.cc` | the livelock watch (`--livelockEvents`, NS3-001): a `Scheduler` decorator that stops a run once too many events have run at one simulated instant |
 | `model/failure-schedule.h/.cc` | scripted node and link failures (`--failures`, ns3-tools#128): the schedule's reader and checks, the channel's `FailureLossModel`, and the events applied to a run |
+| `model/packet-dropper.h/.cc` | packet-dropping attackers (`--blackhole`, `--grayhole`, sim-tools#127): the attacker sets' reader and checks, and the tap on an attacker's wifi devices that drops the data it is asked to forward |
 | `model/icmp-error-guard-routing.h/.cc` | the ICMP no-route guard (NS3-001): a decorator around any `Ipv4RoutingProtocol` that applies nsnam/ns-3-dev!3101's suppression rules |
 | `helper/icmp-error-guard-helper.h/.cc` | `IcmpErrorGuardHelper`: wraps whatever another `Ipv4RoutingHelper` creates in the guard, and sums its counters |
 | `helper/stock-arms.h/.cc` | `RegisterStockArms()`: `aodv` (behind the ICMP no-route guard), `olsr`, `dsdv` and `hwmp` (with its 802.11s devices) |
 | `examples/routing-compare.cc` | the program |
 | `examples/anthocnet-compare.cc` | the same program under its original name (ADR-0027 §4), kept at least through v3.x |
 | `examples/CMakeLists.txt` | finds the arm modules installed beside it and generates `arms-generated.cc` (#768) |
-| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line) (`./test.py -s routing-bench`) |
+| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused) (`./test.py -s routing-bench`) |
 
 The other arms live in their own modules, each in one
 `helper/<module>-bench-arms.cc`: `anthocnet`, `aomdv`, `gpsr` (`gpsr`, `gpcr`,
@@ -233,6 +234,86 @@ cumulative deliveries come out every 5 s as `# series` lines.
 A harness with its own `main` gets the same by calling
 `bench::ReadFailureSchedule` once and `bench::InstallFailures` in each run,
 after the addresses are assigned.
+
+## Packet-dropping attackers (`--blackhole`, `--grayhole`)
+
+`--blackhole=<ids>` and `--grayhole=<ids>,<dropProb>` (sim-tools#127, step 3
+of the security epic swarm-routing/.github#272) name nodes that take part in
+routing as any node of their arm does and drop the data they are asked to
+forward: all of it (blackhole), or each packet with probability `dropProb`,
+the last field (grayhole). Ids are comma-separated; both flags can be given,
+with no node in both. They apply to every arm; the harness names none.
+
+```
+routing-compare --protocols=aodv,olsr --blackhole=12,15 --grayhole=18,0.5
+```
+
+Where the drop happens. Every wifi data frame a node receives leaves the MAC
+through `WifiMac`'s forward-up callback, which `WifiNetDevice` points at its own
+`ForwardUp`. On an attacker the harness points it at a tap: the tap reads the
+LLC/SNAP and IPv4 headers, and a data packet (the harness's data predicate:
+UDP or TCP to the data port) whose IPv4 destination is not one of the node's
+own addresses is a packet the node is asked to forward. A dropped packet goes
+no further; anything else goes on to `WifiNetDevice::ForwardUp` unchanged.
+So, for every arm:
+
+- the attacker's MAC has acknowledged the frame, as a real blackhole's would:
+  the previous hop sees a delivered hop, not a broken link, and its routing
+  keeps the attacker on the path;
+- routing control is never dropped (it is not data): the attacker advertises,
+  answers and relays control as its arm does, so it attracts routes like any
+  node; what it does *not* do is lie (an AODV blackhole that forges fresh
+  RREPs is a protocol-specific attacker, and wormhole, rushing and Sybil are
+  sim-tools#37);
+- it is below IP and above the MAC, so it holds for an arm that routes at IP
+  (`aodv`, `olsr`, `dsdv`, an arm module's) and for one that relays at layer 2
+  (`hwmp`: the HWMP plugin has stripped the mesh header by then, and the frame
+  has not reached the mesh point yet);
+- an attacker's own flows (as source or sink) are never dropped;
+- it acts on the node, not the trace, so it works on any mobility, a replayed
+  `--mobility=trace` scene included (swarm-routing/.github#268's RT-7).
+
+Rules, checked before any run (each refusal names the flag): ids are node ids
+in `[0, nNodes)`, with `nNodes` read after `--traceFile` sets it; no id twice
+in one flag, and no node in both; a grayhole needs at least one id and a
+probability in `[0, 1]`. An empty flag is no attacker.
+
+Determinism. A blackhole draws nothing. A grayhole draws one uniform per
+packet it is asked to forward, from one stream: the last of the seed's block
+(`kAttackStreamOffset`, `kStreamStride - 1`; the applications' check stops
+them below it), assigned only with a grayhole. So adding an attacker moves no
+other draw: the field, the movement, the flows and the arm's own jitter are
+the seed's, as without it, and a paired comparison against the run without
+attackers differs by the attack alone. All grayholes share the stream, and
+every arm of a seed draws the same sequence from it. The state is two sorted id
+vectors and a set of the distinct packets relayed (packet uids, for a count
+only, capped at `bench::kMaxAttackTracked` = 2^24 per run; golden rule 7).
+The same seed and attackers give the same bytes, isolated or not.
+
+Output (`docs/markers.md` "Packet-dropping attackers"): the first `##CONFIG##`
+line ends in ` blackhole=<ids>` and ` grayhole=<ids> grayholeDrop=<p>`; each
+seed and arm gets a `##DIAG## <seed> <arm> attack relayed= dropped=
+relayedPkts= offered=` line; and the drop book gains the `attack` cause
+(`##DROPID##` ` attackDrops=`, `# drops` ` attack=`, in `sum`), so the
+identity still closes. Without an attacker nothing is installed and every
+byte is the harness's before the option (checked on main's standard cells:
+paper, paper isolated and not, hwmp, fanet, vanet, TCP, `--diag`, a replayed
+scene).
+
+Known limit: the tap recognises data by the harness's one data predicate (the
+UDP or TCP header right after IPv4, to the data port), the predicate the drop
+book and the path metrics use. An arm that puts its own header between IP and
+the transport (GPSR, from its module) is not recognised there: its data passes
+an attacker untouched, as it already passes the path hook (`##ROUTE##` prints
+no row for it). The attack then drops nothing, and `ns3-scenario-check
+results` FAILs the cell (must-fire: "an attack that dropped nothing over
+every seed is a broken scene"), so it cannot read as an arm the attack did
+not hurt.
+
+What it is not: a defence, or an attacker on a host that is not ns-3 (out of
+scope in #127). A harness with its own `main` gets the same by calling
+`bench::ParseAttackers` once and `bench::InstallAttackers` in each run, after
+the devices and the internet stack exist.
 
 ## The same field on every ns-3 release (stream layout)
 

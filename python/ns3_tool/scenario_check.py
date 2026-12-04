@@ -358,6 +358,8 @@ DIAG_KEYS = {
         "setup": "drop_setup",
         "reconv": "drop_reconv",
         "repair": "drop_repair",
+        # sim-tools#127: only on a cell run with attackers.
+        "attack": "drop_attack",
     },
     "reorder": {
         "ratio": "reorder_ratio",
@@ -1142,6 +1144,115 @@ def check_replay_files(a):
     return nodes
 
 
+def parse_attackers(blackhole, grayhole, nodes):
+    """sim-tools#127: (blackhole ids, grayhole ids, drop probability) as
+    the harness reads --blackhole=<ids> and --grayhole=<ids>,<dropProb>;
+    each refusal the harness makes is a FAIL here, and (None, None, None)."""
+    bad = (None, None, None)
+
+    def ids(fields, what):
+        out = []
+        for f in fields:
+            if not f.isdigit() or int(f) >= nodes:
+                report("FAIL", f"--{what}: '{f}' must be a node id in [0, {nodes}) (sim-tools#127)")
+                return None
+            out.append(int(f))
+        if len(set(out)) != len(out):
+            report("FAIL", f"--{what}: a node is named twice (sim-tools#127)")
+            return None
+        return out
+
+    black = ids(blackhole.split(","), "blackhole") if blackhole else []
+    gray, prob = [], None
+    if grayhole:
+        fields = grayhole.split(",")
+        if len(fields) < 2:
+            report("FAIL", "--grayhole: expected '<ids>,<dropProb>' (sim-tools#127)")
+            return bad
+        try:
+            prob = float(fields[-1])
+        except ValueError:
+            prob = -1.0
+        if not (0.0 <= prob <= 1.0):
+            report(
+                "FAIL",
+                f"--grayhole: drop probability '{fields[-1]}' must be in [0, 1] (sim-tools#127)",
+            )
+            return bad
+        gray = ids(fields[:-1], "grayhole")
+    if black is None or gray is None:
+        return bad
+    both = sorted(set(black) & set(gray))
+    if both:
+        report("FAIL", f"node(s) {both} are both --blackhole and --grayhole (sim-tools#127)")
+        return bad
+    return black, gray, prob
+
+
+def flow_pairs(a):
+    """The (src, dst) of every flow the harness will run: --flowsFile's lines,
+    else its i -> n-1-i pairing, capped at n/2 flows."""
+    if getattr(a, "flowsFile", None):
+        pairs = []
+        try:
+            with open(a.flowsFile) as fh:
+                for line in fh:
+                    f = line.split("#", 1)[0].split()
+                    if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
+                        pairs.append((int(f[0]), int(f[1])))
+        except OSError:
+            pass  # check_replay_files has reported it
+        return pairs
+    n = a.nodes
+    return [(i, n - 1 - i) for i in range(min(a.flows, n // 2)) if i != n - 1 - i]
+
+
+def check_attackers(a):
+    """sim-tools#127: the attackers against the flows. An attacker drops only
+    the data it is asked to forward, never a flow it is the source or sink of,
+    so a flow can be attacked when at least one attacker is not one of its
+    endpoints. No such flow: the attack cannot fire (FAIL). An attacker at a flow's endpoint
+    attacks only the other flows (WARN). Attackers that are every node outside
+    the flows' endpoints leave no honest relay (WARN)."""
+    blackhole = getattr(a, "blackhole", None) or ""
+    grayhole = getattr(a, "grayhole", None) or ""
+    if not blackhole and not grayhole:
+        return
+    black, gray, prob = parse_attackers(blackhole, grayhole, a.nodes)
+    if black is None:
+        return
+    attackers = set(black) | set(gray)
+    pairs = flow_pairs(a)
+    endpoints = {n for p in pairs for n in p}
+    open_flows = [p for p in pairs if attackers - set(p)]
+    gray_txt = f", {len(gray)} grayhole(s) at p={prob:g}" if gray else ""
+    print(
+        f"  attackers: {len(black)} blackhole(s){gray_txt}; "
+        f"{len(open_flows)} of {len(pairs)} flows can be attacked (sim-tools#127)"
+    )
+    if not open_flows:
+        report(
+            "FAIL",
+            "no flow has an attacker other than its own endpoints, and an attacker "
+            "never drops its own flow: the attack cannot drop anything (sim-tools#127)",
+        )
+    on_ends = sorted(attackers & endpoints)
+    if on_ends:
+        report(
+            "WARN",
+            f"attacker(s) {on_ends} are flow endpoints: they attack only the flows "
+            "they relay, never their own (sim-tools#127)",
+        )
+    if attackers >= set(range(a.nodes)) - endpoints:
+        report(
+            "WARN",
+            f"the {len(attackers)} attacker(s) are every node outside the flows' "
+            "endpoints: no honest relay is left (sim-tools#127)",
+        )
+    if gray and prob == 0.0:
+        report("WARN", "--grayhole at p=0 drops nothing (sim-tools#127)")
+
+
 def parse_buildings(spec):
     """#580: --buildings 'xmin,ymin,xmax,ymax;...' as the harness parses it.
     None when not given; malformed rectangles are reported and skipped."""
@@ -1270,6 +1381,9 @@ def cmd_preflight(a):
                 "diversity-window rules use --speed/--pause, not the "
                 "trace's own motion; read them as nominal (#639)",
             )
+    # sim-tools#127: after the replay files, which may set the node and flow
+    # counts.
+    check_attackers(a)
     # #481: --areaZ is the harness's 3-D field knob (#480). getattr keeps
     # callers that predate it (and the self-test's namespaces) on the 2-D path.
     area_z = getattr(a, "areaZ", 0.0) or 0.0
@@ -2173,6 +2287,100 @@ ROUTE_LINE = re.compile(r"^\s*##ROUTE##\s+(\d+)\s+([a-z][\w-]*)((?:\s+[-\d.]+){8
 ROUTE_IDENTITY_TOL = 0.001  # hops; the row prints both means to 4 decimals
 
 
+ATTACK_DIAG = re.compile(r"^\s*##DIAG##\s+(\d+)\s+([a-z][\w-]*)\s+attack\s+(.*)$")
+ATTACK_CONFIG_KEY = re.compile(r"\s(blackhole|grayhole)=\S")
+ATTACK_COUNTERS = ("relayed", "dropped", "relayedPkts", "offered")
+
+
+def check_attack(path):
+    """sim-tools#127: the packet-dropping attackers fired exactly when asked.
+
+    Must-not-fire: a cell whose `##CONFIG##` names no `blackhole=`/`grayhole=`
+    has no `##DIAG## <seed> <arm> attack` line, no `attackDrops=` on
+    `##DROPID##` and no `attack=` cause on `# drops` (FAIL: the harness
+    attacked a run nobody asked it to).
+
+    Must-fire, on a cell that names attackers: every arm with a `##RUN##` row
+    has an attack line for each of its seeds (FAIL when one is missing); an
+    arm whose attackers dropped nothing over all its seeds is a broken scene,
+    the attackers off every route (FAIL); a seed with no drop is a WARN. The
+    books hold together: dropped <= relayed, relayedPkts <= relayed and
+    <= offered, and with blackholes only, dropped == relayed (FAIL)."""
+    with open(path) as fh:
+        text = fh.read()
+    name = os.path.basename(path)
+    # Every attacker kind each first ##CONFIG## line names (both may be set).
+    kinds = {
+        k
+        for ln in text.splitlines()
+        if ln.startswith("##CONFIG## scenario=")
+        for k in ATTACK_CONFIG_KEY.findall(ln)
+    }
+    lines = [m for m in map(ATTACK_DIAG.match, text.splitlines()) if m]
+    if not kinds:
+        leaked = []
+        if lines:
+            leaked.append("##DIAG## attack lines")
+        if re.search(r"^\s*##DROPID##.*\battackDrops=", text, re.M):
+            leaked.append("##DROPID## attackDrops=")
+        if re.search(r"^\s*#\s+drops\s.*\]\s+attack=", text, re.M):
+            leaked.append("a '# drops' attack cause")
+        if leaked:
+            report(
+                "FAIL",
+                f"{name}: {', '.join(leaked)} but no --blackhole/--grayhole on "
+                "##CONFIG## — the harness attacked a run nobody asked it to (sim-tools#127)",
+            )
+        return
+    run_line = re.compile(r"^\s*##RUN##\s+(\d+)\s+([a-z][\w-]*)\s")
+    runs = {(m.group(1), m.group(2)) for m in map(run_line.match, text.splitlines()) if m}
+    books = {}
+    for m in lines:
+        # Whole `key=value` tokens: a counter must be a non-negative integer in
+        # full (231junk or 231.5 is malformed, not 231).
+        kv = dict(tok.partition("=")[::2] for tok in m.group(3).split() if "=" in tok)
+        tag = f"{name} seed{m.group(1)}/{m.group(2)}"
+        bad = [k for k in ATTACK_COUNTERS if not re.fullmatch(r"\d+", kv.get(k, ""))]
+        if bad:
+            report("FAIL", f"{tag}: attack line counter(s) {bad} missing or not an integer")
+            continue
+        books[(m.group(1), m.group(2))] = {k: int(kv[k]) for k in ATTACK_COUNTERS}
+    for seed, arm in sorted(runs - set(books)):
+        report(
+            "FAIL",
+            f"{name} seed{seed}/{arm}: a ##RUN## row and no '##DIAG## attack' line on a cell "
+            "with attackers (sim-tools#127)",
+        )
+    blackhole_only = kinds == {"blackhole"}
+    dropped = {}
+    for (seed, arm), b in sorted(books.items()):
+        tag = f"{name} seed{seed}/{arm}"
+        dropped[arm] = dropped.get(arm, 0) + b["dropped"]
+        if not (b["dropped"] <= b["relayed"] and b["relayedPkts"] <= b["relayed"]):
+            report("FAIL", f"{tag}: attack books do not hold ({b}) (sim-tools#127)")
+        if b["relayedPkts"] > b["offered"]:
+            report(
+                "FAIL",
+                f"{tag}: {b['relayedPkts']} distinct packets relayed by attackers, "
+                f"more than the {b['offered']} offered (sim-tools#127)",
+            )
+        if blackhole_only and b["dropped"] != b["relayed"]:
+            report(
+                "FAIL",
+                f"{tag}: blackholes dropped {b['dropped']} of the {b['relayed']} packets "
+                "they were asked to forward; a blackhole drops all (sim-tools#127)",
+            )
+        if b["dropped"] == 0:
+            report("WARN", f"{tag}: the attackers dropped nothing on this seed (sim-tools#127)")
+    for arm, n in sorted(dropped.items()):
+        if n == 0:
+            report(
+                "FAIL",
+                f"{name}/{arm}: an attack that dropped nothing over every seed is a broken "
+                "scene — the attackers are on no route (sim-tools#127)",
+            )
+
+
 def check_route(path):
     """#294 item 4: the ##ROUTE## route-stability rows.
 
@@ -2917,6 +3125,7 @@ def cmd_results(a):
         check_provenance(path)
         check_source_schedule(path)
         check_drop_identity(path)
+        check_attack(path)
         check_route(path)
         check_leo_dynamics(path)
         rows = list(parse_results(path))
@@ -3063,6 +3272,10 @@ def cmd_results(a):
             # twice), and every conclusion drawn from the breakdown is unsafe
             # until it is fixed.
             causes = {k: num(f"drop_{k}") for k in ("route", "queue", "mac", "chan", "ttl")}
+            # sim-tools#127: an attacked cell books its attackers' drops as a
+            # sixth cause; absent everywhere else, so those rows read as before.
+            if num("drop_attack") is not None:
+                causes["attack"] = num("drop_attack")
             for k, v in causes.items():
                 if v is None:
                     continue
@@ -3078,9 +3291,7 @@ def cmd_results(a):
                 gap = total - 100.0
                 detail = (
                     f"pdr {pdr:.1f} + "
-                    + " + ".join(
-                        f"{k} {causes[k]:.2f}" for k in ("route", "queue", "mac", "chan", "ttl")
-                    )
+                    + " + ".join(f"{k} {v:.2f}" for k, v in causes.items())
                     + f" = {total:.2f}"
                 )
                 if abs(gap) > 5.0:
@@ -3530,6 +3741,11 @@ def build_parser():
     # #639: a replayed scene (the harness's --traceFile / --flowsFile).
     p.add_argument("--traceFile", default=None)
     p.add_argument("--flowsFile", default=None)
+    # sim-tools#127: the harness's packet-dropping attackers.
+    p.add_argument("--blackhole", default=None, help="node ids, as the harness's --blackhole")
+    p.add_argument(
+        "--grayhole", default=None, help="'<ids>,<dropProb>', as the harness's --grayhole"
+    )
     # #296: which arms the dispatch names; only the oracle rules read it.
     # None = the harness's own default, about which no arm rule fires.
     p.add_argument("--protocols", default=None)

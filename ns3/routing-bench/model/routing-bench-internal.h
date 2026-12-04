@@ -14,6 +14,7 @@
 
 #include "failure-schedule.h"
 #include "livelock-watch.h"
+#include "packet-dropper.h"
 #include "routing-bench-arm.h"
 
 #include <cstdint>
@@ -110,6 +111,9 @@ struct Params {
     // (failure-schedule.h); an empty path = none, and nothing is installed.
     std::string failuresFile;
     std::vector<bench::FailureEvent> failures;
+    // sim-tools#127: --blackhole and --grayhole, the packet-dropping
+    // attackers (packet-dropper.h); empty = none, and nothing is installed.
+    bench::AttackerSet attackers;
 };
 
 struct Result {
@@ -190,6 +194,8 @@ struct Result {
     double dropReconvPct = -1.0;  // AntHocNet: pending-queue loss, route lost
     double dropRepairPct = -1.0;  // AntHocNet: DiscardPending after a failed repair
     double dropOtherPct = 0.0;    // L3 drops in none of the buckets above (diag)
+    double dropAttackPct = 0.0;   // sim-tools#127: dropped by an attacker
+                                  // (only with --blackhole/--grayhole)
     // #217 route quality. hops* are 0 when nothing was delivered and div*/
     // entropy are 0 when no data hop was ever acked, matching the `nrl` and
     // `energy_per_pkt_j` convention for an empty denominator.

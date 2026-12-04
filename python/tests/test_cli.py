@@ -198,6 +198,32 @@ def test_diagnose_flood():
               and "chan=-7853.98  sum=-7760.88" in warn[0] and "unicast" in warn[0],
               f"diagnose: one warning, its reason and the raw values ({warn})")  # fmt: skip
     print("ok   diagnose: a flooding arm warns (hopRx > hopTx, or a cause < -100 %)")
+    test_diagnose_attack()
+
+
+# sim-tools#127: routing-compare's own output, the five-node chain of its suite
+# with a blackhole at the relay (fixtures/attack/README.md).
+ATTACK_CELL = os.path.join(TESTS, "fixtures", "attack", "chain-blackhole.txt")
+
+
+def test_diagnose_attack():
+    for c in CELLS:  # no fixture cell was attacked: no attack column or line
+        out = "\n".join(diagnose.report(open(c).read(), c))
+        check(" attack" not in out, f"diagnose: an attack column on {c}")
+    lines = diagnose.report(open(ATTACK_CELL).read(), ATTACK_CELL)
+    head = lines[0].split()
+    check(head[-1] == "attack" and head[2:10] == diagnose.CAUSES, f"diagnose: header ({head})")
+    for arm in ("aodv", "olsr", "dsdv"):
+        row = next(ln.split() for ln in lines if ln.startswith(arm + " "))
+        check(row[2] == "0.00" and row[8] == "100.00" and float(row[-1]) > 0,
+              f"diagnose: {arm}'s pdr, sum and attack ({row})")  # fmt: skip
+        diag = [ln for ln in lines if ln.startswith(f"##DIAG## attack {arm} ")]
+        check(len(diag) == 1 and "(sum of 2 seed(s))" in diag[0] and " share=" in diag[0],
+              f"diagnose: {arm}'s attack line ({diag})")  # fmt: skip
+    own = [ln.strip() for ln in lines if ln.strip().startswith("[route:")]
+    check(own and all(o == "[route: setup=- reconv=- repair=-]" for o in own),
+          f"diagnose: the [...] group without the attack tail ({own})")  # fmt: skip
+    print("ok   diagnose: an attacked cell gets the attack column and its attack lines")
 
 
 def test_scaffold():
