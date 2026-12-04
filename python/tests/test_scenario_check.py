@@ -3718,6 +3718,14 @@ def _attack_books():
     text = re.sub(r"(##DIAG## 1 \S+ attack relayed=\d+ dropped=)\d+", r"\g<1>1", _attack_text())
     _levels, out = run_cell(text)
     expect("a blackhole drops all" in out, "attack-blackhole-forwards", out)
+    # With a grayhole named too, forwarding is legitimate.
+    mixed = text.replace(" blackhole=2", " blackhole=2 grayhole=3 grayholeDrop=0.5")
+    _levels, out = run_cell(mixed)
+    expect("a blackhole drops all" not in out, "attack-mixed-kinds", out)
+    for junk in ("231junk", "231.5"):
+        bad = _attack_text().replace("relayed=231 dropped", f"relayed={junk} dropped", 1)
+        _levels, out = run_cell(bad)
+        expect("['relayed'] missing or not an integer" in out, f"attack-counter {junk}", out)
 
 
 @case("#127 preflight: attackers against the flows, and the harness's refusals")
@@ -3727,13 +3735,19 @@ def _attack_preflight():
     flagged = [ln for ln in out.splitlines() if ln[:5] in ("WARN:", "FAIL:") and "#127" in ln]
     expect("20 of 20 flows can be attacked" in out and not flagged, "attack-pre-clean", out)
     _, out = run_preflight(pathWindowS=2.0, blackhole="0,25")
-    expect("are flow endpoints" in out and "19 of 20 flows" in out, "attack-pre-endpoint", out)
+    expect("are flow endpoints" in out and "20 of 20 flows" in out, "attack-pre-endpoint", out)
+    _, out = run_preflight(pathWindowS=2.0, blackhole="0,49")
+    expect("19 of 20 flows" in out, "attack-pre-endpoints-only", out)
     flows = write_tmp("0 4 1 59 2048\n")
     try:
         _, out = run_preflight(pathWindowS=2.0, nodes=5, flowsFile=flows, blackhole="4")
+        _, out2 = run_preflight(pathWindowS=2.0, nodes=5, flowsFile=flows, blackhole="0,2")
     finally:
         os.unlink(flows)
     expect("the attack cannot drop anything" in out, "attack-pre-own-flow", out)
+    # An attacker at one endpoint does not stop another from dropping the flow.
+    expect("1 of 1 flows can be attacked" in out2 and "cannot drop" not in out2,
+           "attack-pre-other-attacker", out2)  # fmt: skip
     _, out = run_preflight(pathWindowS=2.0, nodes=5, flows=2, blackhole="1,2,3")
     expect("no honest relay is left" in out, "attack-pre-no-relay", out)
     for kw, needle in (

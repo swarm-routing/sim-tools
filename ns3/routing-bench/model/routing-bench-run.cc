@@ -2735,9 +2735,15 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         // Verified against both probe cells: the identity closes to 99.87 /
         // 100.00 / 100.22 for the three baselines and is a near no-op on
         // two-ray, where unackedRx is 0-13 packets per run.
+        // sim-tools#127: unackedRx as printed keeps its v1 meaning (raw IP
+        // arrivals); macLost reads the booked one, where an attacker's ACKed
+        // hop is not mistaken for an ACK lost. Equal without an attacker.
         const uint64_t unackedRx =
+            g_dataHopRx > g_ackedDataHops ? g_dataHopRx - g_ackedDataHops : 0;
+        const uint64_t unackedRxBooked =
             hopRxBooked > g_ackedDataHops ? hopRxBooked - g_ackedDataHops : 0;
-        const uint64_t macLost = g_macDataDrops > unackedRx ? g_macDataDrops - unackedRx : 0;
+        const uint64_t macLost =
+            g_macDataDrops > unackedRxBooked ? g_macDataDrops - unackedRxBooked : 0;
         // #229: the pending-queue conservation counters (dsdv/aodv arms; zero
         // everywhere else, making the two assignments below arithmetically
         // identical to their pre-#229 form on the anthocnet/olsr arms).
@@ -2834,10 +2840,14 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         // counters, and printing them through the shared std::cout would
         // otherwise need a precision change that leaks into every line after
         // it.
+        // sim-tools#127: hopLoss as printed keeps its v1 meaning, hopTx -
+        // hopRx; the pool the causes are carved from is that minus the
+        // attackers' drops, so overlap (= -chan in counts) carves them out.
         const int64_t hopLossN =
-            static_cast<int64_t>(g_dataHopTx) - static_cast<int64_t>(hopRxBooked);
+            static_cast<int64_t>(g_dataHopTx) - static_cast<int64_t>(g_dataHopRx);
         int64_t overlap = static_cast<int64_t>(macLost) + static_cast<int64_t>(dropQueue) +
-                          static_cast<int64_t>(g_adaptiveArpReinjData) - hopLossN;
+                          static_cast<int64_t>(g_adaptiveArpReinjData) +
+                          static_cast<int64_t>(attackDrops) - hopLossN;
         // #761: on the adaptive arms the event books above count a re-routed
         // packet once per lost hop, so mac/chan/route/ttl are replaced by the
         // per-packet terminal fates (see the FateInfo block). Partition of the
@@ -2931,8 +2941,9 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                 if (!P.attackers.Empty()) std::cout << " termAttack=" << fAttack;
             }
             // sim-tools#127: appended at the END, and only with an attacker:
-            // the data the attackers dropped, booked as hops received
-            // (hopLoss and unackedRx above count them so) and as the
+            // the data the attackers dropped. hopLoss and unackedRx above
+            // stay the raw IP counts; the identity books these as hops
+            // received (overlap carves them out of hopLoss) and as the
             // `attack` cause.
             if (!P.attackers.Empty()) std::cout << " attackDrops=" << attackDrops;
             std::cout << '\n';

@@ -236,9 +236,13 @@ layer never sees the packet, so the drop book counts the hop as received and
 the packet under a cause of its own:
 
 - `##DROPID##` ends in ` attackDrops=<n>` (the packets the attackers
-  dropped). `hopLoss` and `unackedRx` count those hops as received: `hopLoss =
-  hopTx - hopRx - attackDrops`, and `hopRx` stays what the IP layer counted. An
-  arm that keeps the per-packet fates also ends its fate partition in
+  dropped). Every existing field keeps its v1 meaning: `hopRx`, `hopLoss =
+  hopTx - hopRx` and `unackedRx = hopRx - ackedHops` are the IP layer's raw
+  counts. The identity carves the attackers' drops out of the hop-loss pool:
+  `chan` is `hopLoss - attackDrops` minus the other causes, `macLost` reads
+  `hopRx + attackDrops - ackedHops` as the unacked arrivals (an attacker's
+  ACKed hop is not an ACK lost), and `overlap = macLost + queue + attackDrops -
+  hopLoss` stays exactly `-chan` in counts. An arm that keeps the per-packet fates also ends its fate partition in
   ` termAttack=<n>` (the distinct packets whose last fate was an attacker's
   drop), before ` attackDrops=`.
 - `# drops` ends in ` attack=<pct>`, after its `[...]` group, and `sum` is
@@ -252,9 +256,10 @@ relayed`, `relayedPkts <= relayed` and `<= offered`, `dropped == relayed`
 with blackholes only), and a FAIL for an arm whose attackers dropped nothing
 over every seed (must-fire: an attack that drops nothing is a broken scene).
 `preflight --blackhole/--grayhole` refuses what the harness refuses and FAILs
-a scene where every flow has an attacker at an endpoint (an attacker never
-drops its own flow).
+a scene where no flow has an attacker other than its own endpoints (an
+attacker never drops its own flow).
 
 All of this is appended under contract v1, not a version bump (golden rule
-11): the keys, the `##DROPID##` fields and the `# drops` cause exist only on
-an attacked run, and `hopLoss`'s new term is zero on every other.
+11): the keys, the `##DROPID##` field and the `# drops` cause exist only on an
+attacked run, no existing field changes meaning, and `overlap`'s new term is
+zero on every other run.

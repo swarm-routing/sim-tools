@@ -1372,6 +1372,8 @@ private:
             {"--blackhole=1,1", "--blackhole: node 1 is named twice"},
             {"--grayhole=2", "--grayhole='2': expected '<ids>,<dropProb>'"},
             {"--grayhole=2,1.5", "drop probability '1.5' must be a number in [0, 1]"},
+            {"--grayhole=2, 0.5", "drop probability ' 0.5' must be a number in [0, 1]"},
+            {"--blackhole=+2", "--blackhole='+2': '+2' must be a node id in [0, 5)"},
         };
         std::vector<std::vector<std::string>> runs{
             on(ipArms, {}),                                         // 0: no attacker

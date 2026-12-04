@@ -98,10 +98,13 @@ private:
 bool ParseIds(const std::vector<std::string>& fields, uint32_t nNodes,
               std::vector<uint32_t>& ids, std::string& bad) {
     for (const std::string& f : fields) {
+        // Digits only: strtoul alone would take a sign or leading spaces.
+        const bool digits = !f.empty() && std::all_of(f.begin(), f.end(), [](char c) {
+            return c >= '0' && c <= '9';
+        });
         char* end = nullptr;
-        const unsigned long v = std::strtoul(f.c_str(), &end, 10);
-        if (f.empty() || f[0] == '-' || f[0] == '+' || end == f.c_str() || *end != '\0' ||
-            v >= nNodes) {
+        const unsigned long v = digits ? std::strtoul(f.c_str(), &end, 10) : 0;
+        if (!digits || *end != '\0' || v >= nNodes) {
             bad = f;
             return false;
         }
@@ -156,7 +159,10 @@ AttackerSet ParseAttackers(const std::string& blackhole, const std::string& gray
         fields.pop_back();
         char* end = nullptr;
         s.grayholeDrop = std::strtod(p.c_str(), &end);
-        NS_ABORT_MSG_UNLESS(!p.empty() && end != p.c_str() && *end == '\0' &&
+        // No whitespace: strtod skips a leading space, which ##CONFIG##
+        // would then print inside the key's value.
+        NS_ABORT_MSG_UNLESS(!p.empty() && p.find_first_of(" \t\n\r\f\v") == std::string::npos &&
+                                end != p.c_str() && *end == '\0' &&
                                 std::isfinite(s.grayholeDrop) && s.grayholeDrop >= 0.0 &&
                                 s.grayholeDrop <= 1.0,
                             "--grayhole='" << grayhole << "': drop probability '" << p

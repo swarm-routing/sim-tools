@@ -1210,8 +1210,8 @@ def flow_pairs(a):
 def check_attackers(a):
     """sim-tools#127: the attackers against the flows. An attacker drops only
     the data it is asked to forward, never a flow it is the source or sink of,
-    so a flow can be attacked only when neither endpoint is an attacker. No
-    such flow: the attack cannot fire (FAIL). An attacker at a flow's endpoint
+    so a flow can be attacked when at least one attacker is not one of its
+    endpoints. No such flow: the attack cannot fire (FAIL). An attacker at a flow's endpoint
     attacks only the other flows (WARN). Attackers that are every node outside
     the flows' endpoints leave no honest relay (WARN)."""
     blackhole = getattr(a, "blackhole", None) or ""
@@ -1224,7 +1224,7 @@ def check_attackers(a):
     attackers = set(black) | set(gray)
     pairs = flow_pairs(a)
     endpoints = {n for p in pairs for n in p}
-    open_flows = [p for p in pairs if not (set(p) & attackers)]
+    open_flows = [p for p in pairs if attackers - set(p)]
     gray_txt = f", {len(gray)} grayhole(s) at p={prob:g}" if gray else ""
     print(
         f"  attackers: {len(black)} blackhole(s){gray_txt}; "
@@ -1233,8 +1233,8 @@ def check_attackers(a):
     if not open_flows:
         report(
             "FAIL",
-            "every flow has an attacker at an endpoint, and an attacker never drops "
-            "its own flow: the attack cannot drop anything (sim-tools#127)",
+            "no flow has an attacker other than its own endpoints, and an attacker "
+            "never drops its own flow: the attack cannot drop anything (sim-tools#127)",
         )
     on_ends = sorted(attackers & endpoints)
     if on_ends:
@@ -2288,7 +2288,8 @@ ROUTE_IDENTITY_TOL = 0.001  # hops; the row prints both means to 4 decimals
 
 
 ATTACK_DIAG = re.compile(r"^\s*##DIAG##\s+(\d+)\s+([a-z][\w-]*)\s+attack\s+(.*)$")
-ATTACK_CONFIG = re.compile(r"^##CONFIG## scenario=.*?\s(blackhole|grayhole)=(\S+)")
+ATTACK_CONFIG_KEY = re.compile(r"\s(blackhole|grayhole)=\S")
+ATTACK_COUNTERS = ("relayed", "dropped", "relayedPkts", "offered")
 
 
 def check_attack(path):
@@ -2308,7 +2309,13 @@ def check_attack(path):
     with open(path) as fh:
         text = fh.read()
     name = os.path.basename(path)
-    kinds = {m.group(1) for m in map(ATTACK_CONFIG.match, text.splitlines()) if m}
+    # Every attacker kind each first ##CONFIG## line names (both may be set).
+    kinds = {
+        k
+        for ln in text.splitlines()
+        if ln.startswith("##CONFIG## scenario=")
+        for k in ATTACK_CONFIG_KEY.findall(ln)
+    }
     lines = [m for m in map(ATTACK_DIAG.match, text.splitlines()) if m]
     if not kinds:
         leaked = []
@@ -2329,13 +2336,15 @@ def check_attack(path):
     runs = {(m.group(1), m.group(2)) for m in map(run_line.match, text.splitlines()) if m}
     books = {}
     for m in lines:
-        kv = dict(re.findall(r"(\w+)=(-?\d+)", m.group(3)))
-        try:
-            books[(m.group(1), m.group(2))] = {
-                k: int(kv[k]) for k in ("relayed", "dropped", "relayedPkts", "offered")
-            }
-        except KeyError as e:
-            report("FAIL", f"{name} seed{m.group(1)}/{m.group(2)}: attack line lacks {e}")
+        # Whole `key=value` tokens: a counter must be a non-negative integer in
+        # full (231junk or 231.5 is malformed, not 231).
+        kv = dict(tok.partition("=")[::2] for tok in m.group(3).split() if "=" in tok)
+        tag = f"{name} seed{m.group(1)}/{m.group(2)}"
+        bad = [k for k in ATTACK_COUNTERS if not re.fullmatch(r"\d+", kv.get(k, ""))]
+        if bad:
+            report("FAIL", f"{tag}: attack line counter(s) {bad} missing or not an integer")
+            continue
+        books[(m.group(1), m.group(2))] = {k: int(kv[k]) for k in ATTACK_COUNTERS}
     for seed, arm in sorted(runs - set(books)):
         report(
             "FAIL",

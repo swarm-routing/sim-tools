@@ -300,6 +300,16 @@ byte is the harness's before the option (checked on main's standard cells:
 paper, paper isolated and not, hwmp, fanet, vanet, TCP, `--diag`, a replayed
 scene).
 
+Known limit: the tap recognises data by the harness's one data predicate (the
+UDP or TCP header right after IPv4, to the data port), the predicate the drop
+book and the path metrics use. An arm that puts its own header between IP and
+the transport (GPSR, from its module) is not recognised there: its data passes
+an attacker untouched, as it already passes the path hook (`##ROUTE##` prints
+no row for it). The attack then drops nothing, and `ns3-scenario-check
+results` FAILs the cell (must-fire: "an attack that dropped nothing over
+every seed is a broken scene"), so it cannot read as an arm the attack did
+not hurt.
+
 What it is not: a defence, or an attacker on a host that is not ns-3 (out of
 scope in #127). A harness with its own `main` gets the same by calling
 `bench::ParseAttackers` once and `bench::InstallAttackers` in each run, after
