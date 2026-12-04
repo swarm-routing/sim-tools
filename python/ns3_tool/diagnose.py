@@ -17,10 +17,16 @@ plausibility rules and an anchor floor), passing every option that follows it
 
 A protocol's own causes on the `# drops` line (`[route: setup=.. reconv=..]`,
 blank `-` for arms without them) are shown as printed, not interpreted: no
-protocol is special-cased here (AGENTS.md rule 12). The `##DIAG##` line is
-contract v2's (#79); until the harness prints it, the drop book is the
-diagnosis. A field that is present but not a number fails the read, as the
-readers do (#58).
+protocol is special-cased here (AGENTS.md rule 12). A field that is present
+but not a number fails the read, as the readers do (#58).
+
+Under packet-dropping attackers (the harness's `--blackhole/--grayhole`,
+sim-tools#127) the `# drops` line ends in ` attack=<pct>` after its `[...]`
+group, a sixth cause in `sum`: the table gains an `attack` column, only for
+such a cell. The harness's `##DIAG## <seed> <arm> attack ...` lines are
+summed over the seeds into one line per arm: the data packets the attackers
+were asked to forward and dropped, and `share`, the distinct packets routed
+through an attacker as a percentage of the packets offered.
 
 The drop book assumes unicast forwarding: each data hop is one transmission
 received at most once, and `chan` is the residual hopTx - hopRx minus the
@@ -38,7 +44,10 @@ import sys
 
 DROPS = re.compile(r"^\s*#\s+drops\s+([A-Za-z][\w-]*)\s+(.+)$")
 DROPID = re.compile(r"^\s*##DROPID##\s+(\d+)\s+([A-Za-z][\w-]*)\s+(.+)$")
+ATTACK = re.compile(r"^\s*##DIAG##\s+(\d+)\s+([A-Za-z][\w-]*)\s+attack\s+(.+)$")
 CAUSES = ["pdr", "route", "queue", "mac", "chan", "ttl", "sum", "other"]
+ATTACK_CAUSE = "attack"  # sim-tools#127: after the `[...]` group, only under attack
+ATTACK_KEYS = ("relayed", "dropped", "relayedPkts", "offered")
 
 
 class Malformed(ValueError):
@@ -55,7 +64,8 @@ def _number(where, field, tok):
 def parse(text, where="<text>"):
     """({arm: {cause: [values]}}, {arm: {key: [values]}}, {arm: own}) of a cell.
 
-    own is the last `[...]` group of an arm's `# drops` line, verbatim.
+    own is the last `[...]` group of an arm's `# drops` line, verbatim; the
+    ` attack=` an attacked cell appends after it is a cause (sim-tools#127).
     """
     drops, ids, own = {}, {}, {}
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -63,13 +73,16 @@ def parse(text, where="<text>"):
         if m:
             arm, rest = m.group(1), m.group(2)
             main, _, extra = rest.partition("[")
-            for tok in main.split():
+            group, close, tail = extra.rpartition("]")
+            if not close:
+                group, tail = extra, ""
+            for tok in main.split() + tail.split():
                 key, eq, val = tok.partition("=")
-                if eq and key in CAUSES:
+                if eq and (key in CAUSES or key == ATTACK_CAUSE):
                     v = _number(f"{where}:{lineno}: # drops {arm}", key, val)
                     drops.setdefault(arm, {}).setdefault(key, []).append(v)
             if extra:
-                own[arm] = "[" + extra.strip()
+                own[arm] = "[" + (group + close).strip()
             continue
         m = DROPID.match(line)
         if m:
@@ -80,6 +93,32 @@ def parse(text, where="<text>"):
                     v = _number(f"{where}:{lineno}: ##DROPID## {arm}", key, val)
                     ids.setdefault(arm, {}).setdefault(key, []).append(v)
     return drops, ids, own
+
+
+def parse_attack(text, where="<text>"):
+    """{arm: {key: [values]}} of a cell's `##DIAG## <seed> <arm> attack` lines."""
+    attack = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = ATTACK.match(line)
+        if not m:
+            continue
+        arm = m.group(2)
+        for tok in m.group(3).split():
+            key, eq, val = tok.partition("=")
+            if eq and key in ATTACK_KEYS:
+                v = _number(f"{where}:{lineno}: ##DIAG## {arm} attack", key, val)
+                attack.setdefault(arm, {}).setdefault(key, []).append(v)
+    return attack
+
+
+def attack_line(arm, a):
+    """One arm's attack diagnosis: totals over its seeds, and the share routed
+    through an attacker (distinct packets relayed by one, of those offered)."""
+    tot = {k: sum(a.get(k, [])) for k in ATTACK_KEYS}
+    seeds = max(len(v) for v in a.values())
+    share = f"{100.0 * tot['relayedPkts'] / tot['offered']:.2f} %" if tot["offered"] else "-"
+    fields = "  ".join(f"{k}={tot[k]:.0f}" for k in ATTACK_KEYS)
+    return f"##DIAG## attack {arm} (sum of {seeds} seed(s)): {fields}  share={share}"
 
 
 def mean(xs):
@@ -105,10 +144,14 @@ def not_unicast(d, i):
 def report(text, where="<text>", proto=None):
     """The diagnosis as lines of text."""
     drops, ids, own = parse(text, where)
+    attack = parse_attack(text, where)
     arms = [a for a in dict.fromkeys(list(drops) + list(ids)) if not proto or a == proto]
     if not arms:
         return [f"{where}: no '# drops' or ##DROPID## lines" + (f" for {proto}" if proto else "")]
-    out = [f"{'arm':<14}{'lines':>6}" + "".join(f"{c:>8}" for c in CAUSES)]
+    # sim-tools#127: the attack column only on an attacked cell, so every other
+    # cell reads exactly as before.
+    causes = CAUSES + [ATTACK_CAUSE] * any(ATTACK_CAUSE in drops.get(a, {}) for a in arms)
+    out = [f"{'arm':<14}{'lines':>6}" + "".join(f"{c:>8}" for c in causes)]
     for arm in arms:
         d = drops.get(arm)
         if not d:
@@ -123,7 +166,7 @@ def report(text, where="<text>", proto=None):
                 else f"{mean(d[c]):>8.2f}"
                 if c in d
                 else f"{'-':>8}"
-                for c in CAUSES
+                for c in causes
             )
         )
         if why:
@@ -140,6 +183,9 @@ def report(text, where="<text>", proto=None):
             seeds = max(len(v) for v in ids[arm].values())
             fields = "  ".join(f"{k}={mean(v):.4g}" for k, v in ids[arm].items())
             out.append(f"##DROPID## {arm} (mean of {seeds} seed(s)): {fields}")
+    for arm in arms:
+        if arm in attack:
+            out.append(attack_line(arm, attack[arm]))
     return out
 
 

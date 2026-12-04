@@ -315,6 +315,18 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
                  "and cuts or restores its links on the channel, a link op cuts or restores "
                  "one pair; the file's path and sha256 go on ##CONFIG##",
                  failuresFile);
+    std::string blackhole, grayhole;
+    cmd.AddValue("blackhole",
+                 "sim-tools#127: comma-separated node ids that route as any node of the arm "
+                 "does and drop every data packet they are asked to forward; the ids go on "
+                 "##CONFIG##, the drops on '##DIAG## <seed> <arm> attack' and the "
+                 "'# drops' attack cause",
+                 blackhole);
+    cmd.AddValue("grayhole",
+                 "sim-tools#127: '<ids>,<dropProb>', node ids that drop each data packet "
+                 "they are asked to forward with probability dropProb (the last field), "
+                 "drawn from the run's seeded stream; reported as --blackhole is",
+                 grayhole);
     cmd.AddValue("dumpTrace",
                  "Write the first run's node movement to this file "
                  "as an ns-2 trace (2-D fields only)",
@@ -786,6 +798,9 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
         P.failures = std::move(fs.events);
         failuresSha256 = fs.sha256;
     }
+    // sim-tools#127: the attackers, checked against the node count (after
+    // --traceFile set it) before anything runs.
+    P.attackers = bench::ParseAttackers(blackhole, grayhole, P.nNodes);
 
     // 1 ms delay bins for the 99th-percentile computation.
     Config::SetDefault("ns3::FlowMonitor::DelayBinWidth", DoubleValue(0.001));
@@ -834,6 +849,7 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
         // sentinel and is emitted blank rather than as a measured 0.
         double dropRoute = 0, dropQueue = 0, dropMac = 0, dropChan = 0, dropTtl = 0;
         double dropSetup = 0, dropReconv = 0, dropRepair = 0, dropOther = 0;
+        double dropAttack = 0;  // sim-tools#127: read only with an attacker
         bool dropNa = false;
         // #217: route-quality means across runs. hopsMax/divMax are averaged
         // like every other column rather than maxed, so they stay comparable
@@ -905,6 +921,8 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
     if (!P.failuresFile.empty()) {
         std::cout << " failures=" << P.failuresFile << " failuresSha256=" << failuresSha256;
     }
+    // sim-tools#127: appended, and only with an attacker, likewise.
+    std::cout << bench::AttackerConfigKeys(P.attackers);
     std::cout << '\n';
     // Module-level ##CONFIG## lines (AntHocNet's attributes at their effective
     // values), then those of each listed arm (the oracle's recompute cadence
@@ -1128,6 +1146,7 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
             agg[i].dropChan += r.dropChanPct;
             agg[i].dropTtl += r.dropTtlPct;
             agg[i].dropOther += r.dropOtherPct;
+            agg[i].dropAttack += r.dropAttackPct;
             if (r.dropSetupPct < 0.0) {
                 agg[i].dropNa = true;  // #215: cause not applicable to this arm
             } else {
@@ -1169,6 +1188,7 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
         agg[i].dropChan /= runs;
         agg[i].dropTtl /= runs;
         agg[i].dropOther /= runs;
+        agg[i].dropAttack /= runs;
         if (agg[i].dropNa) {
             agg[i].dropSetup = agg[i].dropReconv = agg[i].dropRepair = -1.0;
         } else {
@@ -1551,16 +1571,23 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
             o << std::fixed << std::setprecision(2) << v;
         return o.str();
     };
+    // sim-tools#127: with an attacker, `attack` (data the attackers dropped)
+    // is a sixth cause: it joins `sum` and is appended after the `[...]`
+    // group; without one the line is unchanged.
+    const bool attacked = !P.attackers.Empty();
     for (std::size_t i = 0; i < list.size(); ++i) {
-        const double sum = agg[i].pdr + agg[i].dropRoute + agg[i].dropQueue + agg[i].dropMac +
-                           agg[i].dropChan + agg[i].dropTtl;
+        double sum = agg[i].pdr + agg[i].dropRoute + agg[i].dropQueue + agg[i].dropMac +
+                     agg[i].dropChan + agg[i].dropTtl;
+        if (attacked) sum += agg[i].dropAttack;
         std::cout << std::fixed << std::setprecision(2) << "# drops " << list[i]
                   << " pdr=" << agg[i].pdr << " route=" << agg[i].dropRoute
                   << " queue=" << agg[i].dropQueue << " mac=" << agg[i].dropMac
                   << " chan=" << agg[i].dropChan << " ttl=" << agg[i].dropTtl << " sum=" << sum
                   << " other=" << agg[i].dropOther << " [route: setup=" << opt(agg[i].dropSetup)
                   << " reconv=" << opt(agg[i].dropReconv) << " repair=" << opt(agg[i].dropRepair)
-                  << "]\n";
+                  << "]";
+        if (attacked) std::cout << " attack=" << agg[i].dropAttack;
+        std::cout << "\n";
     }
     // #28 dispersion: '# ' prefix keeps these out of the CSV/##BENCH## paths.
     if (runs > 1) {

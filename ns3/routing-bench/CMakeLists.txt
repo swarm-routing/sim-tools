@@ -70,6 +70,7 @@ build_lib(
     model/icmp-error-guard-routing.cc
     model/livelock-watch.cc
     model/failure-schedule.cc
+    model/packet-dropper.cc
     helper/icmp-error-guard-helper.cc
     helper/stock-arms.cc
   HEADER_FILES
@@ -79,6 +80,7 @@ build_lib(
     model/icmp-error-guard-routing.h
     model/livelock-watch.h
     model/failure-schedule.h
+    model/packet-dropper.h
     helper/icmp-error-guard-helper.h
     helper/stock-arms.h
   LIBRARIES_TO_LINK

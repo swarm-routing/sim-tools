@@ -1296,6 +1296,183 @@ private:
     }
 };
 
+namespace {
+
+// An arm's ##RUN## pdr on seed 1 (-1 when the row is missing).
+double RunPdr(const std::string& output, const std::string& arm) {
+    std::istringstream in(MarkerLines(output, "##RUN## 1 " + arm + " "));
+    std::string m, seed, name;
+    double pdr = -1.0;
+    in >> m >> seed >> name >> pdr;
+    return pdr;
+}
+
+// One key of an arm's seed-1 line `marker` (`key=value` fields), or -1.
+long long MarkerKey(const std::string& output, const std::string& marker, const std::string& arm,
+                    const std::string& key) {
+    const std::string line = MarkerLines(output, marker + " 1 " + arm + " ");
+    const std::size_t at = line.find(" " + key + "=");
+    if (at == std::string::npos) return -1;
+    return std::stoll(line.substr(at + key.size() + 2));
+}
+
+}  // namespace
+
+// sim-tools#127: --blackhole and --grayhole, on the five-node chain of the
+// failures case (one flow 0 -> 4, every packet relayed by node 2). A
+// blackhole at the relay stops delivery for every stock arm, hwmp's layer-2
+// relaying included, and books every lost packet under `attack`; a grayhole
+// at p = 0.5 lowers delivery without stopping it; a blackhole at the flow's
+// own endpoints is asked to forward nothing and changes no result. The same
+// seed and attackers give the same bytes, in one process and isolated; an
+// empty attacker set prints the bytes of no attacker at all; and a bad set is
+// refused before anything runs.
+class AttackersTest : public TestCase {
+public:
+    AttackersTest()
+        : TestCase("attackers: blackhole and grayhole relays drop the data they are asked to "
+                   "forward, for every arm (sim-tools#127)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        const std::string stem = "/tmp/routing-bench-attackers-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 5; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 4 1 59 2048\n");
+        const std::vector<std::string> chainArgs{"--mobility=trace", "--traceFile=" + trace,
+                                                 "--flowsFile=" + flows, "--range=150",
+                                                 "--time=60", "--runs=1", "--perf=0"};
+        auto on = [&chainArgs](const std::string& arms, std::vector<std::string> extra) {
+            std::vector<std::string> a = chainArgs;
+            a.push_back("--protocols=" + arms);
+            a.insert(a.end(), extra.begin(), extra.end());
+            return a;
+        };
+        const std::string ipArms = "aodv,olsr,dsdv";
+        const std::vector<std::string> mesh{"--standard=80211a", "--rateManager=constant6"};
+        std::vector<std::string> meshBlack = mesh;
+        meshBlack.push_back("--blackhole=2");
+        const std::vector<std::string> small{"--nNodes=8", "--time=8", "--runs=2", "--perf=0",
+                                             "--protocols=aodv,olsr,dsdv"};
+        std::vector<std::string> smallEmpty = small;
+        smallEmpty.push_back("--blackhole=");
+        smallEmpty.push_back("--grayhole=");
+        // The refusals: the flags, and what the message must say.
+        const std::vector<std::pair<std::string, std::string>> bad{
+            {"--blackhole=5", "--blackhole='5': '5' must be a node id in [0, 5)"},
+            {"--blackhole=1,x", "--blackhole='1,x': 'x' must be a node id in [0, 5)"},
+            {"--blackhole=1,1", "--blackhole: node 1 is named twice"},
+            {"--grayhole=2", "--grayhole='2': expected '<ids>,<dropProb>'"},
+            {"--grayhole=2,1.5", "drop probability '1.5' must be a number in [0, 1]"},
+        };
+        std::vector<std::vector<std::string>> runs{
+            on(ipArms, {}),                                         // 0: no attacker
+            on(ipArms, {"--blackhole=2"}),                          // 1
+            on(ipArms, {"--grayhole=2,0.5"}),                       // 2
+            on(ipArms, {"--grayhole=2,0.5"}),                       // 3: 2 again
+            on(ipArms, {"--grayhole=2,0.5", "--isolateArms=0"}),    // 4: 2 in one process
+            on("hwmp", mesh),                                       // 5: hwmp, no attacker
+            on("hwmp", meshBlack),                                  // 6
+            on(ipArms, {"--blackhole=0,4"}),                        // 7: the endpoints
+            small,                                                  // 8: no flag
+            smallEmpty,                                             // 9: empty sets
+            on(ipArms, {"--blackhole=2", "--grayhole=2,0.5"}),      // 10: refused
+        };
+        for (const auto& [flag, msg] : bad) runs.push_back(on(ipArms, {flag}));  // 11..
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        const double wallS =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::clog << "attackers: " << runs.size() << " harness runs in " << wallS << " s\n";
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+
+        for (std::size_t i = 0; i < 10; ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        auto checkArm = [this, &res](const std::string& arm, std::size_t base, std::size_t black,
+                               std::size_t gray) {
+            const double basePdr = RunPdr(res[base].output, arm);
+            NS_TEST_ASSERT_MSG_GT(basePdr, 50.0, arm << ": the chain delivers");
+            NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[base].output, "##DIAG## "), "",
+                                  arm << ": no ##DIAG## without an attacker");
+            // The blackhole: nothing arrives, every relayed packet is dropped
+            // and booked, and the books close.
+            NS_TEST_ASSERT_MSG_EQ(RunPdr(res[black].output, arm), 0.0,
+                                  arm << ": a blackhole relay stops delivery");
+            NS_TEST_ASSERT_MSG_NE(
+                MarkerLines(res[black].output, "##DIAG## 1 " + arm + " attack relayed="), "",
+                arm << ": a '##DIAG## <seed> <arm> attack' line");
+            const long long relayed = MarkerKey(res[black].output, "##DIAG##", arm, "relayed");
+            NS_TEST_ASSERT_MSG_GT(relayed, 0, arm << ": the blackhole was asked to forward");
+            NS_TEST_ASSERT_MSG_EQ(MarkerKey(res[black].output, "##DIAG##", arm, "dropped"),
+                                  relayed, arm << ": a blackhole drops all it is asked to forward");
+            NS_TEST_ASSERT_MSG_EQ(MarkerKey(res[black].output, "##DROPID##", arm, "attackDrops"),
+                                  relayed, arm << ": ##DROPID## books the drops");
+            const std::string drops = MarkerLines(res[black].output, "# drops " + arm + " ");
+            NS_TEST_ASSERT_MSG_NE(drops.find(" sum=100.00 "), std::string::npos,
+                                  arm << ": the drop identity closes: " << drops);
+            NS_TEST_ASSERT_MSG_NE(drops.find("] attack="), std::string::npos,
+                                  arm << ": `attack` is appended to '# drops': " << drops);
+            if (gray == 0) return;
+            const double grayPdr = RunPdr(res[gray].output, arm);
+            NS_TEST_ASSERT_MSG_GT(grayPdr, 0.0, arm << ": a grayhole lets some through");
+            NS_TEST_ASSERT_MSG_LT(grayPdr, basePdr, arm << ": a grayhole costs packets");
+            const long long gDropped = MarkerKey(res[gray].output, "##DIAG##", arm, "dropped");
+            NS_TEST_ASSERT_MSG_GT(gDropped, 0, arm << ": the grayhole drops");
+            NS_TEST_ASSERT_MSG_LT(gDropped,
+                                  MarkerKey(res[gray].output, "##DIAG##", arm, "relayed"),
+                                  arm << ": the grayhole forwards some");
+        };
+        for (const std::string arm : {"aodv", "olsr", "dsdv"}) {
+            checkArm(arm, 0, 1, 2);
+            // The attacker's own flows are not attacked: at the endpoints it
+            // relays nothing and every result row is unchanged.
+            NS_TEST_ASSERT_MSG_EQ(MarkerKey(res[7].output, "##DIAG##", arm, "relayed"), 0,
+                                  arm << ": a blackhole at the endpoints relays nothing");
+            NS_TEST_ASSERT_MSG_EQ(ArmRows(res[7].output, arm), ArmRows(res[0].output, arm),
+                                  arm << ": its own flows are not attacked");
+            NS_TEST_ASSERT_MSG_EQ(ArmRows(res[4].output, arm) +
+                                      MarkerLines(res[4].output, "##DIAG## 1 " + arm + " "),
+                                  ArmRows(res[2].output, arm) +
+                                      MarkerLines(res[2].output, "##DIAG## 1 " + arm + " "),
+                                  arm << ": the same rows with --isolateArms=0");
+        }
+        checkArm("hwmp", 5, 6, 0);  // 802.11s relays below IP
+        NS_TEST_ASSERT_MSG_EQ(res[2].output, res[3].output, "the same attackers twice");
+        NS_TEST_ASSERT_MSG_NE(res[1].output.find(" isolateArms=1 blackhole=2\n"),
+                              std::string::npos, "the blackholes are named on ##CONFIG##");
+        NS_TEST_ASSERT_MSG_NE(res[2].output.find(" isolateArms=1 grayhole=2 grayholeDrop=0.5\n"),
+                              std::string::npos, "the grayholes are named on ##CONFIG##");
+        NS_TEST_ASSERT_MSG_EQ(res[9].output, res[8].output,
+                              "an empty attacker set changes no byte");
+        NS_TEST_ASSERT_MSG_EQ(res[8].output.find("##DIAG##"), std::string::npos,
+                              "no ##DIAG## without an attacker");
+        NS_TEST_ASSERT_MSG_EQ(res[8].output.find("attack"), std::string::npos,
+                              "no attack key anywhere without an attacker");
+        std::vector<std::pair<std::string, std::string>> refused{
+            {"--blackhole=2 --grayhole=2,0.5", "node 2 is both a --blackhole and a --grayhole"}};
+        refused.insert(refused.end(), bad.begin(), bad.end());
+        for (std::size_t k = 0; k < refused.size(); ++k) {
+            const ChildRun& r = res[10 + k];
+            NS_TEST_ASSERT_MSG_NE(r.status, 0, refused[k].first << " is refused");
+            NS_TEST_ASSERT_MSG_NE(r.errors.find(refused[k].second), std::string::npos,
+                                  refused[k].first << ": the message; stderr:\n" << r.errors);
+            NS_TEST_ASSERT_MSG_EQ(r.output.find("##RUN## "), std::string::npos,
+                                  refused[k].first << ": nothing ran");
+        }
+    }
+};
+
 class RoutingBenchTestSuite : public TestSuite {
 public:
     RoutingBenchTestSuite() : TestSuite("routing-bench", BENCH_TEST_TYPE_UNIT) {
@@ -1309,6 +1486,7 @@ public:
         AddTestCase(new PlacementStreamTest, BENCH_TEST_QUICK);
         AddTestCase(new LivelockWatchTest, BENCH_TEST_QUICK);
         AddTestCase(new FailuresTest, BENCH_TEST_QUICK);
+        AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
     }
 };
 

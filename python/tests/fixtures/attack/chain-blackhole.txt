@@ -1,0 +1,66 @@
+##CONFIG## scenario= nNodes=5 time=60 runs=2 firstRun=1 areaX=300 areaY=300 speed=5 pause=1 range=150 propagation=range mobility=trace traceFile=chain.tcl flowsFile=flows.txt transport=udp flows=1 cbrBps=8000 offTime=0 rateManager=constant2 protocols=aodv,olsr,dsdv isolateArms=1 blackhole=2
+##DROPID## 1 aodv hopTx=462 hopRx=231 ackedHops=462 macDrops=0 reinjected=0 macTerminal=0 macLost=0 queue=0 hopLoss=0 overlap=0 unackedRx=0 pqSilent=0 pqEcb=0 attackDrops=231
+##DIAG## 1 aodv attack relayed=231 dropped=231 relayedPkts=231 offered=231
+##RUN## 1 aodv 0.0 0.0 0.0 0.00 0.00 0.00 inf inf 0.0000
+##AIR## 1 aodv 0.717 0.747 0.406 0.6232
+##ENERGY## 1 aodv 243.665 0.000000 0.0000e+00 0.181
+##GOODPUT## 1 aodv 0.000
+##ROUTE## 1 aodv -1.0000 -1.0000 1 0.00000 -1.000 0 0.0000 0.0000
+##DROPID## 2 aodv hopTx=462 hopRx=231 ackedHops=462 macDrops=0 reinjected=0 macTerminal=0 macLost=0 queue=0 hopLoss=0 overlap=0 unackedRx=0 pqSilent=0 pqEcb=0 attackDrops=231
+##DIAG## 2 aodv attack relayed=231 dropped=231 relayedPkts=231 offered=231
+##RUN## 2 aodv 0.0 0.0 0.0 0.00 0.00 0.00 inf inf 0.0000
+##AIR## 2 aodv 0.718 0.748 0.406 0.6241
+##ENERGY## 2 aodv 243.647 0.000000 0.0000e+00 0.187
+##GOODPUT## 2 aodv 0.000
+##ROUTE## 2 aodv -1.0000 -1.0000 1 0.00000 -1.000 0 0.0000 0.0000
+##DROPID## 1 olsr hopTx=384 hopRx=192 ackedHops=384 macDrops=0 reinjected=0 macTerminal=0 macLost=0 queue=0 hopLoss=0 overlap=0 unackedRx=0 attackDrops=192
+##DIAG## 1 olsr attack relayed=192 dropped=192 relayedPkts=192 offered=231
+##RUN## 1 olsr 0.0 0.0 0.0 0.00 0.00 0.00 inf inf 0.0000
+##AIR## 1 olsr 0.560 0.605 0.315 0.4936
+##ENERGY## 1 olsr 240.585 0.000000 0.0000e+00 0.138
+##GOODPUT## 1 olsr 0.000
+##ROUTE## 1 olsr -1.0000 -1.0000 1 0.00000 -1.000 0 0.0000 0.0000
+##DROPID## 2 olsr hopTx=388 hopRx=194 ackedHops=388 macDrops=0 reinjected=0 macTerminal=0 macLost=0 queue=0 hopLoss=0 overlap=0 unackedRx=0 attackDrops=194
+##DIAG## 2 olsr attack relayed=194 dropped=194 relayedPkts=194 offered=231
+##RUN## 2 olsr 0.0 0.0 0.0 0.00 0.00 0.00 inf inf 0.0000
+##AIR## 2 olsr 0.565 0.609 0.319 0.4975
+##ENERGY## 2 olsr 240.576 0.000000 0.0000e+00 0.143
+##GOODPUT## 2 olsr 0.000
+##ROUTE## 2 olsr -1.0000 -1.0000 1 0.00000 -1.000 0 0.0000 0.0000
+##DROPID## 1 dsdv hopTx=462 hopRx=231 ackedHops=462 macDrops=0 reinjected=0 macTerminal=0 macLost=0 queue=0 hopLoss=0 overlap=0 unackedRx=0 pqSilent=0 pqEcb=0 attackDrops=231
+##DIAG## 1 dsdv attack relayed=231 dropped=231 relayedPkts=231 offered=231
+##RUN## 1 dsdv 0.0 0.0 0.0 0.00 0.00 0.00 inf inf 0.0000
+##AIR## 1 dsdv 0.528 0.500 0.336 0.4548
+##ENERGY## 1 dsdv 229.606 0.000000 0.0000e+00 5.037
+##GOODPUT## 1 dsdv 0.000
+##ROUTE## 1 dsdv -1.0000 -1.0000 1 0.00000 -1.000 0 0.0000 0.0000
+##DROPID## 2 dsdv hopTx=462 hopRx=231 ackedHops=462 macDrops=0 reinjected=0 macTerminal=0 macLost=0 queue=0 hopLoss=0 overlap=0 unackedRx=0 pqSilent=0 pqEcb=0 attackDrops=231
+##DIAG## 2 dsdv attack relayed=231 dropped=231 relayedPkts=231 offered=231
+##RUN## 2 dsdv 0.0 0.0 0.0 0.00 0.00 0.00 inf inf 0.0000
+##AIR## 2 dsdv 0.521 0.493 0.335 0.4497
+##ENERGY## 2 dsdv 229.591 0.000000 0.0000e+00 5.041
+##GOODPUT## 2 dsdv 0.000
+##ROUTE## 2 dsdv -1.0000 -1.0000 1 0.00000 -1.000 0 0.0000 0.0000
+AntHocNet protocol comparison (mean of 2 run(s))
+  nodes=5 time=60s area=300x300m maxSpeed=5m/s pause=1s flows=1
+
+protocol        PDR%  delay(ms)  delay99(ms) thrput(kbps)     NRL  jitter(ms)  dOff50(ms)  dOff90(ms)    nrlBytes   energy(J)       J/pkt        hops        jain   jitterEq51
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+aodv             0.0        0.0          0.0         0.00    0.00        0.00         inf         inf       0.000       243.7      0.0000        0.00      0.0000         0.00
+olsr             0.0        0.0          0.0         0.00    0.00        0.00         inf         inf       0.000       240.6      0.0000        0.00      0.0000         0.00
+dsdv             0.0        0.0          0.0         0.00    0.00        0.00         inf         inf       0.000       229.6      0.0000        0.00      0.0000         0.00
+# paths aodv divUsed=1.000 divMax=1.0 entropyBits=0.000 windowS=10.0 hopsMean=0.00 hopsMax=0.0
+# paths olsr divUsed=1.000 divMax=1.0 entropyBits=0.000 windowS=10.0 hopsMean=0.00 hopsMax=0.0
+# paths dsdv divUsed=1.000 divMax=1.0 entropyBits=0.000 windowS=10.0 hopsMean=0.00 hopsMax=0.0
+# energy aodv initJ=5000.0 resMinJ=4951.1 resMeanJ=4951.3 resSdJ=0.184 firstDeathS=-1.0
+# energy olsr initJ=5000.0 resMinJ=4951.8 resMeanJ=4951.9 resSdJ=0.141 firstDeathS=-1.0
+# energy dsdv initJ=5000.0 resMinJ=4951.8 resMeanJ=4954.1 resSdJ=5.039 firstDeathS=-1.0
+# drops aodv pdr=0.00 route=0.00 queue=0.00 mac=0.00 chan=0.00 ttl=0.00 sum=100.00 other=0.00 [route: setup=- reconv=- repair=-] attack=100.00
+# drops olsr pdr=0.00 route=16.45 queue=0.00 mac=0.00 chan=0.00 ttl=0.00 sum=100.00 other=0.00 [route: setup=- reconv=- repair=-] attack=83.55
+# drops dsdv pdr=0.00 route=0.00 queue=0.00 mac=0.00 chan=0.00 ttl=0.00 sum=100.00 other=0.00 [route: setup=- reconv=- repair=-] attack=100.00
+# stddev aodv pdr=0.00 delay=0.0 delay99=0.0 nrl=0.000 nrl_bytes=0.000
+# stddev olsr pdr=0.00 delay=0.0 delay99=0.0 nrl=0.000 nrl_bytes=0.000
+# stddev dsdv pdr=0.00 delay=0.0 delay99=0.0 nrl=0.000 nrl_bytes=0.000
+# reorder aodv ratio=0.0000 ratioWorstFlow=0.0000 extentMean=0.00 extentMax=0.00 bufMax=0.00
+# reorder olsr ratio=0.0000 ratioWorstFlow=0.0000 extentMean=0.00 extentMax=0.00 bufMax=0.00
+# reorder dsdv ratio=0.0000 ratioWorstFlow=0.0000 extentMean=0.00 extentMax=0.00 bufMax=0.00

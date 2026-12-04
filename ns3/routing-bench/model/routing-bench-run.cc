@@ -106,6 +106,12 @@ constexpr int64_t kStreamStride = 1000000;
 // split-structure invariance are unaffected (the block is still per-seed).
 constexpr int64_t kAppStreamOffset = kStreamStride - 10000;
 
+// sim-tools#127: the grayhole attackers' one stream, the last of the block,
+// so an attack moves no other draw of the run (the applications stop below
+// it: their check aborts before they reach the last stream). Assigned only
+// when a grayhole is set.
+constexpr int64_t kAttackStreamOffset = kStreamStride - 1;
+
 // #708: the device sub-block. MeshHelper::AssignStreams takes a different
 // number of streams than the ad-hoc devices every other arm installs (four
 // QoS Txops per interface, plus HWMP and peering jitter), and mobility is
@@ -593,7 +599,8 @@ void CountReinjL3Drop(const Ipv4Header& ip, Ptr<const Packet> p, Ipv4L3Protocol:
 // copies a re-injection duplicates share one fate. Gated on g_fateOn, set by an
 // arm that asks for the book (Measurement::TrackPacketFate: the adaptive arms,
 // UDP only): the other arms never parse anything here and stay byte-identical.
-enum class Fate : uint8_t { Tx, AtNode, Mac, Route, Ttl, Other };
+// sim-tools#127: a packet an attacker dropped reads Attack.
+enum class Fate : uint8_t { Tx, AtNode, Mac, Route, Ttl, Other, Attack };
 struct FateInfo {
     Fate last = Fate::Tx;
     uint32_t recovered = 0;  // Mac/ArpReinject events on this key
@@ -2269,6 +2276,16 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         for (uint32_t i = 0; i < ifs.GetN(); ++i) addrs.push_back(ifs.GetAddress(i));
         bench::InstallFailures(P.failures, nodes, wifiChannel, addrs);
     }
+    // sim-tools#127: the attackers, on every arm's devices once they exist
+    // (packet-dropper.h). Nothing at all without --blackhole/--grayhole.
+    if (!P.attackers.Empty()) {
+        bench::AttackHooks hooks;
+        hooks.isData = &IsDataIp;
+        hooks.onDrop = [](Ptr<const Packet> ip) {
+            if (g_fateOn) FateMarkIp(ip, Fate::Attack);
+        };
+        bench::InstallAttackers(P.attackers, nodes, streamBase + kAttackStreamOffset, hooks);
+    }
 
     Simulator::Stop(Seconds(P.simTime));
     // NS3-001: fail fast, rather than at the job's timeout, if simulated time
@@ -2692,7 +2709,16 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                 ++skipsNever;
             if (kv.second.rxAtFirstSkip >= 1 || endCount >= 1) skipsDelivEvents += kv.second.events;
         }
-        const double hopLoss = static_cast<double>(g_dataHopTx) - static_cast<double>(g_dataHopRx);
+        // sim-tools#127: an attacker's MAC took the hop and the packet went no
+        // further, so its IP layer never counted the arrival. The books count
+        // it as a hop received (it was: the sender's ACK says so) and the
+        // packet under its own cause, `attack`, as a route drop is booked at
+        // the node that drops it. 0 without an attacker, so every quantity
+        // below is then arithmetically what it was.
+        const uint64_t attackDrops = P.attackers.Empty() ? 0 : bench::AttackStatus().dropped;
+        const uint64_t hopRxBooked = g_dataHopRx + attackDrops;
+        r.dropAttackPct = 100.0 * attackDrops / tx;
+        const double hopLoss = static_cast<double>(g_dataHopTx) - static_cast<double>(hopRxBooked);
         // #377: a retry-limit drop is not necessarily a lost packet. 802.11
         // unicast is data then ACK, two independent chances to fail, and under
         // fading the data frame can arrive while its ACK does not: the peer
@@ -2710,7 +2736,7 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         // 100.00 / 100.22 for the three baselines and is a near no-op on
         // two-ray, where unackedRx is 0-13 packets per run.
         const uint64_t unackedRx =
-            g_dataHopRx > g_ackedDataHops ? g_dataHopRx - g_ackedDataHops : 0;
+            hopRxBooked > g_ackedDataHops ? hopRxBooked - g_ackedDataHops : 0;
         const uint64_t macLost = g_macDataDrops > unackedRx ? g_macDataDrops - unackedRx : 0;
         // #229: the pending-queue conservation counters (dsdv/aodv arms; zero
         // everywhere else, making the two assignments below arithmetically
@@ -2809,7 +2835,7 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         // otherwise need a precision change that leaks into every line after
         // it.
         const int64_t hopLossN =
-            static_cast<int64_t>(g_dataHopTx) - static_cast<int64_t>(g_dataHopRx);
+            static_cast<int64_t>(g_dataHopTx) - static_cast<int64_t>(hopRxBooked);
         int64_t overlap = static_cast<int64_t>(macLost) + static_cast<int64_t>(dropQueue) +
                           static_cast<int64_t>(g_adaptiveArpReinjData) - hopLossN;
         // #761: on the adaptive arms the event books above count a re-routed
@@ -2828,7 +2854,7 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         // is 0 when the books agree; negative means a packet was booked twice
         // (scenario_check FAILs that).
         uint64_t fDelivered = 0, fMac = 0, fRoute = 0, fTtl = 0, fOther = 0, fTx = 0, fAtNode = 0,
-                 fRecoveredPkts = 0;
+                 fRecoveredPkts = 0, fAttack = 0;
         int64_t fUnseen = 0;
         if (g_fateOn) {
             for (const auto& kv : g_rxCount) fDelivered += kv.second.size();
@@ -2855,12 +2881,17 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                     case Fate::AtNode:
                         ++fAtNode;
                         break;
+                    case Fate::Attack:  // sim-tools#127
+                        ++fAttack;
+                        break;
                 }
             }
             fUnseen = static_cast<int64_t>(r.txPackets) - static_cast<int64_t>(fDelivered) -
-                      static_cast<int64_t>(fMac + fRoute + fTtl + fOther + fTx + fAtNode);
+                      static_cast<int64_t>(fMac + fRoute + fTtl + fOther + fTx + fAtNode +
+                                           fAttack);
             const int64_t chanN = static_cast<int64_t>(fTx) - static_cast<int64_t>(dropQueue);
             overlap = -chanN;
+            r.dropAttackPct = 100.0 * fAttack / tx;  // sim-tools#127: per packet here
             r.dropMacPct = 100.0 * fMac / tx;
             r.dropRoutePct = 100.0 * fRoute / tx;
             r.dropTtlPct = 100.0 * fTtl / tx;
@@ -2897,7 +2928,13 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                           << " termRoute=" << fRoute << " termTtl=" << fTtl
                           << " termOther=" << fOther << " termTx=" << fTx
                           << " termAtNode=" << fAtNode << " unseen=" << fUnseen;
+                if (!P.attackers.Empty()) std::cout << " termAttack=" << fAttack;
             }
+            // sim-tools#127: appended at the END, and only with an attacker:
+            // the data the attackers dropped, booked as hops received
+            // (hopLoss and unackedRx above count them so) and as the
+            // `attack` cause.
+            if (!P.attackers.Empty()) std::cout << " attackDrops=" << attackDrops;
             std::cout << '\n';
         }
 
@@ -2968,6 +3005,19 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                       << " skipsDelivAfterOnly=" << skipsDelivAfterOnly
                       << " skipsNever=" << skipsNever << '\n';
         }
+    }
+    // sim-tools#127: what the attackers did, for every arm and transport,
+    // only with an attacker: the data packets they were asked to forward
+    // (events, and distinct packets) and the ones they dropped, against the
+    // packets offered; the share of the traffic routed through them is
+    // relayedPkts / offered (the readers compute it). A ##DIAG## line, the
+    // free-form diagnostic marker of contract v1, tagged `attack` (the
+    // first word after the arm) so other diagnostics can share the marker.
+    if (!P.attackers.Empty()) {
+        const bench::AttackCounts ac = bench::AttackStatus();
+        std::cout << "##DIAG## " << seed << ' ' << proto << " attack relayed=" << ac.relayed
+                  << " dropped=" << ac.dropped << " relayedPkts=" << ac.relayedPkts
+                  << " offered=" << r.txPackets << '\n';
     }
 
     // #217 route quality.

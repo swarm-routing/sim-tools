@@ -81,6 +81,7 @@ flag or a condition, absent rather than zero when they do not apply):
 |--------|--------|------|
 | `##DROPID##` | `<seed> <arm> key=value ...` | UDP runs |
 | `##REINJ##` | `<seed> <arm> key=value ...` | arms whose measurement keeps the re-injection books |
+| `##DIAG##` | `<seed> <arm> attack key=value ...` | `--blackhole`/`--grayhole` (below) |
 | `##RUN##` | `<seed> <arm> pdr delay delay99 thrput nrl jitter off50 off90 nrl_bytes` | always; positional, the row pairing uses |
 | `##HOLD##` | `<seed> <arm> (count mean_ms max_ms)...` | arms with pending-queue instrumentation |
 | `##AIR##`, `##ENERGY##` | `<seed> <arm> ...` | the energy model on (`--energyJ` > 0) |
@@ -186,3 +187,74 @@ and every other line are byte-identical to the harness before #128, so this is
 an appended field under contract v1, not a version bump (golden rule 11). The
 failures add no marker: their effect shows in the result lines, and with
 `--diag --seriesEvery` in the `# series` lines.
+
+## Packet-dropping attackers (`--blackhole`, `--grayhole`)
+
+A run with attackers (sim-tools#127;
+[`ns3/routing-bench/README.md`](../ns3/routing-bench/README.md)
+"Packet-dropping attackers") adds three things, each only when an attacker is
+set. Without one (no flag, or `--blackhole=` and `--grayhole=` empty) every
+line is byte-identical to the harness before #127.
+
+**`##CONFIG##` keys**, appended to the end of the first line, after
+`isolateArms=` and any `failures=` keys:
+
+```
+##CONFIG## scenario=- nNodes=30 ... protocols=aodv isolateArms=1 blackhole=12,15 grayhole=18 grayholeDrop=0.5
+```
+
+| Key | Meaning |
+|-----|---------|
+| `blackhole` | the blackhole node ids, ascending, comma-separated; only with blackholes |
+| `grayhole` | the grayhole node ids, likewise; only with grayholes |
+| `grayholeDrop` | the grayholes' drop probability, as given on the command line |
+
+**One `##DIAG##` line per seed and arm**, after `##REINJ##` and before
+`##RUN##`, under UDP and TCP alike:
+
+```
+##DIAG## <seed> <arm> attack relayed=<n> dropped=<n> relayedPkts=<n> offered=<n>
+##DIAG## 3 aodv attack relayed=812 dropped=812 relayedPkts=809 offered=2310
+```
+
+| Field | Meaning |
+|-------|---------|
+| `attack` | the kind of the diagnostic: the first word after the arm, so other diagnostics can share the marker |
+| `relayed` | data packets an attacker was asked to forward (events: a packet that loops through an attacker twice counts twice) |
+| `dropped` | of those, the ones it dropped: all of them for a blackhole |
+| `relayedPkts` | distinct data packets that reached an attacker as a relay |
+| `offered` | data packets offered (FlowMonitor's transmitted count, the PDR denominator) |
+
+The share of the traffic routed through the attackers is `relayedPkts /
+offered`; `ns3-tool diagnose` prints it. `##DIAG##` is the free-form
+diagnostic marker of contract v1 (`benchmarks`' `schemas/markers/v1.json`), so
+an attacked cell validates as v1; contract v2 (#79) is where the harness's own
+`##DIAG##` lines get a schema.
+
+**The `attack` drop cause.** An attacker's MAC acknowledges the hop and its IP
+layer never sees the packet, so the drop book counts the hop as received and
+the packet under a cause of its own:
+
+- `##DROPID##` ends in ` attackDrops=<n>` (the packets the attackers
+  dropped). `hopLoss` and `unackedRx` count those hops as received: `hopLoss =
+  hopTx - hopRx - attackDrops`, and `hopRx` stays what the IP layer counted. An
+  arm that keeps the per-packet fates also ends its fate partition in
+  ` termAttack=<n>` (the distinct packets whose last fate was an attacker's
+  drop), before ` attackDrops=`.
+- `# drops` ends in ` attack=<pct>`, after its `[...]` group, and `sum` is
+  `pdr + route + queue + mac + chan + ttl + attack`.
+
+`ns3-scenario-check results` holds the identity with the sixth cause and
+checks the attack itself: no attack line, key or cause on a cell whose
+`##CONFIG##` names no attacker (must-not-fire), and on one that does, an
+attack line for every seed of every arm, books that hold (`dropped <=
+relayed`, `relayedPkts <= relayed` and `<= offered`, `dropped == relayed`
+with blackholes only), and a FAIL for an arm whose attackers dropped nothing
+over every seed (must-fire: an attack that drops nothing is a broken scene).
+`preflight --blackhole/--grayhole` refuses what the harness refuses and FAILs
+a scene where every flow has an attacker at an endpoint (an attacker never
+drops its own flow).
+
+All of this is appended under contract v1, not a version bump (golden rule
+11): the keys, the `##DROPID##` fields and the `# drops` cause exist only on
+an attacked run, and `hopLoss`'s new term is zero on every other.

@@ -23,7 +23,7 @@ the harness, the family catalogue #55 and the satellite harnesses #5 replace
 them) is the maintainer's open decision in #161.
 
 ```
-ns3/routing-bench/  the comparison harness module `routing-bench` (moved from AntHocNet as-is; routing-compare + the anthocnet-compare alias; each arm in its own process by default, `--isolateArms`, #198; a run whose simulated time stops advancing fails fast, `--livelockEvents`, NS3-001) — GPL-2.0-only
+ns3/routing-bench/  the comparison harness module `routing-bench` (moved from AntHocNet as-is; routing-compare + the anthocnet-compare alias; each arm in its own process by default, `--isolateArms`, #198; a run whose simulated time stops advancing fails fast, `--livelockEvents`, NS3-001; packet-dropping attackers for every arm, `--blackhole`/`--grayhole`, #127) — GPL-2.0-only
 ns3/patches/NS3-NNN/ patches to upstream ns-3's own source, one per ns-3 bug (docs/ns3-bugs.md): the patch, apply.sh (decided from the source; prints not-affected | applied | already-fixed | refused), the reproducer, test.sh (ns3.yml's ns3-patches job); ns3/patches/apply.sh runs them all, README.md is the convention (#378); NS3-001 (nsnam/ns-3-dev!3101, from the vcpkg ns3 port), NS3-005 — GPL-2.0-only
 ns3/arms/<name>/    (planned) non-swarm comparator arms, one contrib module each (epic #15) — GPL-2.0-only
 ns3/                (planned) the probe module (#40), the satellite harnesses on the arm registry (#5) — GPL-2.0-only
