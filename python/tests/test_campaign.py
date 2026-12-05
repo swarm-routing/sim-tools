@@ -211,6 +211,14 @@ def test_plan_and_inputs():
         "image-inputs: the modules the image must hold",
     )
     check("\nbase-digest=\n" in out, "image-inputs: a tag-only base pins no digest")
+    # campaign-image.yml hands that output to reusable-ns3-image.yml's input of
+    # the same name, so a pinned plan is built FROM its digest (.github#1152).
+    with open(os.path.join(HERE, "..", "..", ".github", "workflows", "campaign-image.yml")) as f:
+        workflow = f.read()
+    check(
+        re.search(r"\n {6}base-digest: \$\{\{ needs\.inputs\.outputs\.base-digest \}\}", workflow),
+        "campaign-image.yml: the plan's base-digest reaches reusable-ns3-image.yml",
+    )
     test_image_inputs_inline()
     check(
         cp.parameters("--nNodes=50 --speed=2.5 --mobility=rwp --diag")

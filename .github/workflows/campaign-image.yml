@@ -22,13 +22,13 @@ run-name: image ${{ inputs.plan || inputs.label || 'inline plan' }}
 # through the environment, on stdin (`campaign.py image-inputs -`), never as
 # shell text, and a plan handed that way may not have an [install] table.
 # A plan may pin its base, `base = "<ver>-optimized@sha256:..."` (#457):
-# reusable-ns3-image.yml resolves the tag itself and takes no digest, so this
-# workflow refuses the run when the tag no longer resolves to the pin (before
-# the build) and `record` refuses an image whose ns3-dev.digest label, the
-# digest it was built FROM, is another. A tag moving between the two reads
-# still costs a build and pushes a stray image (its own <base7> tag, never
-# recorded, aged out with the dev images); closing that window needs a digest
-# input in reusable-ns3-image.yml (#457).
+# the pin goes to reusable-ns3-image.yml as `base-digest`, so the image is
+# built FROM that digest, never from whatever the tag resolves to at build
+# time (swarm-routing/.github#1152). This workflow still refuses the run when
+# the tag no longer resolves to the pin (before the build), and `record`
+# still refuses an image whose ns3-dev.digest label, the digest it was built
+# FROM, is another (after it). An empty `base-digest` (a tag-only plan) keeps
+# the reusable workflow resolving the tag itself.
 on:
   workflow_dispatch:
     inputs:
@@ -123,6 +123,7 @@ jobs:
       tag: ${{ needs.inputs.outputs.tag }}
       test-suites: ${{ needs.inputs.outputs.test-suites }}
       skip-existing: true
+      base-digest: ${{ needs.inputs.outputs.base-digest }}  # the plan's pin, or empty (swarm-routing/.github#1152)
 
   record:
     needs: [inputs, image]
