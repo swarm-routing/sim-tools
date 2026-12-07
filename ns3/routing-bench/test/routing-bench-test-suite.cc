@@ -92,6 +92,14 @@ constexpr bool kNs3005 = true;
 constexpr bool kNs3005 = false;
 #endif
 
+// RouteInput callbacks went from by-value to const-reference in ns-3.37 (as
+// model/icmp-error-guard-routing.cc).
+#ifdef ROUTING_BENCH_NS3_ROUTEINPUT_BYVALUE
+#define BENCH_RI_CB(T) T
+#else
+#define BENCH_RI_CB(T) const T&
+#endif
+
 // A --coverage build's counters, written before the child's _exit (strong, and
 // only in a coverage build: see model/arm-isolation.cc).
 #ifdef ROUTING_BENCH_GCOV_DUMP
@@ -340,8 +348,10 @@ public:
         return loop;
     }
     bool RouteInput(Ptr<const Packet> p, const Ipv4Header& header, Ptr<const NetDevice> idev,
-                    const UnicastForwardCallback& ucb, const MulticastForwardCallback& mcb,
-                    const LocalDeliverCallback& lcb, const ErrorCallback& ecb) override {
+                    BENCH_RI_CB(UnicastForwardCallback) ucb,
+                    BENCH_RI_CB(MulticastForwardCallback) mcb,
+                    BENCH_RI_CB(LocalDeliverCallback) lcb,
+                    BENCH_RI_CB(ErrorCallback) ecb) override {
         const int32_t iif = m_ipv4->GetInterfaceForDevice(idev);
         if (!IsData(p, header)) return m_inner->RouteInput(p, header, idev, ucb, mcb, lcb, ecb);
         const bool own = iif == 0;  // our own data, from RouteOutput
