@@ -1068,6 +1068,12 @@ constexpr uint8_t kIpDefaultTtl = 64;
 uint64_t g_hopSum = 0;    // sum of hop counts over delivered data packets
 uint64_t g_hopCount = 0;  // delivered data packets seen at LocalDeliver
 uint32_t g_hopMax = 0;
+// #476: of those deliveries, the ones keyed by (flow, seq) (UDP with a
+// SeqTsSizeHeader right after the UDP header) and, of the keyed ones, the
+// copies of a (flow, seq) delivered before. hopsDup on ##DROPID## is written
+// only when every delivery was keyed (absence, not zero: the #382 rule).
+uint64_t g_hopKeyed = 0;
+uint64_t g_hopDup = 0;
 
 // PATH DIVERSITY (used, not available). The issue is explicit about the
 // definition and it matters: pheromone entries above `minPheromone` are
@@ -1247,7 +1253,12 @@ void CountDeliveredHops(const Ipv4Header& ip, Ptr<const Packet> p, uint32_t) {
     SeqTsSizeHeader seqTs;
     if (body->PeekHeader(seqTs) == 0) return;
     const Address flow = InetSocketAddress(ip.GetSource(), udp.GetSourcePort());
-    g_rxHopsBySeq[flow][seqTs.GetSeq()] = hops;
+    // #476: a (flow, seq) already in the map was delivered before: this
+    // delivery is a duplicate copy (#386), counted in g_hopCount all the same.
+    auto& bySeq = g_rxHopsBySeq[flow];
+    ++g_hopKeyed;
+    if (bySeq.find(seqTs.GetSeq()) != bySeq.end()) ++g_hopDup;
+    bySeq[seqTs.GetSeq()] = hops;
 
     // #294 item 4: close this packet's path on its FIRST delivery. A duplicate
     // (#386 re-injection) finds no pending entry, or a fresh one that only
@@ -1558,6 +1569,7 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
     // #217
     g_hopSum = g_hopCount = 0;
     g_hopMax = 0;
+    g_hopKeyed = g_hopDup = 0;  // #476
     g_pathWindowS = P.pathWindowS;
     g_divWindow = 0;
     g_divCur.clear();
@@ -2946,6 +2958,19 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
             // received (overlap carves them out of hopLoss) and as the
             // `attack` cause.
             if (!P.attackers.Empty()) std::cout << " attackDrops=" << attackDrops;
+            // #476: the per-delivery hop mean of this seed, on every arm
+            // (##ROUTE##'s last column only exists where the path hook sees
+            // the arm's data): hopsMean over hopsN sink deliveries, duplicate
+            // copies included, the same value and format ##ROUTE## prints.
+            // hopsDup, the deliveries of a (flow, seq) delivered before, only
+            // when every delivery was keyed (absence, not zero: #382).
+            // A local stream, so std::cout's format flags stay as they were.
+            std::ostringstream hops;
+            hops << std::fixed << std::setprecision(4)
+                 << (g_hopCount ? static_cast<double>(g_hopSum) / static_cast<double>(g_hopCount)
+                                : 0.0);
+            std::cout << " hopsMean=" << hops.str() << " hopsN=" << g_hopCount;
+            if (g_hopKeyed == g_hopCount) std::cout << " hopsDup=" << g_hopDup;
             std::cout << '\n';
         }
 

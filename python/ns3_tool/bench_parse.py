@@ -65,7 +65,11 @@ replaces did. A missing value prints nothing and exits 0, so a gate under
 ``set -e`` still reaches its own "no result" message. ``perf`` (ns3-tools#91)
 reads a ``##PERF##`` field by name (PERF_FIELDS: scenario seed cpu_s wall_s
 events maxrss_kb; ``--get row`` prints each of the arm's lines without the
-arm), the per-process ``all`` form included (``--proto all``).
+arm), the per-process ``all`` form included (``--proto all``). ``dropid``
+(#476) reads a ``key=value`` of the arm's ``##DROPID##`` lines and, being a
+per-seed source, prints ``<seed> <value>`` for every seed that carries the key,
+in seed order (``--get hopsMean --from dropid``: the per-delivery hop mean of
+each seed, with ``hopsN`` and ``hopsDup``); ``parse_dropid()`` returns them all.
 
 Column-mapping self-check (#293): ``##RUN##`` fields are positional, so a
 mis-ordered mapping produces a plausible table with delay where jitter should
@@ -132,6 +136,10 @@ PERF_FIELDS = ["scenario", "arm", "seed", "cpu_s", "wall_s", "events", "maxrss_k
 PERF_FIELDS_PROCESS = ["scenario", "arm", "wall_s", "maxrss_kb"]
 PERF_FORMS = {len(PERF_FIELDS): PERF_FIELDS, len(PERF_FIELDS_PROCESS): PERF_FIELDS_PROCESS}
 PERF_LINE = re.compile(r"^\s*##PERF##\s+(.+?)\s*$")
+# The drop book per seed and arm, key=value (docs/markers.md): since #476 it
+# ends in the seed's per-delivery hop mean, "hopsMean=<4dp> hopsN=<n>
+# [hopsDup=<n>]", written for every arm of a UDP run.
+DROPID_LINE = re.compile(r"^\s*##DROPID##\s+(\d+)\s+([A-Za-z][\w-]*)\s+(.+?)\s*$")
 
 # Printed-precision half-ulps for the mapping check tolerance: the ##RUN##
 # rows and the '# stddev' line round differently (routing-bench-harness.cc
@@ -265,6 +273,28 @@ def parse_perf(text):
         row["events_per_s"] = events / wall if events is not None and wall else None
         rows.append(row)
     return rows
+
+
+def parse_dropid(text):
+    """Return {arm: {seed: {key: token}}} from the ##DROPID## lines (#476).
+
+    Tokens are kept as printed (a reader converts the keys it needs). A key a
+    line does not carry is absent, never zero: hopsDup, for instance, is
+    written only when every delivery of the seed was keyed by (flow, seq). A
+    repeated (arm, seed) keeps its last line.
+    """
+    out = {}
+    for line in text.splitlines():
+        m = DROPID_LINE.match(line)
+        if not m:
+            continue
+        fields = {}
+        for tok in m.group(3).split():
+            key, eq, val = tok.partition("=")
+            if eq:
+                fields[key] = val
+        out.setdefault(m.group(2), {})[int(m.group(1))] = fields
+    return out
 
 
 def parse_runs(text, reader=None):
@@ -664,6 +694,13 @@ def query(text, proto, field, source):
             else:
                 found = [toks[names.index(field)]] if field in names else []
         return found
+    if source == "dropid":
+        # One "<seed> <value>" per seed that carries FIELD, in seed order: a
+        # per-seed source, read per seed (#476: hopsMean, hopsN, hopsDup).
+        for seed, fields in sorted(parse_dropid(text).get(proto, {}).items()):
+            if fields.get(field, "") != "":
+                found.append(f"{seed} {fields[field]}")
+        return found
     if source == "paths":
         for line in text.splitlines():
             m = PATHS.match(line.strip())
@@ -702,13 +739,14 @@ def main():
         metavar="FIELD",
         help="print one field of --proto's result (#791): a "
         "##RUN## / table / csv metric, a '# paths' key, or "
-        "'row' (whole ##RUN## or ##PERF## rows), or a ##PERF## field",
+        "'row' (whole ##RUN## or ##PERF## rows), a ##PERF## field, or a "
+        "##DROPID## key (--from dropid: '<seed> <value>' per seed)",
     )
     ap.add_argument(
         "--from",
         dest="source",
         default="run",
-        choices=["run", "table", "csv", "paths", "perf"],
+        choices=["run", "table", "csv", "paths", "perf", "dropid"],
         help="where --get reads from (default: run)",
     )
     ap.add_argument(

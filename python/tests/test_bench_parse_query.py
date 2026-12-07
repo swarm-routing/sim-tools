@@ -344,7 +344,62 @@ def test_missing_is_empty_exit_0():
     print("ok: a missing value prints nothing and exits 0; the CLI prints the raw token")
 
 
+# #476: ##DROPID## lines as routing-bench writes them (prefix cut at
+# unackedRx=; aodv's and olsr's hop fields and '# paths' lines from one
+# routing-compare --nNodes=20 --time=30 --runs=2 run), plus an arm whose
+# seed 2 delivers four packets at 2 hops and one of them again as a copy at
+# 6 (5 deliveries averaging 2.8 hops, one duplicate) and a seed whose
+# deliveries were not all keyed (no hopsDup: absent, not zero).
+DROPID_CELL = """\
+##DROPID## 1 aodv hopTx=10 unackedRx=0 pqSilent=245 pqEcb=1657 hopsMean=1.0000 hopsN=135 hopsDup=0
+##DROPID## 2 aodv hopTx=10 unackedRx=0 pqSilent=75 pqEcb=1201 hopsMean=1.5392 hopsN=612 hopsDup=0
+##DROPID## 1 olsr hopTx=10 unackedRx=0 hopsMean=1.0000 hopsN=54 hopsDup=0
+##DROPID## 2 olsr hopTx=10 unackedRx=0 hopsMean=1.1971 hopsN=279 hopsDup=0
+##DROPID## 1 twice hopTx=10 unackedRx=0 hopsMean=2.0000 hopsN=4
+##DROPID## 2 twice hopTx=10 unackedRx=0 hopsMean=2.8000 hopsN=5 hopsDup=1
+##DROPID## 1 old hopTx=10 unackedRx=0
+# paths aodv divUsed=1.167 divMax=1.5 entropyBits=0.106 windowS=10.0 hopsMean=1.27 hopsMax=2.0
+# paths olsr divUsed=1.083 divMax=1.5 entropyBits=0.080 windowS=10.0 hopsMean=1.10 hopsMax=2.0
+"""
+
+
+def test_dropid_hops_per_seed():
+    d = bp.parse_dropid(DROPID_CELL)
+    want = {"hopTx": "10", "unackedRx": "0", "hopsMean": "2.8000", "hopsN": "5", "hopsDup": "1"}
+    check(d["twice"][2] == want, f"parse_dropid: {d['twice']}")
+    check("hopsDup" not in d["twice"][1], "hopsDup absent stays absent")
+    check("hopsMean" not in d["old"][1], "a line from before #476 has no hops")
+    check(
+        bp.query(DROPID_CELL, "aodv", "hopsMean", "dropid") == ["1 1.0000", "2 1.5392"],
+        "--from dropid: one '<seed> <value>' per seed",
+    )
+    check(bp.query(DROPID_CELL, "twice", "hopsDup", "dropid") == ["2 1"], "only seeds with it")
+    check(bp.query(DROPID_CELL, "old", "hopsMean", "dropid") == [], "missing: nothing")
+    # The duplicate: hopsMean averages every delivery, the copy included
+    # (4 x 2 + 6 hops over 5), not the per-packet 2.0.
+    sum_hops = float(d["twice"][2]["hopsMean"]) * int(d["twice"][2]["hopsN"])
+    check(abs(sum_hops - (4 * 2 + 6)) < 1e-9, f"5 deliveries, 14 hops: {sum_hops}")
+    # The seeds average to the job mean '# paths ... hopsMean=' (2 decimals).
+    for arm in ("aodv", "olsr"):
+        seeds = [float(f["hopsMean"]) for f in d[arm].values()]
+        job = float(bp.query(DROPID_CELL, arm, "hopsMean", "paths")[0])
+        check(
+            abs(sum(seeds) / len(seeds) - job) <= 0.005 + 0.00005,
+            f"{arm}: seeds {seeds} average to '# paths' {job}",
+        )
+    proc = subprocess.run(
+        [*BP_CLI, "--get", "hopsN", "--from", "dropid", "--proto", "olsr", "-"],
+        input=DROPID_CELL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check(proc.returncode == 0 and proc.stdout == "1 54\n2 279\n", f"CLI dropid: {proc}")
+    print("ok: ##DROPID## hopsMean/hopsN/hopsDup per seed (#476)")
+
+
 if __name__ == "__main__":
+    test_dropid_hops_per_seed()
     test_equivalence_on_committed_cells()
     test_stock_arms_verdict()
     test_run_rows()
