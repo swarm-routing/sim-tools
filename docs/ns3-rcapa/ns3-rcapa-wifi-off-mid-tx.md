@@ -6,9 +6,9 @@
 |---|---|
 | ID | NS3-007 |
 | RCAPA ticket | [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481): `[rcapa] NS3-007 WifiPhy::SetOffMode during a broadcast transmission: FrameExchangeManager's end-of-TX lambda dereferences a null MPDU` |
-| Status | open upstream; not yet reported; worked around |
+| Status | upstream not checked (ns-3-dev `master` not run or read); not yet reported; worked around |
 | Found | 2026-12-07, in [swarm-routing/sim-tools#453](https://github.com/swarm-routing/sim-tools/issues/453) (a battery the arms read, `routing-compare --energySource`) |
-| Last checked | 2026-12-07: reproduced on ns-3.49 (`ns3-dev:latest-debug`); root cause read in ns-3.49's source. Not run or read on ns-3-dev `master` yet |
+| Last checked | 2026-12-07: the standalone reproducer run on ns-3.49 (`ns3-dev:latest-debug`, reproduced); root cause read in ns-3.49's source. Not run or read on ns-3-dev `master` yet |
 | ns-3 versions | run: 3.49; read: 3.49; others not checked |
 | Modules | `wifi` (`WifiPhy::SetOffMode`, `ChannelAccessManager::NotifyOffNow`, `FrameExchangeManager::NotifyOffNow`, `Reset`, `SendMpdu`) |
 | Impact on our repositories | none since [swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482): `routing-bench --energySource` turns a depleted radio off only outside a transmission. Anything that turns a Wi-Fi PHY off at an arbitrary time (`WifiRadioEnergyModelHelper`'s default depletion callback is `WifiPhy::SetOffMode`) can abort a debug run, or read freed state in an optimized one, when the radio is sending a broadcast |
@@ -36,22 +36,38 @@ first node to deplete while sending an AODV broadcast aborted the run.
 
 ## Reproduction
 
+The minimal program uses stock ns-3 models only:
+[`wifi-off-mid-tx.cc`](wifi-off-mid-tx.cc), next to this page. Two static
+nodes 10 m apart, 802.11b ad hoc at a constant 1 Mbit/s
+(`YansWifiChannelHelper::Default()`), node 0 broadcasting one 64-byte UDP
+packet every 0.1 s from 1 s on. At the first transmission node 0 begins
+after 2 s, the program calls `WifiPhy::SetOffMode` on its PHY 100 µs in,
+well before the frame ends (about 1 ms at 1 Mbit/s).
+
 ```bash
-# the chain of NS3-006 (docs/ns3-rcapa/ns3-rcapa-wifi-energy-early-off.md)
-./ns3 run "routing-compare --mobility=trace --traceFile=chain.tcl --flowsFile=flows.txt --range=150 \
-  --time=20 --runs=1 --protocols=aodv --energySource=1 --energyJ=10 --isolateArms=0"
+# in an ns-3 tree (3.49 at /opt/ns-3 in the image)
+cp wifi-off-mid-tx.cc scratch/
+./ns3 build scratch/wifi-off-mid-tx
+./ns3 run --no-build scratch/wifi-off-mid-tx
+
+# the same in the image, with this repository checked out at $PWD
+docker run --rm --cpus 2 -v "$PWD/docs/ns3-rcapa:/repro:ro" ghcr.io/swarm-routing/ns3-dev:latest-debug bash -c \
+    'cd /opt/ns-3 && cp /repro/wifi-off-mid-tx.cc scratch/ && ./ns3 build -j2 scratch/wifi-off-mid-tx && ./ns3 run --no-build scratch/wifi-off-mid-tx'
 ```
 
-with routing-bench at the intermediate state of the swarm-routing/sim-tools#453 branch whose
-depletion handler called `WifiPhy::SetOffMode` at once. `main` turns the
-radio off only outside a transmission: a standalone program that calls
-`SetOffMode` in the middle of a broadcast is the minimal reproducer still to
-write (Preventive actions).
+| Build | Output | Verdict |
+|---|---|---|
+| ns-3.49, stock (debug) | `OFF node=0 t=2.00015`, then `NS_ASSERT failed, cond="m_ptr" ... +2.001266000s 0`, `Ptr<WifiMpdu>::operator->` from `frame-exchange-manager.cc:636` | reproduced (the abort) |
 
 - Image: `ghcr.io/swarm-routing/ns3-dev:latest-debug@sha256:40d4fd195c090a5b8da6065840e07d4feee3da005e6731db1ffad7fe4ec9b294` (ns-3.49)
-- Seed / RngRun: 1
-- Expected: the radio turns off; the broadcast in flight is lost
+- Seed / RngRun: 1 (the default)
+- Expected: the radio turns off; the broadcast in flight is lost; the run reaches `VERDICT not-reproduced`
 - Actual: `NS_ASSERT` on a null `Ptr<WifiMpdu>` at the end of the aborted transmission
+
+The first sighting was a four-node AODV chain in routing-compare, at a state
+of the swarm-routing/sim-tools#453 work whose depletion handler called
+`SetOffMode` at once and was never committed: the abort at 11.02 s on node 2
+([log](https://github.com/swarm-routing/sim-tools/issues/481#issuecomment-7492427129)).
 
 ## Root cause: five whys
 
@@ -152,7 +168,8 @@ FrameExchangeManager::Reset()
 | Action | Where | Status |
 |--------|-------|--------|
 | routing-bench's `EnergySourceTest` depletes every node of a chain mid-traffic, and the run must exit cleanly | [swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482) | done |
-| A standalone reproducer (`SetOffMode` during a broadcast), run on ns-3-dev `master`, before any upstream report | [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481) | open |
+| The standalone reproducer (`SetOffMode` during a broadcast): re-run it on every new `latest` | [`wifi-off-mid-tx.cc`](wifi-off-mid-tx.cc), [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481) | done (the program); re-runs open with the ticket |
+| Run it on ns-3-dev `master` before any upstream report | [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481) | open |
 
 ## Upstream report
 
@@ -169,6 +186,7 @@ MPDU by value and return early when `m_mpdu` no longer is it.
 | 2026-12-07 | Reproduced on the four-node chain, ns-3.49: `NS_ASSERT` on a null MPDU at 11.02 s ([log](https://github.com/swarm-routing/sim-tools/issues/481#issuecomment-7492427129)) |
 | 2026-12-07 | Workaround merged with `--energySource` ([swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482); [log](https://github.com/swarm-routing/sim-tools/issues/481#issuecomment-7489960951)) |
 | 2026-12-07 | Root cause read in ns-3.49's source: `Reset` clears `m_mpdu` but cannot cancel the no-ack end-of-TX lambda ([log](https://github.com/swarm-routing/sim-tools/issues/481#issuecomment-7492431532)) |
+| 2026-12-07 | Standalone reproducer `wifi-off-mid-tx.cc` run on ns-3.49: the abort at 2.001266 s, 1.1 ms after `SetOffMode` ([log](https://github.com/swarm-routing/sim-tools/issues/481#issuecomment-7493686298)) |
 
 ## Links
 

@@ -6,9 +6,9 @@
 |---|---|
 | ID | NS3-006 |
 | RCAPA ticket | [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480): `[rcapa] NS3-006 WifiRadioEnergyModel switches itself OFF before its BasicEnergySource depletes; the PHY keeps running` |
-| Status | open upstream; not yet reported; worked around |
+| Status | upstream not checked (ns-3-dev `master` not run or read); not yet reported; worked around |
 | Found | 2026-12-07, in [swarm-routing/sim-tools#453](https://github.com/swarm-routing/sim-tools/issues/453) (a battery the arms read, `routing-compare --energySource`) |
-| Last checked | 2026-12-07: reproduced on ns-3.49 (`ns3-dev:latest-debug`); root cause read in ns-3.49's source. Not run or read on ns-3-dev `master` yet |
+| Last checked | 2026-12-07: the standalone reproducer run on ns-3.49 (`ns3-dev:latest-debug`, reproduced); root cause read in ns-3.49's source. Not run or read on ns-3-dev `master` yet |
 | ns-3 versions | run: 3.49; read: 3.49; others not checked |
 | Modules | `wifi` (`WifiRadioEnergyModel`: `ChangeState`, `HandleEnergyChanged`, `GetMaximumTimeInState`), `energy` (`BasicEnergySource::GetRemainingEnergy`, `UpdateEnergySource`, `EnergySource::NotifyEnergyChanged`) |
 | Impact on our repositories | none since [swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482): `routing-bench --energySource` drains its `BasicEnergySource` with its own device energy model and never installs `WifiRadioEnergyModel`. Any other user of `WifiRadioEnergyModelHelper` (an arm module's own example or test) gets a battery that stops draining and a radio that never turns off |
@@ -39,26 +39,41 @@ new test's depleted battery never read its floor.
 
 ## Reproduction
 
+The minimal program uses stock ns-3 models only:
+[`wifi-energy-early-off.cc`](wifi-energy-early-off.cc), next to this page.
+Two static nodes 10 m apart, 802.11b ad hoc at a constant 1 Mbit/s
+(`YansWifiChannelHelper::Default()`), node 0 sending one 64-byte UDP packet
+every 0.1 s to node 1 from 1 s on. Each node has a `BasicEnergySource` (10 J,
+3 V) and a `WifiRadioEnergyModel` with ns-3's default currents (TX 0.38 A,
+RX 0.313 A, idle, CCA-busy and switching 0.273 A); the depletion callback
+only records the time, so the program does not depend on NS3-007. Every
+0.1 s it reads each model's state (`GetCurrentState()`, a getter).
+
 ```bash
-# 4 nodes 100 m apart, one flow 0 -> 3
-for i in 0 1 2 3; do printf '$node_(%d) set X_ %d.0\n$node_(%d) set Y_ 0.0\n$node_(%d) set Z_ 0.0\n' $i $((100*i)) $i $i; done > chain.tcl
-echo "0 3 1 19 2048" > flows.txt
-NS_LOG='WifiRadioEnergyModel=level_debug|prefix_time|prefix_node:BasicEnergySource=level_debug|prefix_time|prefix_node' \
-  ./ns3 run "routing-compare --mobility=trace --traceFile=chain.tcl --flowsFile=flows.txt --range=150 \
-    --time=20 --runs=1 --protocols=aodv --energyJ=10 --isolateArms=0"
+# in an ns-3 tree (3.49 at /opt/ns-3 in the image)
+cp wifi-energy-early-off.cc scratch/
+./ns3 build scratch/wifi-energy-early-off
+./ns3 run --no-build scratch/wifi-energy-early-off
+
+# the same in the image, with this repository checked out at $PWD
+docker run --rm --cpus 2 -v "$PWD/docs/ns3-rcapa:/repro:ro" ghcr.io/swarm-routing/ns3-dev:latest-debug bash -c \
+    'cd /opt/ns-3 && cp /repro/wifi-energy-early-off.cc scratch/ && ./ns3 build -j2 scratch/wifi-energy-early-off && ./ns3 run --no-build scratch/wifi-energy-early-off'
 ```
 
-with routing-bench at the intermediate state of the swarm-routing/sim-tools#453 branch that
-installed `BasicEnergySourceHelper` (`BasicEnergySourceInitialEnergyJ` 10,
-`BasicEnergySupplyVoltageV` 3) and `WifiRadioEnergyModelHelper` (the
-currents above) on every node. `main` no longer does: a standalone program
-with the same two helpers on an ad-hoc Wi-Fi pair is the minimal reproducer
-still to write (Preventive actions).
+| Build | node 0: OFF at, energy then, depletion | node 1 | Verdict |
+|---|---|---|---|
+| ns-3.49, stock | 9.1 s, 2.52919 J, never | 9.1 s, 2.54381 J, never | reproduced |
+| ns-3.49, stock, `--energyJ=1000` (nothing depletes in 20 s) | never | never | not-reproduced |
 
 - Image: `ghcr.io/swarm-routing/ns3-dev:latest-debug@sha256:40d4fd195c090a5b8da6065840e07d4feee3da005e6731db1ffad7fe4ec9b294` (ns-3.49)
-- Seed / RngRun: 1
-- Expected: each source falls to 1 J (10%), the depletion callback turns the PHY off (`WifiPhy::SetOffMode`), delivery stops
-- Actual: each model switches to OFF at about 8.78 s with about 2.8 J left; no depletion callback; the source stops falling; PDR 100%
+- Seed / RngRun: 1 (the default)
+- Expected: each source falls to 1 J (10%), and then the depletion callback runs
+- Actual: each model switches to OFF at 9.1 s with about 2.5 J left; no depletion callback; the source stops falling
+
+The first sighting was a four-node AODV chain in routing-compare, at a state
+of the swarm-routing/sim-tools#453 work that installed the two helpers and was
+never committed: every model OFF at 8.779–8.798 s with about 2.8 J left, PDR
+100% ([log](https://github.com/swarm-routing/sim-tools/issues/480#issuecomment-7492418274)).
 
 ## Root cause: five whys
 
@@ -91,10 +106,12 @@ still to write (Preventive actions).
    m_currentState != WifiPhyState::OFF)`, `:324`), and OFF draws 0 A, so the
    source's total current is 0 from then on.
 
-The same escaped events are the memory growth that made routing-bench stop
-using this model for its energy accounting (about 1e5 events per simulated
-second on a 50-node field; `ns3/routing-bench/model/routing-bench-run.cc`,
-the energy block): they stay in the scheduler until their time.
+routing-bench stopped using this model for its energy accounting because of
+memory growth (about 1e5 events per simulated second on a 50-node field;
+`ns3/routing-bench/model/routing-bench-run.cc`, the energy block), which it
+attributes to the *cancelled* off events, held in the scheduler until their
+time. The escaped events found here are live ones held the same way; how much
+of that measured growth they were was not measured.
 
 ## Diagrams
 
@@ -177,8 +194,9 @@ WifiRadioEnergyModel::HandleEnergyChanged()
 
 | Action | Where | Status |
 |--------|-------|--------|
-| routing-bench's `EnergySourceTest`: a battery that depletes reads its floor (below 11%) on every node and costs delivery | [swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482) | done |
-| A standalone reproducer (two ad-hoc Wi-Fi nodes, the two helpers), run on ns-3-dev `master`, before any upstream report | [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480) | open |
+| routing-bench's `EnergySourceTest`: a battery that depletes reads its floor (below 11%) on every node the test arm reports, and costs delivery | [swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482) | done |
+| The standalone reproducer, which prints a `VERDICT` line: re-run it on every new `latest` | [`wifi-energy-early-off.cc`](wifi-energy-early-off.cc), [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480) | done (the program); re-runs open with the ticket |
+| Run it on ns-3-dev `master` before any upstream report | [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480) | open |
 
 ## Upstream report
 
@@ -196,6 +214,7 @@ the update's callbacks).
 | 2026-12-07 | Reproduced on the four-node chain, ns-3.49: every model OFF at about 8.78 s with about 2.8 J left ([log](https://github.com/swarm-routing/sim-tools/issues/480#issuecomment-7492418274)) |
 | 2026-12-07 | Workaround merged with `--energySource` ([swarm-routing/sim-tools#482](https://github.com/swarm-routing/sim-tools/pull/482); [log](https://github.com/swarm-routing/sim-tools/issues/480#issuecomment-7489956971)) |
 | 2026-12-07 | Root cause read in ns-3.49's source: the off event `HandleEnergyChanged` schedules from inside `ChangeState` escapes ([log](https://github.com/swarm-routing/sim-tools/issues/480#issuecomment-7492422958)) |
+| 2026-12-07 | Standalone reproducer `wifi-energy-early-off.cc` run on ns-3.49: both models OFF at 9.1 s with about 2.5 J left, no depletion callback ([log](https://github.com/swarm-routing/sim-tools/issues/480#issuecomment-7493683732)) |
 
 ## Links
 
