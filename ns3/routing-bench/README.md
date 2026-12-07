@@ -350,8 +350,10 @@ routing-compare --protocols=aodv,beeadhoc --energyJ=20 --energySource=1
   NS3-007, sim-tools#481), and an off radio draws nothing. The accounting's
   first death (`firstDeathS`) is the same 10% crossing.
 
-It draws no random stream and changes no protocol state: until a source
-depletes, every line but `##CONFIG##` and `##PERF##` is the run's without it.
+It draws no random stream and changes no protocol state: for an arm that
+does not read the battery, until a source depletes, every line but
+`##CONFIG##` and `##PERF##` is the run's without it. An arm that reads it gets
+a fraction instead of NaN, which may change what it decides, and so its rows.
 `--energySource` needs `--energyJ` > 0 (refused otherwise), and the first
 `##CONFIG##` line then ends in ` energySource=1 energyJ= voltageV= txCurrentA=
 rxCurrentA= idleCurrentA=` (`docs/markers.md` "The battery"). Without it

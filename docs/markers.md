@@ -354,6 +354,8 @@ the end of the first `##CONFIG##` line, after any attacker keys:
 The keys are printed only with `--energySource`. Without it nothing is
 installed and every line is byte-identical to the harness before #453: an
 appended field under contract v1, not a version bump (golden rule 11). With
-it, until a source depletes every line but `##CONFIG##` and `##PERF##` is
-the run's without it; a source that reaches its low-battery threshold turns
+it, for an arm that does not read the battery and until a source depletes,
+every line but `##CONFIG##` and `##PERF##` is the run's without it (an arm
+that reads it gets a fraction instead of NaN, which may change its rows); a
+source that reaches its low-battery threshold turns
 its radio off, which shows in the result lines.
