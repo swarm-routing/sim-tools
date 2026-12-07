@@ -34,7 +34,7 @@ it depends on none of them.
 | `examples/routing-compare.cc` | the program |
 | `examples/anthocnet-compare.cc` | the same program under its original name (ADR-0027 §4), kept at least through v3.x |
 | `examples/CMakeLists.txt` | finds the arm modules installed beside it and generates `arms-generated.cc` (#768) |
-| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`) (`./test.py -s routing-bench`) |
+| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`), and the WSN convergecast's options (with `--sink`, `--flows` >= nNodes makes every node but the sink a source and a smaller `--flows` keeps nodes 0 to flows-1; `##ENERGY##` ends in the residual mean only with `--energySource`, equal to `# energy`'s) (`./test.py -s routing-bench`) |
 
 The other arms live in their own modules, each in one
 `helper/<module>-bench-arms.cc`: `anthocnet`, `aomdv`, `gpsr` (`gpsr`, `gpcr`,
@@ -352,12 +352,17 @@ routing-compare --protocols=aodv,beeadhoc --energyJ=20 --energySource=1
 
 It draws no random stream and changes no protocol state: for an arm that
 does not read the battery, until a source depletes, every line but
-`##CONFIG##` and `##PERF##` is the run's without it. An arm that reads it gets
+`##CONFIG##`, `##PERF##` and the residual mean appended to `##ENERGY##` is the
+run's without it. An arm that reads it gets
 a fraction instead of NaN, which may change what it decides, and so its rows.
 `--energySource` needs `--energyJ` > 0 (refused otherwise), and the first
 `##CONFIG##` line then ends in ` energySource=1 energyJ= voltageV= txCurrentA=
-rxCurrentA= idleCurrentA=` (`docs/markers.md` "The battery"). Without it
-nothing is installed and every byte is the harness's before the option.
+rxCurrentA= idleCurrentA=` (`docs/markers.md` "The battery"), and each
+`##ENERGY##` line in the residual mean across the nodes, so a battery's
+lifetime pairs per seed (#478). Without it nothing is installed and every
+byte is the harness's before the option. The family that runs on it is
+[`scenarios/wsn-convergecast/`](../../scenarios/wsn-convergecast/)
+([`docs/families/wsn-convergecast.md`](../../docs/families/wsn-convergecast.md)).
 
 ## The same field on every ns-3 release (stream layout)
 

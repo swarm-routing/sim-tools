@@ -81,6 +81,13 @@ CONFIG_KEYS = {
     "buildings": None,
     "traceFile": None,
     "flowsFile": None,
+    # #453: the battery, on the line only with --energySource.
+    "energySource": None,
+    "energyJ": None,
+    "voltageV": None,
+    "txCurrentA": None,
+    "rxCurrentA": None,
+    "idleCurrentA": None,
 }
 # The evidence run: one short seed of one stock arm, enough to print ##CONFIG##.
 EVIDENCE_FLAGS = "--runs=1 --protocols=dsdv"

@@ -63,8 +63,10 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 // EnergySource and EnergySourceContainer moved into ns3::energy in ns-3.41:
@@ -2012,7 +2014,19 @@ private:
         }
         NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[1].output, "##CONFIG## scenario=").find("energySource"),
                               std::string::npos, "##CONFIG## unchanged without it");
-        for (const char* m : {"##RUN## ", "##ENERGY## ", "##AIR## ", "##ROUTE## "}) {
+        // #478: with the battery, ##ENERGY## ends in one more field (the
+        // residual mean); the fields before it are the run's without it.
+        auto energyHead = [](const std::string& out) {
+            std::istringstream in(MarkerLines(out, "##ENERGY## "));
+            std::string lines;
+            for (std::string line; std::getline(in, line);) {
+                lines += line.substr(0, line.rfind(' ')) + "\n";
+            }
+            return lines;
+        };
+        NS_TEST_ASSERT_MSG_EQ(energyHead(res[0].output), MarkerLines(res[1].output, "##ENERGY## "),
+                              "##ENERGY## identical while no battery depletes, but its residual mean");
+        for (const char* m : {"##RUN## ", "##AIR## ", "##ROUTE## "}) {
             NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[0].output, m), MarkerLines(res[1].output, m),
                                   m << "identical while no battery depletes");
         }
@@ -2020,7 +2034,9 @@ private:
             NS_TEST_ASSERT_MSG_EQ(ArmRows(res[4].output, arm), ArmRows(res[5].output, arm),
                                   arm << ": rows identical with and without --energySource");
         }
-        for (const char* m : {"##ENERGY## ", "##AIR## ", "##DROPID## "}) {
+        NS_TEST_ASSERT_MSG_EQ(energyHead(res[4].output), MarkerLines(res[5].output, "##ENERGY## "),
+                              "stock arms' ##ENERGY## identical, but the residual mean");
+        for (const char* m : {"##AIR## ", "##DROPID## "}) {
             NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[4].output, m), MarkerLines(res[5].output, m),
                                   m << "stock arms identical with and without --energySource");
         }
@@ -2028,6 +2044,8 @@ private:
         // Depleted: 10 J at ~0.8 W reaches the 10% threshold near 11 s of the
         // 20 s run; the radios turn off, the arm reads the floor, and the
         // chain delivers less than with a battery that lasts.
+        NS_TEST_ASSERT_MSG_EQ(ProbeValues(res[2].output, 1, "fraction").size(), 4u,
+                              "one probe line per node of the depleted chain");
         for (const std::string& v : ProbeValues(res[2].output, 1, "fraction")) {
             NS_TEST_ASSERT_MSG_LT(std::stod(v), 0.11,
                                   "a depleted battery reads its floor:\n"
@@ -2039,6 +2057,93 @@ private:
 
         // Refused without an initial energy.
         NS_TEST_ASSERT_MSG_NE(res[3].status, 0, "--energySource with --energyJ=0 is refused");
+    }
+};
+
+// #478, the WSN convergecast family: with --sink, --flows >= nNodes makes
+// every node but the sink a source (before, a sink below n-1 left the last
+// node out), and a smaller --flows keeps nodes 0..flows-1; ##ENERGY## ends in
+// the residual mean only with --energySource, so every other cell keeps its
+// four fields.
+class WsnConvergecastTest : public TestCase {
+public:
+    WsnConvergecastTest()
+        : TestCase("wsn convergecast: every other node a source; ##ENERGY## residual mean (#478)") {}
+
+private:
+    // The sources of a --dumpFlows file, sorted, and its destinations.
+    static std::pair<std::vector<uint32_t>, std::set<uint32_t>> Flows(const std::string& path) {
+        std::ifstream in(path);
+        std::vector<uint32_t> src;
+        std::set<uint32_t> dst;
+        for (std::string line; std::getline(in, line);) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream f(line);
+            uint32_t s = 0, d = 0;
+            if (f >> s >> d) {
+                src.push_back(s);
+                dst.insert(d);
+            }
+        }
+        std::sort(src.begin(), src.end());
+        std::remove(path.c_str());
+        return {src, dst};
+    }
+
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        const std::string stem = "/tmp/routing-bench-wsn-" + std::to_string(getpid());
+        const std::vector<std::string> field{"--nNodes=5", "--areaX=24",   "--areaY=24",
+                                             "--range=35", "--time=10",    "--pause=10",
+                                             "--sink=0",   "--cbrBps=512", "--runs=1",
+                                             "--perf=0",   "--protocols=aodv"};
+        auto with = [](std::vector<std::string> v, const std::vector<std::string>& more) {
+            v.insert(v.end(), more.begin(), more.end());
+            return v;
+        };
+        const std::vector<std::vector<std::string>> runs{
+            with(field, {"--flows=5", "--dumpTrace=" + stem + "-a.tcl",
+                         "--dumpFlows=" + stem + "-a.flows"}),
+            with(field, {"--flows=3", "--dumpTrace=" + stem + "-b.tcl",
+                         "--dumpFlows=" + stem + "-b.flows"}),
+            with(field, {"--flows=5", "--energySource=1", "--energyJ=20"}),
+            with(field, {"--flows=5", "--energyJ=20"}),
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove((stem + "-a.tcl").c_str());
+        std::remove((stem + "-b.tcl").c_str());
+        for (std::size_t i = 0; i < res.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        const auto all = Flows(stem + "-a.flows");
+        NS_TEST_ASSERT_MSG_EQ((all.first == std::vector<uint32_t>{1, 2, 3, 4}), true,
+                              "--flows=nNodes: every node but the sink sends");
+        NS_TEST_ASSERT_MSG_EQ((all.second == std::set<uint32_t>{0}), true, "all to the sink");
+        const auto few = Flows(stem + "-b.flows");
+        NS_TEST_ASSERT_MSG_EQ((few.first == std::vector<uint32_t>{1, 2}), true,
+                              "--flows=3: nodes 0..2, the sink among them sending nothing");
+
+        // ##ENERGY##: <seed> <arm> and four fields, a fifth with the battery,
+        // which is the residual mean '# energy' averages.
+        auto fields = [](const std::string& out) {
+            std::istringstream f(MarkerLines(out, "##ENERGY## 1 aodv "));
+            std::vector<std::string> tok;
+            for (std::string t; f >> t;) tok.push_back(t);
+            return tok;
+        };
+        const std::vector<std::string> on = fields(res[2].output);
+        NS_TEST_ASSERT_MSG_EQ(on.size(), 8u, "with --energySource: " << res[2].output);
+        NS_TEST_ASSERT_MSG_EQ(fields(res[3].output).size(), 7u, "without: the four fields");
+        if (on.size() == 8u) {
+            const std::string line = MarkerLines(res[2].output, "# energy aodv ");
+            const std::size_t at = line.find(" resMeanJ=");
+            NS_TEST_ASSERT_MSG_NE(at, std::string::npos, "'# energy' has resMeanJ");
+            const double job = at == std::string::npos ? -1.0 : std::stod(line.substr(at + 10));
+            // '# energy' rounds to 1 dp, ##ENERGY## to 3.
+            NS_TEST_ASSERT_MSG_EQ_TOL(std::stod(on[7]), job, 0.05 + 0.0005,
+                                      "the residual mean is '# energy''s");
+        }
     }
 };
 
@@ -2059,6 +2164,7 @@ public:
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
         AddTestCase(new EnergySourceTest, BENCH_TEST_QUICK);
+        AddTestCase(new WsnConvergecastTest, BENCH_TEST_QUICK);
     }
 };
 

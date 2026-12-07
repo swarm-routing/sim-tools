@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The WSN convergecast family: a static sensor field where every node reports
+# to one sink, on a battery (sim-tools#478). No routing-compare preset: the
+# cells pass every value on the harness's defaults (scenario = ""), the
+# convergecast (--sink, --flows) and the battery (--energySource, #453).
+# The field follows [SUF12] §7, p. 48 (Saleem, Ullah & Farooq, Information
+# Sciences 200, 2012, https://doi.org/10.1016/j.ins.2012.02.024) as recorded in
+# swarm-routing/BeeSensor docs/fidelity.md ("Anchor candidate"); where [SUF12]
+# is silent the value is a repo choice (orchestrator decision on
+# swarm-routing/sim-tools#478, 2026-12-07). Format: scenarios/README.md.
+schema = 1
+family = "wsn-convergecast"
+title = "WSN convergecast: a static sensor field reporting to one sink, on a battery"
+scenario = ""
+page = "docs/families/wsn-convergecast.md"
+
+[values.nNodes]
+value = 49
+kind = "sourced"
+source = "[SUF12] §7, p. 48 (https://doi.org/10.1016/j.ins.2012.02.024; swarm-routing/BeeSensor docs/fidelity.md): 49, 64, 81, 100, 121 and 144 nodes; 49 is the smallest, one cell per size"
+
+[values.areaX]
+value = 140
+kind = "sourced"
+source = "[SUF12] §7, p. 48: the density of 49 nodes in 140 m x 140 m, kept at every size (a square of side 20 sqrt(n) m: 140, 160, 180, 200, 220, 240)"
+
+[values.areaY]
+value = 140
+kind = "sourced"
+source = "[SUF12] §7, p. 48: 140 m x 140 m for 49 nodes (see areaX)"
+
+[values.areaZ]
+value = 0
+kind = "harness"
+source = "routing-compare's default: a planar field"
+
+[values.time]
+value = 300
+kind = "sourced"
+source = "[SUF12] §7, p. 48: 300 s"
+
+[values.speed]
+value = 5
+kind = "harness"
+source = "routing-compare's default without a preset; no node moves (pause = time)"
+
+[values.speedMin]
+value = 1
+kind = "harness"
+source = "routing-compare's default floor; no node moves (pause = time)"
+
+[values.pause]
+value = 300
+kind = "sourced"
+source = "[SUF12] §8.1: static convergecast; pause = time holds every node at its t = 0 random position (nodes 'placed at random', [SUF12] §7, p. 48), as the static-mesh family does"
+
+[values.range]
+value = 35
+kind = "sourced"
+source = "[SUF12] §7, p. 48: 35 m range; a disk (see propagation)"
+
+[values.propagation]
+value = "range"
+kind = "sourced"
+source = "[SUF12] §7, p. 48: symmetric links; routing-compare's disk channel (RangePropagationLossModel) gives exactly that"
+
+[values.mobility]
+value = "rwp"
+kind = "harness"
+source = "routing-compare's default; with pause = time it only places the nodes, uniformly at random in the field"
+
+[values.flows]
+value = 49
+kind = "chosen"
+source = "repo choice (orchestrator decision, swarm-routing/sim-tools#478): every node but the sink is a source ([SUF12] §7: 'multiple sources, one sink', no count); with --sink, --flows >= nNodes makes every other node a source; set to nNodes in each cell"
+
+[values.sink]
+value = 0
+kind = "chosen"
+source = "repo choice (orchestrator decision, swarm-routing/sim-tools#478): node 0, at its random position; [SUF12] as recorded gives no sink placement"
+
+[values.cbrBps]
+value = 512
+kind = "sourced"
+source = "[SUF12] §7, p. 48: 512-bit events at 1/s per source; routing-compare's 64-byte packets, one per second"
+
+[values.transport]
+value = "udp"
+kind = "harness"
+source = "routing-compare's default: CBR over UDP (one event per packet)"
+
+[values.runs]
+value = 1
+kind = "harness"
+source = "routing-compare's default; a comparison passes --runs=20 or more (golden rule 6); [SUF12] §7 ran 10"
+
+[values.standard]
+value = "80211b"
+kind = "chosen"
+source = "repo choice (orchestrator decision, swarm-routing/sim-tools#478): ns-3 has no CC1000/Prowler radio model; the currents carry the energy class, the 35 m range carries the topology. 802.11b DSSS is routing-compare's default radio"
+
+[values.rateManager]
+value = "constant2"
+kind = "harness"
+source = "routing-compare's default rate control, constant 2 Mbit/s DSSS"
+
+[values.energySource]
+value = 1
+kind = "chosen"
+source = "repo choice: a battery the arms read (routing-compare --energySource, swarm-routing/sim-tools#453): every node's BasicEnergySource, drained with the currents below, its radio off at the 10% low-battery threshold"
+
+[values.energyJ]
+value = 20
+kind = "sourced"
+source = "[SUF12] §7, p. 48: 20 J initial energy per node"
+
+[values.voltageV]
+value = 3.0
+kind = "chosen"
+source = "repo choice: mote-class supply, Texas Instruments CC1000 datasheet SWRS048A, p. 4, supply voltage 3.0 V typical (https://www.ti.com/lit/ds/symlink/cc1000.pdf); the CC1000 is the Mica2's radio (orchestrator decision, swarm-routing/sim-tools#478)"
+
+[values.txCurrentA]
+value = 0.0165
+kind = "chosen"
+source = "repo choice: mote-class currents, CC1000 datasheet SWRS048A, p. 7, transmit mode at P = 1 mW (0 dBm), 868 MHz: 16.5 mA typical (https://www.ti.com/lit/ds/symlink/cc1000.pdf). The 868 MHz column, the higher of the datasheet's two (433/868 MHz), so the lifetime is not flattered; 0 dBm, the datasheet's 1 mW row"
+
+[values.rxCurrentA]
+value = 0.0096
+kind = "chosen"
+source = "repo choice: mote-class currents, CC1000 datasheet SWRS048A, p. 7, receive mode, 868 MHz: 9.6 mA typical (https://www.ti.com/lit/ds/symlink/cc1000.pdf)"
+
+[values.idleCurrentA]
+value = 0.0096
+kind = "chosen"
+source = "repo choice: mote-class currents, the CC1000's receive current (SWRS048A, p. 7, 868 MHz: 9.6 mA, https://www.ti.com/lit/ds/symlink/cc1000.pdf): an idle radio listens in receive mode, and the family's radio is always on (no duty cycling: this is not the sub-GHz duty-cycled mesh, ruled out in swarm-routing/AntHocNet#858); also the CCA-busy and switching current"
+
+[fixed.startWindow]
+value = 5
+kind = "harness"
+source = "flows start uniformly in [0, 5] s without a preset (routing-bench-harness.cc)"
+
+# One cell per [SUF12] §7 size, at the density of 49 nodes in 140 m x 140 m.
+[cells.wsn-49]
+class = "static / convergecast / battery"
+flags = { nNodes = 49, areaX = 140, areaY = 140, range = 35, time = 300, pause = 300, flows = 49, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096 }
+
+[cells.wsn-64]
+class = "static / convergecast / battery"
+flags = { nNodes = 64, areaX = 160, areaY = 160, range = 35, time = 300, pause = 300, flows = 64, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096 }
+
+[cells.wsn-81]
+class = "static / convergecast / battery"
+flags = { nNodes = 81, areaX = 180, areaY = 180, range = 35, time = 300, pause = 300, flows = 81, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096 }
+
+[cells.wsn-100]
+class = "static / convergecast / battery"
+flags = { nNodes = 100, areaX = 200, areaY = 200, range = 35, time = 300, pause = 300, flows = 100, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096 }
+
+[cells.wsn-121]
+class = "static / convergecast / battery"
+flags = { nNodes = 121, areaX = 220, areaY = 220, range = 35, time = 300, pause = 300, flows = 121, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096 }
+
+[cells.wsn-144]
+class = "static / convergecast / battery"
+flags = { nNodes = 144, areaX = 240, areaY = 240, range = 35, time = 300, pause = 300, flows = 144, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096 }

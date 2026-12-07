@@ -87,12 +87,6 @@ DEFECTS = [
     ("vanet/preset.toml", "schema = 1", "schema = 2", "this reader reads 1"),
     ("legacy/preset.toml", 'scenario = ""', "", "no scenario (a string"),
     ("legacy/preset.toml", 'scenario = ""', 'scenario = "  "', "no scenario (a string"),
-    (
-        "legacy/preset.toml",
-        'scenario = ""',
-        'scenario = "none"',
-        "no family's preset has scenario = ''",
-    ),
     ("static-mesh/anchors.toml", "runs = 2,", "runs = 2, warp = 1,", "flags: flag 'warp'"),
     ("disaster/preflight.toml", "range = 423.3,", "range = 0,", "FAIL (1 fail"),
     ("disaster/preset.toml", '"fixtures/disaster.buildings"]', '"fixtures/gone.txt"]', "gone.txt"),
@@ -117,6 +111,22 @@ for path, old, new, want in DEFECTS:
         f.write_text(text.replace(old, new, 1), encoding="utf-8")
         got = findings(base)
         expect(f"{path}: {new!r} not found ({want!r}; got {got})", any(want in g for g in got))
+
+# An anchor that names no scenario resolves on the preset with scenario = "";
+# with no family left on that preset it is a finding. Two families have it
+# (legacy, wsn-convergecast, #478): both are renamed.
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp) / "scenarios"
+    shutil.copytree(REPO / "scenarios", base)
+    for fam in ("legacy", "wsn-convergecast"):
+        f = base / fam / "preset.toml"
+        f.write_text(
+            f.read_text(encoding="utf-8").replace('\nscenario = ""\n', '\nscenario = "none"\n', 1),
+            encoding="utf-8",
+        )
+    want = "no family's preset has scenario = ''"
+    got = findings(base)
+    expect(f"no '' preset: {want!r} not found (got {got})", any(want in g for g in got))
 
 # A missing fixture is a finding.
 with tempfile.TemporaryDirectory() as tmp:
@@ -177,6 +187,14 @@ GOOD = {
     "range=0 propagation=urban mobility=manhattan blocksX=4 blocksY=4 streetWidth=20 "
     "transport=udp flows=20 cbrBps=2048",
 }
+# #478: the WSN cells, one per size at constant density, with the battery's keys.
+for n, side in ((49, 140), (64, 160), (81, 180), (100, 200), (121, 220), (144, 240)):
+    GOOD[f"wsn-{n}"] = (
+        f"scenario= nNodes={n} time=1 runs=1 firstRun=1 areaX={side} areaY={side} speed=5 "
+        f"pause=300 range=35 propagation=range mobility=rwp transport=udp flows={n} cbrBps=512 "
+        "offTime=0 rateManager=constant2 protocols=dsdv isolateArms=1 energySource=1 energyJ=20 "
+        "voltageV=3 txCurrentA=0.0165 rxCurrentA=0.0096 idleCurrentA=0.0096"
+    )
 with tempfile.TemporaryDirectory() as tmp:
     for cell, fields in GOOD.items():
         (Path(tmp) / f"{cell}.txt").write_text(f"noise\n##CONFIG## {fields}\n", encoding="utf-8")
@@ -189,8 +207,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp) / "disaster-main.txt").write_text(f"##CONFIG## {scene}\n", encoding="utf-8")
     mesh = GOOD["static-mesh"].replace(" standard=80211a", "")
     (Path(tmp) / "static-mesh.txt").write_text(f"##CONFIG## {mesh}\n", encoding="utf-8")
+    wsn = GOOD["wsn-49"].replace("idleCurrentA=0.0096", "idleCurrentA=0.273")
+    (Path(tmp) / "wsn-49.txt").write_text(f"##CONFIG## {wsn}\n", encoding="utf-8")
+    nobat = GOOD["wsn-64"].split(" energySource=")[0]
+    (Path(tmp) / "wsn-64.txt").write_text(f"##CONFIG## {nobat}\n", encoding="utf-8")
     code, out = main_out(["--configs", tmp])
     for want in (
+        "idleCurrentA=0.273, the catalogue says 0.0096",
+        "wsn-64.txt: ##CONFIG## has no energySource",
         "nNodes=41, the catalogue says 40",
         "speedMin=1, the catalogue says 10",
         "no ##CONFIG##",

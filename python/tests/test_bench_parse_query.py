@@ -398,7 +398,46 @@ def test_dropid_hops_per_seed():
     print("ok: ##DROPID## hopsMean/hopsN/hopsDup per seed (#476)")
 
 
+# #478: ##ENERGY## lines as routing-bench writes them: with a battery
+# (--energySource, the wsn-single-hop anchor's aodv seeds 1-2) they end in the
+# residual mean; without one (routing-compare --time=20 --runs=1
+# --protocols=aodv) they do not.
+ENERGY_CELL = """\
+##CONFIG## scenario= nNodes=9 time=300 runs=3 firstRun=1 areaX=24 areaY=24 speed=5 pause=300 range=35 propagation=range mobility=rwp transport=udp flows=9 cbrBps=512 offTime=0 rateManager=constant2 protocols=aodv,olsr,dsdv isolateArms=1 energySource=1 energyJ=20 voltageV=3 txCurrentA=0.0165 rxCurrentA=0.0096 idleCurrentA=0.0096
+##ENERGY## 1 aodv 77.857 0.032907 6.4271e-05 0.003 11.349
+##ENERGY## 2 aodv 77.620 0.032876 6.4211e-05 0.003 11.376
+"""
+ENERGY_CELL_NO_BATTERY = """\
+##CONFIG## scenario= nNodes=20 time=20 runs=1 firstRun=1 areaX=300 areaY=300 speed=5 pause=1 range=0 propagation=range mobility=rwp transport=udp flows=5 cbrBps=8000 offTime=0 rateManager=constant2 protocols=aodv isolateArms=1
+##ENERGY## 1 aodv 316.004 2.569135 5.0178e-03 0.186
+"""
+
+
+def test_energy_per_seed():
+    d = bp.parse_energy(ENERGY_CELL)
+    check(d["aodv"][1]["res_mean_j"] == "11.349", f"parse_energy: {d['aodv'][1]}")
+    check(d["aodv"][1]["lifetime_pct"] == "56.7300", f"lifetime: {d['aodv'][1]}")
+    check(
+        bp.query(ENERGY_CELL, "aodv", "lifetime_pct", "energy") == ["1 56.7300", "2 56.8650"],
+        "--from energy: one '<seed> <value>' per seed",
+    )
+    check(bp.query(ENERGY_CELL, "aodv", "energy_j", "energy") == ["1 77.857", "2 77.620"], "J")
+    old = bp.parse_energy(ENERGY_CELL_NO_BATTERY)["aodv"][1]
+    check("res_mean_j" not in old and "lifetime_pct" not in old, f"no battery: {old}")
+    check(old["res_sd_j"] == "0.186", "the four fields before #478 keep their places")
+    proc = subprocess.run(
+        [*BP_CLI, "--get", "res_mean_j", "--from", "energy", "--proto", "aodv", "-"],
+        input=ENERGY_CELL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check(proc.returncode == 0 and proc.stdout == "1 11.349\n2 11.376\n", f"CLI energy: {proc}")
+    print("ok: ##ENERGY## per seed, the residual mean and lifetime with a battery (#478)")
+
+
 if __name__ == "__main__":
+    test_energy_per_seed()
     test_dropid_hops_per_seed()
     test_equivalence_on_committed_cells()
     test_stock_arms_verdict()

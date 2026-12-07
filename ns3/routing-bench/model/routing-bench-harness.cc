@@ -235,7 +235,9 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
                  offTime);
     cmd.AddValue("sink",
                  "If >=0, all flows converge on this node (gateway "
-                 "hotspot) instead of i->(n-1-i) pairing",
+                 "hotspot) instead of i->(n-1-i) pairing; nodes 0 to "
+                 "flows-1 are the sources, the sink among them sending "
+                 "nothing, and --flows >= nNodes makes every other node a source",
                  sink);
     cmd.AddValue("runs",
                  "Number of RNG runs to average (seeds 1..runs); unset "
@@ -1090,7 +1092,13 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
                 std::cout << "##ENERGY## " << s << ' ' << list[i] << ' ' << std::setprecision(3)
                           << r.energyJ << ' ' << std::setprecision(6) << r.energyPerPktJ << ' '
                           << std::scientific << std::setprecision(4) << r.energyPerBitJ
-                          << std::fixed << ' ' << std::setprecision(3) << r.resSdJ << "\n";
+                          << std::fixed << ' ' << std::setprecision(3) << r.resSdJ;
+                // #478: with a battery (--energySource), the residual mean
+                // too, so [SUF12]'s lifetime (mean minus sd of the remaining
+                // energy) pairs per seed. Appended only then: every other
+                // ##ENERGY## line stays byte-identical.
+                if (P.energySource) std::cout << ' ' << std::setprecision(3) << r.resMeanJ;
+                std::cout << "\n";
             }
             // #63: application bytes delivered per second, from the
             // PacketSinks. Emitted on every run, not only TCP ones: on UDP it

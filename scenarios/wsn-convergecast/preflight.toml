@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The WSN convergecast family's preflight: per cell, the ns3-scenario-check
+# preflight knobs (equal to the values the cell resolves to; check-scenarios.py
+# checks it) and the verdict line they give. Run it with
+#   ns3-scenario-check preflight --family wsn-convergecast --cell wsn-49
+# preflight has no knob for the sink or the battery: it checks the field, the
+# range and the offered load (it counts --flows sources; the harness runs
+# nNodes - 1, the sink sends nothing). Format: scenarios/README.md.
+schema = 1
+family = "wsn-convergecast"
+
+[cells.wsn-49]
+knobs = { nodes = 49, areaX = 140, areaY = 140, range = 35, time = 300, pause = 300, speed = 5, flows = 49, cbrBps = 512 }
+verdict = "WARN (0 fail, 1 warn)"
+why = "pause >= sim time: the field is static, which is the family's purpose ([SUF12]'s static convergecast)"
+
+[cells.wsn-64]
+knobs = { nodes = 64, areaX = 160, areaY = 160, range = 35, time = 300, pause = 300, speed = 5, flows = 64, cbrBps = 512 }
+verdict = "WARN (0 fail, 1 warn)"
+why = "pause >= sim time: the field is static, which is the family's purpose"
+
+[cells.wsn-81]
+knobs = { nodes = 81, areaX = 180, areaY = 180, range = 35, time = 300, pause = 300, speed = 5, flows = 81, cbrBps = 512 }
+verdict = "WARN (0 fail, 1 warn)"
+why = "pause >= sim time: the field is static, which is the family's purpose"
+
+[cells.wsn-100]
+knobs = { nodes = 100, areaX = 200, areaY = 200, range = 35, time = 300, pause = 300, speed = 5, flows = 100, cbrBps = 512 }
+verdict = "WARN (0 fail, 1 warn)"
+why = "pause >= sim time: the field is static, which is the family's purpose"
+
+[cells.wsn-121]
+knobs = { nodes = 121, areaX = 220, areaY = 220, range = 35, time = 300, pause = 300, speed = 5, flows = 121, cbrBps = 512 }
+verdict = "WARN (0 fail, 2 warn)"
+why = "pause >= sim time (static, the family's purpose); expected degree ~9.5 < 2 ln(121): [SUF12] keeps the density of 49 nodes in 140 m x 140 m at every size, so the larger fields may partition; compare arms paired by seed (same field), not by absolute PDR"
+
+[cells.wsn-144]
+knobs = { nodes = 144, areaX = 240, areaY = 240, range = 35, time = 300, pause = 300, speed = 5, flows = 144, cbrBps = 512 }
+verdict = "WARN (0 fail, 2 warn)"
+why = "pause >= sim time (static, the family's purpose); expected degree ~9.6 < 2 ln(144): the constant density may partition the field; compare arms paired by seed, not by absolute PDR"
