@@ -86,7 +86,7 @@ flag or a condition, absent rather than zero when they do not apply):
 | `##HOLD##` | `<seed> <arm> (count mean_ms max_ms)...` | arms with pending-queue instrumentation |
 | `##AIR##`, `##ENERGY##` | `<seed> <arm> ...` | the energy model on (`--energyJ` > 0) |
 | `##GOODPUT##` | `<seed> <arm> goodput_kbps` | always |
-| `##ROUTE##` | `<seed> <arm> ...` | UDP runs |
+| `##ROUTE##` | `<seed> <arm> ...` | UDP runs whose data the path hook reads (below) |
 | `##PERF##` | `<scenario> <arm> <seed> <cpu_s> <wall_s> <events> <maxrss_kb>` | `--perf` (default on) |
 
 After every arm and seed: `##MATCH##` and `##COMMON##` (per seed, across arms),
@@ -141,9 +141,7 @@ deliveries separate the two (`hopsN - hopsDup` packets).
 
 Unlike `##ROUTE##`, these keys do not need the path hook to recognise the
 arm's data on every hop, so they are written whether or not `##ROUTE##` is
-(an arm that forwards its data with its own header after UDP, and removes it
-before the sink, has these keys but no `##ROUTE##` row). Read them through
-the reader:
+(which arms it covers: below). Read them through the reader:
 
 ```bash
 python3 python/ns3_tool/bench_parse.py --get hopsMean --from dropid --proto termite CELL   # "<seed> <value>" per seed
@@ -153,6 +151,37 @@ They are appended at the end of the line under contract v1 (golden rule
 11): `##DROPID##` is free-form in `benchmarks`' `schemas/markers/v1.json`, no
 existing key changes meaning, every other line is byte-identical, and TCP runs
 (no `##DROPID##`) are unchanged.
+
+## `##ROUTE##`: which arms it covers
+
+```
+##ROUTE## <seed> <arm> setupMedS setupMaxS flowsNoDelivery pathChg pathLifeMedS pathLifeN pathHopsMean hopsMean
+```
+
+The path hook (#294 item 4) records, for every data packet, the nodes that
+handed it to a radio at the IP layer, keyed by `(flow, seq)`: `flow` the
+source address and UDP source port, `seq` the application's sequence number.
+It reads that key on every hop, so `##ROUTE##` is written for an arm when its
+data leave IP as **UDP to the data port right after the IPv4 header**, with
+the application's `SeqTsSizeHeader` next (the stock arms; hwmp through its
+mesh hops) **or any header of the arm's own after the UDP header, removed
+before the sink** (Termite's, swarm-routing/Termite#95). For the second kind the
+harness tags each data packet at the source application with its sequence
+number (an ns-3 packet tag: never on the wire, no event changes) and reads the
+tag where the `SeqTsSizeHeader` is not right after UDP (#474); no arm is
+named.
+
+Not covered: an arm that puts its header **between IPv4 and UDP** (the
+GPSR family): the harness's data predicate does not recognise its data on a
+hop, so it has no row (absence, not zero: #382), as with the attackers'
+tap (#466). Under TCP there is no `(flow, seq)` and no row. Arms without
+`##ROUTE##` still have the per-seed `hopsMean` on `##DROPID##` (#476) when
+their data reach the sink as UDP.
+
+Adding the tag changed no byte of an arm the hook already read (checked on
+main's standard cells: random, paper, TCP, hwmp); for an arm with its own
+header after UDP, the line appears where it was absent, so this is an
+addition under contract v1.
 
 ## `##PERF##`: what one run cost
 

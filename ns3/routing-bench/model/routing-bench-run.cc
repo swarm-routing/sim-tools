@@ -469,6 +469,41 @@ uint64_t g_reinjSkips = 0;  // MacReinjectSkip trace fires (incl. unparsed)
 // MacReinject listener classifies those (unparsedIcmp/unparsedOther), and
 // scenario_check FAILs only when parsed + unparsed != events — the books must
 // close, but a non-data re-injection is a finding, not an error.
+// #474: the sequence number of a data packet, as a packet tag the harness
+// adds at the source application (OnOff "TxWithSeqTsSize", before the send).
+// It lets the (flow, seq) key be read off an arm's data whatever header the
+// arm carries between the UDP header and the application's SeqTsSizeHeader
+// (Termite's, swarm-routing/Termite#95), without naming the arm (rule 12).
+// Packet tags ride every Copy() and are never serialised, so no byte on the
+// wire and no simulation event changes; the key reads it only where the
+// SeqTsSizeHeader parse fails, so every arm whose data the parse reads keeps
+// its books exactly as before.
+class DataSeqTag : public Tag {
+public:
+    static TypeId GetTypeId() {
+        static TypeId tid = TypeId("ns3::RoutingBenchDataSeqTag")
+                                .SetParent<Tag>()
+                                .SetGroupName("RoutingBench")
+                                .AddConstructor<DataSeqTag>();
+        return tid;
+    }
+    TypeId GetInstanceTypeId() const override { return GetTypeId(); }
+    uint32_t GetSerializedSize() const override { return 4; }
+    void Serialize(TagBuffer i) const override { i.WriteU32(m_seq); }
+    void Deserialize(TagBuffer i) override { m_seq = i.ReadU32(); }
+    void Print(std::ostream& os) const override { os << "seq=" << m_seq; }
+    uint32_t m_seq = 0;
+};
+
+// Connected to every UDP source's "TxWithSeqTsSize": the packet is the one
+// the application then sends (its SeqTsSizeHeader is added right after).
+void TagDataSeq(Ptr<const Packet> p, const Address&, const Address&,
+                const SeqTsSizeHeader& h) {
+    DataSeqTag tag;
+    tag.m_seq = h.GetSeq();
+    p->AddPacketTag(tag);
+}
+
 bool ReinjKeyFromUdp(const Ipv4Header& ip, Ptr<const Packet> p, Address& flow, uint32_t& seq) {
     if (ip.GetProtocol() != 17) return false;
     // #454: a continuation fragment's payload does not start with a UDP
@@ -481,10 +516,17 @@ bool ReinjKeyFromUdp(const Ipv4Header& ip, Ptr<const Packet> p, Address& flow, u
     UdpHeader udp;
     if (c->RemoveHeader(udp) == 0) return false;
     if (udp.GetDestinationPort() != kDataPort) return false;
-    SeqTsSizeHeader h;
-    if (c->PeekHeader(h) == 0) return false;
     flow = InetSocketAddress(ip.GetSource(), udp.GetSourcePort());
-    seq = h.GetSeq();
+    SeqTsSizeHeader h;
+    if (c->PeekHeader(h) != 0 && h.GetSize() == c->GetSize()) {
+        seq = h.GetSeq();
+        return true;
+    }
+    // #474: an arm's own header sits between UDP and the SeqTsSizeHeader:
+    // the source's tag names the packet instead.
+    DataSeqTag tag;
+    if (!p->PeekPacketTag(tag)) return false;
+    seq = tag.m_seq;
     return true;
 }
 
@@ -2200,6 +2242,9 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                             "applications: the application sub-block "
                             "(kStreamStride - kAppStreamOffset streams) is too "
                             "small for this flow count (#431).");
+            // #474: tag each data packet with its sequence number at the
+            // source, for arms that carry their own header after UDP.
+            onoffApp->TraceConnectWithoutContext("TxWithSeqTsSize", MakeCallback(&TagDataSeq));
         }
     }
 
