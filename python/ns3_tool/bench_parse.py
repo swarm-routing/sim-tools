@@ -70,6 +70,9 @@ arm), the per-process ``all`` form included (``--proto all``). ``dropid``
 per-seed source, prints ``<seed> <value>`` for every seed that carries the key,
 in seed order (``--get hopsMean --from dropid``: the per-delivery hop mean of
 each seed, with ``hopsN`` and ``hopsDup``); ``parse_dropid()`` returns them all.
+``energy`` (#478) reads an ``##ENERGY##`` field the same per-seed way
+(ENERGY_FIELDS, and ``lifetime_pct``, [SUF12]'s lifetime, on a run with a
+battery); ``parse_energy()`` returns them all.
 
 Column-mapping self-check (#293): ``##RUN##`` fields are positional, so a
 mis-ordered mapping produces a plausible table with delay where jitter should
@@ -140,6 +143,12 @@ PERF_LINE = re.compile(r"^\s*##PERF##\s+(.+?)\s*$")
 # ends in the seed's per-delivery hop mean, "hopsMean=<4dp> hopsN=<n>
 # [hopsDup=<n>]", written for every arm of a UDP run.
 DROPID_LINE = re.compile(r"^\s*##DROPID##\s+(\d+)\s+([A-Za-z][\w-]*)\s+(.+?)\s*$")
+# The energy family per seed and arm, positional (docs/markers.md): joules
+# consumed, per delivered packet, per delivered bit, the residual spread across
+# nodes, and, with a battery (--energySource, #478), the residual mean.
+ENERGY_FIELDS = ["energy_j", "energy_per_pkt_j", "energy_per_bit_j", "res_sd_j", "res_mean_j"]
+ENERGY_LINE = re.compile(r"^\s*##ENERGY##\s+(\d+)\s+([A-Za-z][\w-]*)\s+(.+?)\s*$")
+CONFIG_ENERGY_J = re.compile(r"^##CONFIG## scenario=.*\benergyJ=(\S+)")
 
 # Printed-precision half-ulps for the mapping check tolerance: the ##RUN##
 # rows and the '# stddev' line round differently (routing-bench-harness.cc
@@ -293,6 +302,33 @@ def parse_dropid(text):
             key, eq, val = tok.partition("=")
             if eq:
                 fields[key] = val
+        out.setdefault(m.group(2), {})[int(m.group(1))] = fields
+    return out
+
+
+def parse_energy(text):
+    """Return {arm: {seed: {field: token}}} from the ##ENERGY## lines (#478).
+
+    Fields are ENERGY_FIELDS by position, kept as printed; ``res_mean_j``
+    exists only on a line that carries it (a run with --energySource). With
+    it, and the battery's initial energy on the first ##CONFIG## line
+    (``energyJ=``, written with --energySource), ``lifetime_pct`` is [SUF12]'s
+    lifetime: (residual mean - residual sd) / initial energy, in % (4 dp).
+    A repeated (arm, seed) keeps its last line.
+    """
+    init = None
+    out = {}
+    for line in text.splitlines():
+        c = CONFIG_ENERGY_J.match(line)
+        if c and init is None:
+            init = float(c.group(1))
+        m = ENERGY_LINE.match(line)
+        if not m:
+            continue
+        fields = dict(zip(ENERGY_FIELDS, m.group(3).split()))
+        if init and "res_mean_j" in fields and "res_sd_j" in fields:
+            mean, sd = float(fields["res_mean_j"]), float(fields["res_sd_j"])
+            fields["lifetime_pct"] = f"{100.0 * (mean - sd) / init:.4f}"
         out.setdefault(m.group(2), {})[int(m.group(1))] = fields
     return out
 
@@ -701,6 +737,12 @@ def query(text, proto, field, source):
             if fields.get(field, "") != "":
                 found.append(f"{seed} {fields[field]}")
         return found
+    if source == "energy":
+        # The same per-seed form (#478): ENERGY_FIELDS, and lifetime_pct.
+        for seed, fields in sorted(parse_energy(text).get(proto, {}).items()):
+            if fields.get(field, "") != "":
+                found.append(f"{seed} {fields[field]}")
+        return found
     if source == "paths":
         for line in text.splitlines():
             m = PATHS.match(line.strip())
@@ -740,13 +782,15 @@ def main():
         help="print one field of --proto's result (#791): a "
         "##RUN## / table / csv metric, a '# paths' key, or "
         "'row' (whole ##RUN## or ##PERF## rows), a ##PERF## field, or a "
-        "##DROPID## key (--from dropid: '<seed> <value>' per seed)",
+        "##DROPID## key (--from dropid: '<seed> <value>' per seed), or an "
+        "##ENERGY## field (--from energy, likewise: energy_j, energy_per_pkt_j, "
+        "energy_per_bit_j, res_sd_j, res_mean_j, lifetime_pct)",
     )
     ap.add_argument(
         "--from",
         dest="source",
         default="run",
-        choices=["run", "table", "csv", "paths", "perf", "dropid"],
+        choices=["run", "table", "csv", "paths", "perf", "dropid", "energy"],
         help="where --get reads from (default: run)",
     )
     ap.add_argument(

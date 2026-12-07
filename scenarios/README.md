@@ -15,6 +15,7 @@ data and docs, `GPL-2.0-only` ([`LICENSING.md`](../LICENSING.md)).
 | [`vanet`](vanet/) | `--scenario=vanet` | vanet-main, vanet-sparse | vanet-single-hop, vanet-building (analytic) | [docs/families/vanet.md](../docs/families/vanet.md) |
 | [`static-mesh`](static-mesh/) | `--scenario=paper` | static-mesh | mesh-hwmp-shortest (analytic) | [docs/families/static-mesh.md](../docs/families/static-mesh.md) |
 | [`disaster`](disaster/) | `--scenario=disaster` (a replayed scene, `fixtures/`) | disaster-main | disaster-arm (regression) | [docs/families/disaster.md](../docs/families/disaster.md) |
+| [`wsn-convergecast`](wsn-convergecast/) | none (each cell passes its values; a battery, `--energySource`) | wsn-49, wsn-64, wsn-81, wsn-100, wsn-121, wsn-144 | wsn-single-hop (analytic) | [docs/families/wsn-convergecast.md](../docs/families/wsn-convergecast.md) |
 | [`legacy`](legacy/) | none (the harness's defaults) | dense-small, heavy-load | single-hop (analytic) | [docs/families/legacy.md](../docs/families/legacy.md) |
 
 The catalogue describes the presets of routing-bench

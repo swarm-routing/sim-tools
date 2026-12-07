@@ -2306,7 +2306,13 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
             }
         }
     }
-    for (uint32_t i = 0; P.flowList.empty() && i < P.nFlows && i < maxFlows; ++i) {
+    // #478: in converge mode, --flows >= nNodes asks for every node but the
+    // sink as a source. The cap above counts the sink's own index, which the
+    // loop skips, so a sink below n-1 left the last node out; only a request
+    // for every node walks every index (any smaller --flows is unchanged).
+    const uint32_t flowEnd =
+        converge && P.nFlows >= P.nNodes ? P.nNodes : std::min(P.nFlows, maxFlows);
+    for (uint32_t i = 0; P.flowList.empty() && i < flowEnd; ++i) {
         uint32_t src = i;
         uint32_t dst = converge ? static_cast<uint32_t>(P.sink) : (P.nNodes - 1 - i);
         if (src == dst) continue;  // source coincides with the gateway: skip
@@ -2735,7 +2741,10 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         if (energyOn) {
             for (double c : g_energyConsumedJ) {
                 consumed += c;
-                residual.push_back(P.energyJ - c);
+                // #478: a real battery (--energySource) holds no less than
+                // nothing, while the accounting may book a depleted radio's
+                // last period past it; without one the books stay as they were.
+                residual.push_back(P.energySource ? std::max(0.0, P.energyJ - c) : P.energyJ - c);
             }
         }
         r.energyJ = consumed;

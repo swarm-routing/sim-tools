@@ -6,7 +6,8 @@
 - catalogue.py resolves cells on their preset and reads anchors.toml;
 - the manet and legacy families' cells are sweep's DISCRETE cells, flag for
   flag, every DISCRETE cell is one of them, and the catalogue's floors are
-  AntHocNet's anchors.yml floors (the fixture);
+  AntHocNet's anchors.yml floors (the fixture), but for OWN_FLOORS, set here
+  for a family AntHocNet never had;
 - `scenario_check preflight --family F --cell C` prints byte for byte what
   the same knobs given by hand print, and an explicit knob still wins;
 - `--anchors FILE.toml` gives `results` the same floors as the yml;
@@ -106,6 +107,10 @@ def test_discrete_cells_are_sweeps():
     check(not missing, f"DISCRETE cells not in the catalogue: {missing}")
 
 
+# Floors this catalogue set itself, for a family AntHocNet never had (#478).
+OWN_FLOORS = {"wsn_single_hop_pdr_min"}
+
+
 def test_floors_are_anthocnets():
     yml = scenario_check.load_anchors(os.path.join(FIXTURES, "anchors.yml"))
     for family in catalogue.families(CATALOGUE):
@@ -113,6 +118,9 @@ def test_floors_are_anthocnets():
         floors = scenario_check.load_anchors(path)
         check(floors == catalogue.anchor_floors(path), "load_anchors reads the toml's floors")
         for key, value in floors.items():
+            if key in OWN_FLOORS:
+                check(key not in yml, f"{family}: {key} is AntHocNet's, not this catalogue's")
+                continue
             check(yml.get(key) == value, f"{family}: {key} = {value}, AntHocNet's {yml.get(key)}")
     with tempfile.TemporaryDirectory() as tmp:
         bad = os.path.join(tmp, "anchors.toml")

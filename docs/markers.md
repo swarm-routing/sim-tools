@@ -84,7 +84,7 @@ flag or a condition, absent rather than zero when they do not apply):
 | `##DIAG##` | `<seed> <arm> attack key=value ...` | `--blackhole`/`--grayhole` (below) |
 | `##RUN##` | `<seed> <arm> pdr delay delay99 thrput nrl jitter off50 off90 nrl_bytes` | always; positional, the row pairing uses |
 | `##HOLD##` | `<seed> <arm> (count mean_ms max_ms)...` | arms with pending-queue instrumentation |
-| `##AIR##`, `##ENERGY##` | `<seed> <arm> ...` | the energy model on (`--energyJ` > 0) |
+| `##AIR##`, `##ENERGY##` | `<seed> <arm> ...`; `##ENERGY##` ends in the residual mean with `--energySource` (below) | the energy model on (`--energyJ` > 0) |
 | `##GOODPUT##` | `<seed> <arm> goodput_kbps` | always |
 | `##ROUTE##` | `<seed> <arm> ...` | UDP runs whose data the path hook reads (below) |
 | `##PERF##` | `<scenario> <arm> <seed> <cpu_s> <wall_s> <events> <maxrss_kb>` | `--perf` (default on) |
@@ -355,7 +355,27 @@ The keys are printed only with `--energySource`. Without it nothing is
 installed and every line is byte-identical to the harness before #453: an
 appended field under contract v1, not a version bump (golden rule 11). With
 it, for an arm that does not read the battery and until a source depletes,
-every line but `##CONFIG##` and `##PERF##` is the run's without it (an arm
+every line but `##CONFIG##`, `##PERF##` and the residual mean appended to
+`##ENERGY##` (below) is the run's without it (an arm
 that reads it gets a fraction instead of NaN, which may change its rows); a
 source that reaches its low-battery threshold turns
 its radio off, which shows in the result lines.
+
+**`##ENERGY##` ends in the residual mean** with `--energySource` (#478):
+
+```
+##ENERGY## <seed> <arm> <energy_j> <energy_per_pkt_j> <energy_per_bit_j> <res_sd_j> [<res_mean_j>]
+##ENERGY## 1 aodv 77.857 0.032907 6.4271e-05 0.003 11.349
+```
+
+`res_mean_j` is the mean, over the nodes, of the energy left (J, 3 dp), from
+the same accounting as `res_sd_j` (initial energy minus what the radio drew).
+With a battery each node's energy left is floored at 0 (a depleted radio's
+last period can be booked past the battery), in `res_sd_j`, `res_mean_j` and
+`# energy` alike; without one the books are unchanged. With `res_sd_j` and
+the `##CONFIG##` key `energyJ` it gives [SUF12]'s lifetime per seed, in %:
+`100 * (res_mean_j - res_sd_j) / energyJ`
+([https://doi.org/10.1016/j.ins.2012.02.024](https://doi.org/10.1016/j.ins.2012.02.024) §8.1;
+`ns3-bench-parse --get lifetime_pct --from energy`). The field is written only
+with `--energySource`, so every `##ENERGY##` line without it keeps its four
+fields: appended under contract v1, every existing cell byte-identical.

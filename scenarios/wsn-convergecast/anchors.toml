@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The WSN convergecast family's anchor: analytic (a field small enough that
+# every source is one hop from the sink, on the family's battery). It checks
+# the family's machinery (the convergecast, the battery, the mote currents),
+# not a protocol: [SUF12]'s own trends are BeeSensor's anchor candidate
+# (swarm-routing/BeeSensor#120), not a floor of this catalogue. The anchor cell
+# passes no --scenario, so its flags resolve on this family's preset.
+# Format: scenarios/README.md.
+schema = 1
+family = "wsn-convergecast"
+
+[anchors.wsn-single-hop]
+kind = "analytic"
+flags = { nNodes = 9, areaX = 24, areaY = 24, range = 35, time = 300, pause = 300, flows = 9, cbrBps = 512, sink = 0, energySource = 1, energyJ = 20, voltageV = 3.0, txCurrentA = 0.0165, rxCurrentA = 0.0096, idleCurrentA = 0.0096, runs = 3 }
+arms = ["aodv", "olsr", "dsdv"]
+expected = "every stock arm delivers nearly every event: the field's diagonal (34 m) is inside the 35 m disk, so every source is one hop from the sink, and no battery depletes (an always-listening radio draws 9.6 mA x 3 V x 300 s = 8.64 J of the 20 J; the 10% threshold is 2 J)"
+source = "derivation: a 24 m x 24 m square has a 33.9 m diagonal < the 35 m range, so the disk graph is complete; 8 sources x 512 bit/s offer 0.2% of the 2 Mbit/s channel; the energy bound is the idle current over the run"
+measured = "aodv 100.0/100.0/100.0, olsr 100.0/100.0/99.8, dsdv 100.0/100.0/100.0 % PDR on seeds 1-3 (ns-3.49, ns3-dev:latest-debug); every node's residual 11.35-11.38 J, no first death (##ENERGY##, '# energy')"
+floors = { wsn_single_hop_pdr_min = 95.0 }
+margin = "a single-hop field at 0.2% load loses only collisions; 95 catches an arm that stopped routing or a battery that died, with room for a few collided frames"
