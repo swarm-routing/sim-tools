@@ -18,6 +18,7 @@
 #include "ns3/aodv-routing-protocol.h"
 #include "ns3/boolean.h"
 #include "ns3/failure-schedule.h"
+#include "ns3/header.h"
 #include "ns3/icmp-error-guard-helper.h"
 #include "ns3/icmpv4.h"
 #include "ns3/inet-socket-address.h"
@@ -25,9 +26,13 @@
 #include "ns3/ipv4-address-helper.h"
 #include "ns3/ipv4-l3-protocol.h"
 #include "ns3/ipv4-raw-socket-factory.h"
+#include "ns3/ipv4-route.h"
+#include "ns3/ipv4-routing-helper.h"
 #include "ns3/ipv4-static-routing-helper.h"
+#include "ns3/ipv4-static-routing.h"
 #include "ns3/ipv4.h"
 #include "ns3/livelock-watch.h"
+#include "ns3/output-stream-wrapper.h"
 #include "ns3/random-variable-stream.h"
 #include "ns3/routing-bench-arm.h"
 #include "ns3/simple-channel.h"
@@ -85,6 +90,14 @@ constexpr bool kIcmpNoRoute = true;
 constexpr bool kNs3005 = true;
 #else
 constexpr bool kNs3005 = false;
+#endif
+
+// RouteInput callbacks went from by-value to const-reference in ns-3.37 (as
+// model/icmp-error-guard-routing.cc).
+#ifdef ROUTING_BENCH_NS3_ROUTEINPUT_BYVALUE
+#define BENCH_RI_CB(T) T
+#else
+#define BENCH_RI_CB(T) const T&
 #endif
 
 // A --coverage build's counters, written before the child's _exit (strong, and
@@ -278,6 +291,161 @@ private:
 bool DupCopyArm::s_sent = false;
 
 Ptr<Arm> MakeDupCopyArm() { return Create<DupCopyArm>(); }
+// #474: a test arm with its own header right after the UDP header of every
+// data packet, as Termite has (swarm-routing/Termite#95). The header: 12
+// bytes, the last 4 a hop counter every relay rewrites, so the bytes after
+// UDP differ hop by hop as Termite's do (read where a SeqTsSizeHeader is
+// expected, they give no stable (flow, seq)).
+class OwnHeader : public Header {
+public:
+    static TypeId GetTypeId() {
+        static TypeId tid = TypeId("ns3::RoutingBenchTestOwnHeader")
+                                .SetParent<Header>()
+                                .SetGroupName("RoutingBench")
+                                .AddConstructor<OwnHeader>();
+        return tid;
+    }
+    TypeId GetInstanceTypeId() const override { return GetTypeId(); }
+    uint32_t GetSerializedSize() const override { return 12; }
+    void Serialize(Buffer::Iterator i) const override {
+        i.WriteHtonU64(0);
+        i.WriteHtonU32(0xffff0000u + m_hop);
+    }
+    uint32_t Deserialize(Buffer::Iterator i) override {
+        i.ReadNtohU64();
+        m_hop = i.ReadNtohU32() - 0xffff0000u;
+        return 12;
+    }
+    void Print(std::ostream& os) const override { os << "hop=" << m_hop; }
+    uint32_t m_hop = 0;
+};
+
+// Static routing that carries that header: the source sends its data through
+// the loopback device to RouteInput, which adds the header and forwards;
+// every relay rewrites it; the destination removes it before local delivery.
+// Everything else is the inner static routing's.
+class OwnHeaderRouting : public Ipv4RoutingProtocol {
+public:
+    static TypeId GetTypeId() {
+        static TypeId tid = TypeId("ns3::RoutingBenchTestOwnHeaderRouting")
+                                .SetParent<Ipv4RoutingProtocol>()
+                                .SetGroupName("RoutingBench");
+        return tid;
+    }
+    Ptr<Ipv4StaticRouting> Inner() const { return m_inner; }
+
+    Ptr<Ipv4Route> RouteOutput(Ptr<Packet> p, const Ipv4Header& header, Ptr<NetDevice> oif,
+                               Socket::SocketErrno& err) override {
+        // A UDP socket asks before the UDP header is on the packet: every UDP
+        // send is data here (the arm sends no control traffic).
+        if (header.GetProtocol() != 17) return m_inner->RouteOutput(p, header, oif, err);
+        Ptr<Ipv4Route> loop = Create<Ipv4Route>();
+        loop->SetDestination(header.GetDestination());
+        loop->SetSource(m_ipv4->GetAddress(1, 0).GetLocal());
+        loop->SetGateway(Ipv4Address::GetLoopback());
+        loop->SetOutputDevice(m_ipv4->GetNetDevice(0));
+        err = Socket::ERROR_NOTERROR;
+        return loop;
+    }
+    bool RouteInput(Ptr<const Packet> p, const Ipv4Header& header, Ptr<const NetDevice> idev,
+                    BENCH_RI_CB(UnicastForwardCallback) ucb,
+                    BENCH_RI_CB(MulticastForwardCallback) mcb,
+                    BENCH_RI_CB(LocalDeliverCallback) lcb,
+                    BENCH_RI_CB(ErrorCallback) ecb) override {
+        const int32_t iif = m_ipv4->GetInterfaceForDevice(idev);
+        if (!IsData(p, header)) return m_inner->RouteInput(p, header, idev, ucb, mcb, lcb, ecb);
+        const bool own = iif == 0;  // our own data, from RouteOutput
+        Ptr<Packet> q = p->Copy();
+        UdpHeader udp;
+        q->RemoveHeader(udp);
+        Ipv4Header out = header;
+        if (!own && m_ipv4->IsDestinationAddress(header.GetDestination(), iif)) {
+            OwnHeader h;
+            q->RemoveHeader(h);
+            q->AddHeader(udp);
+            out.SetPayloadSize(q->GetSize());
+            lcb(q, out, static_cast<uint32_t>(iif));
+            return true;
+        }
+        // The source adds the header; every relay rewrites it (one more hop).
+        OwnHeader h;
+        if (own) {
+            // IpForward takes a TTL off for a hop no radio carried: add it back.
+            out.SetTtl(header.GetTtl() + 1);
+        } else {
+            q->RemoveHeader(h);
+            ++h.m_hop;
+        }
+        q->AddHeader(h);
+        q->AddHeader(udp);
+        out.SetPayloadSize(q->GetSize());
+        Socket::SocketErrno err;
+        Ptr<Ipv4Route> route = m_inner->RouteOutput(q, out, nullptr, err);
+        if (!route) return false;
+        ucb(route, q, out);
+        return true;
+    }
+    void NotifyInterfaceUp(uint32_t i) override { m_inner->NotifyInterfaceUp(i); }
+    void NotifyInterfaceDown(uint32_t i) override { m_inner->NotifyInterfaceDown(i); }
+    void NotifyAddAddress(uint32_t i, Ipv4InterfaceAddress a) override {
+        m_inner->NotifyAddAddress(i, a);
+    }
+    void NotifyRemoveAddress(uint32_t i, Ipv4InterfaceAddress a) override {
+        m_inner->NotifyRemoveAddress(i, a);
+    }
+    void SetIpv4(Ptr<Ipv4> ipv4) override {
+        m_ipv4 = ipv4;
+        m_inner->SetIpv4(ipv4);
+    }
+    void PrintRoutingTable(Ptr<OutputStreamWrapper> s, Time::Unit u) const override {
+        m_inner->PrintRoutingTable(s, u);
+    }
+
+private:
+    static bool IsData(Ptr<const Packet> p, const Ipv4Header& header) {
+        UdpHeader udp;
+        return header.GetProtocol() == 17 && p->PeekHeader(udp) != 0 &&
+               udp.GetDestinationPort() == 9;
+    }
+    Ptr<Ipv4> m_ipv4;
+    Ptr<Ipv4StaticRouting> m_inner = CreateObject<Ipv4StaticRouting>();
+};
+
+class OwnHeaderRoutingHelper : public Ipv4RoutingHelper {
+public:
+    OwnHeaderRoutingHelper* Copy() const override { return new OwnHeaderRoutingHelper(*this); }
+    Ptr<Ipv4RoutingProtocol> Create(Ptr<Node>) const override {
+        return CreateObject<OwnHeaderRouting>();
+    }
+};
+
+// The arm on a chain of nodes 100 m apart: host routes to every node along
+// the chain, both ways.
+class OwnHeaderArm : public Arm {
+public:
+    std::string Name() const override { return "own-header"; }
+    void InstallRouting(InternetStackHelper& internet, RunContext&) override {
+        internet.SetRoutingHelper(m_helper);
+    }
+    int64_t AssignStreams(RunContext&, int64_t) override { return 0; }
+    void AfterAddresses(RunContext& run, const Ipv4InterfaceContainer& ifs) override {
+        const uint32_t n = run.nodes.GetN();
+        for (uint32_t a = 0; a < n; ++a) {
+            Ptr<OwnHeaderRouting> r = DynamicCast<OwnHeaderRouting>(
+                run.nodes.Get(a)->GetObject<Ipv4>()->GetRoutingProtocol());
+            for (uint32_t b = 0; b < n; ++b) {
+                if (b == a || b == a + 1 || b + 1 == a) continue;
+                const uint32_t next = b > a ? a + 1 : a - 1;
+                r->Inner()->AddHostRouteTo(ifs.GetAddress(b), ifs.GetAddress(next), 1);
+            }
+        }
+    }
+
+private:
+    OwnHeaderRoutingHelper m_helper;
+};
+
+Ptr<Arm> MakeOwnHeaderArm() { return Create<OwnHeaderArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
 Ptr<Arm> MakeRingDsdvArm() { return Create<RingDsdvArm>(); }
@@ -1626,6 +1794,64 @@ private:
     }
 };
 
+// #474: an arm that carries its own header between the UDP header and the
+// application's SeqTsSizeHeader on every hop gets a ##ROUTE## row: the path
+// hook reads (flow, seq) from the source's packet tag. On a four-node chain
+// (flow 0 -> 3, every packet relayed by 1 and 2) the path is the three
+// transmitters, and the TTL-based hop mean agrees.
+class OwnHeaderRouteTest : public TestCase {
+public:
+    OwnHeaderRouteTest()
+        : TestCase("route: ##ROUTE## for an arm with its own header after UDP (#474)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("own-header")) {
+            RegisterArm("own-header", "test: static routing, its own header after UDP",
+                        &MakeOwnHeaderArm);
+        }
+        const std::string stem = "/tmp/routing-bench-own-header-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 4; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 3 1 19 2048\n");
+        const std::vector<std::vector<std::string>> runs{
+            {"--mobility=trace", "--traceFile=" + trace, "--flowsFile=" + flows, "--range=150",
+             "--time=20", "--runs=2", "--perf=0", "--protocols=own-header"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        NS_TEST_ASSERT_MSG_EQ(res[0].status, 0, "the run exits cleanly; stderr:\n" << res[0].errors);        const std::string& out = res[0].output;
+        for (const std::string seed : {"1", "2"}) {
+            const double pdr = [&out, &seed] {
+                std::istringstream in(MarkerLines(out, "##RUN## " + seed + " own-header "));
+                std::string m, s, name;
+                double v = -1.0;
+                in >> m >> s >> name >> v;
+                return v;
+            }();
+            NS_TEST_ASSERT_MSG_GT(pdr, 50.0, "seed " << seed << ": the chain delivers");
+            const std::string route = MarkerLines(out, "##ROUTE## " + seed + " own-header ");
+            NS_TEST_ASSERT_MSG_NE(route, "", "seed " << seed << ": a ##ROUTE## row");
+            std::istringstream f(route);
+            std::vector<std::string> tok;
+            for (std::string t; f >> t;) tok.push_back(t);
+            NS_TEST_ASSERT_MSG_EQ(tok.size(), 11u, "seed " << seed << ": " << route);
+            if (tok.size() != 11u) continue;
+            NS_TEST_ASSERT_MSG_EQ(tok[9], "3.0000", "seed " << seed << ": pathHopsMean " << route);
+            NS_TEST_ASSERT_MSG_EQ(tok[10], "3.0000", "seed " << seed << ": hopsMean " << route);
+            NS_TEST_ASSERT_MSG_EQ(tok[5], "0", "seed " << seed << ": every flow delivered");
+        }
+    }
+};
+
 class RoutingBenchTestSuite : public TestSuite {
 public:
     RoutingBenchTestSuite() : TestSuite("routing-bench", BENCH_TEST_TYPE_UNIT) {
@@ -1641,6 +1867,7 @@ public:
         AddTestCase(new FailuresTest, BENCH_TEST_QUICK);
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
+        AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
     }
 };
 
