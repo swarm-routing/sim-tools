@@ -2108,6 +2108,7 @@ private:
                          "--dumpFlows=" + stem + "-b.flows"}),
             with(field, {"--flows=5", "--energySource=1", "--energyJ=20"}),
             with(field, {"--flows=5", "--energyJ=20"}),
+            with(field, {"--flows=5", "--energySource=1", "--energyJ=0.5"}),
         };
         const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
         std::remove((stem + "-a.tcl").c_str());
@@ -2143,6 +2144,21 @@ private:
             // '# energy' rounds to 1 dp, ##ENERGY## to 3.
             NS_TEST_ASSERT_MSG_EQ_TOL(std::stod(on[7]), job, 0.05 + 0.0005,
                                       "the residual mean is '# energy''s");
+        }
+        // Depleted batteries (0.5 J, gone in about half a second): the energy
+        // left is floored at nothing, though the books ran past it.
+        const std::vector<std::string> dead = fields(res[4].output);
+        NS_TEST_ASSERT_MSG_EQ(dead.size(), 8u, "depleted: " << res[4].output);
+        if (dead.size() == 8u) {
+            NS_TEST_ASSERT_MSG_GT(std::stod(dead[3]), 0.5, "the books ran past the battery");
+            NS_TEST_ASSERT_MSG_GT_OR_EQ(std::stod(dead[7]), 0.0, "the residual mean is >= 0");
+        }
+        const std::string dline = MarkerLines(res[4].output, "# energy aodv ");
+        const std::size_t dmin = dline.find(" resMinJ=");
+        NS_TEST_ASSERT_MSG_NE(dmin, std::string::npos, "'# energy' has resMinJ");
+        if (dmin != std::string::npos) {
+            NS_TEST_ASSERT_MSG_GT_OR_EQ(std::stod(dline.substr(dmin + 9)), 0.0,
+                                        "no node holds less than nothing: " << dline);
         }
     }
 };

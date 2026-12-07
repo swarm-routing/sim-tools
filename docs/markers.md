@@ -370,9 +370,12 @@ its radio off, which shows in the result lines.
 
 `res_mean_j` is the mean, over the nodes, of the energy left (J, 3 dp), from
 the same accounting as `res_sd_j` (initial energy minus what the radio drew).
-With `res_sd_j` and the `##CONFIG##` key `energyJ` it gives [SUF12]'s lifetime
-per seed: `(res_mean_j - res_sd_j) / energyJ`, in %
+With a battery each node's energy left is floored at 0 (a depleted radio's
+last period can be booked past the battery), in `res_sd_j`, `res_mean_j` and
+`# energy` alike; without one the books are unchanged. With `res_sd_j` and
+the `##CONFIG##` key `energyJ` it gives [SUF12]'s lifetime per seed, in %:
+`100 * (res_mean_j - res_sd_j) / energyJ`
 ([https://doi.org/10.1016/j.ins.2012.02.024](https://doi.org/10.1016/j.ins.2012.02.024) §8.1;
-`bench_parse --get lifetime_pct --from energy`). The field is written only
+`ns3-bench-parse --get lifetime_pct --from energy`). The field is written only
 with `--energySource`, so every `##ENERGY##` line without it keeps its four
 fields: appended under contract v1, every existing cell byte-identical.

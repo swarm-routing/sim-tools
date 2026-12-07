@@ -119,8 +119,8 @@ idleCurrentA=0.0096`, and each seed's `##ENERGY##` line in the residual mean,
 so the lifetime pairs per seed:
 
 ```bash
-bench_parse --get lifetime_pct --from energy --proto aodv CELL.txt   # '<seed> <lifetime %>' per seed
-bench_parse --get energy_j --from energy --proto aodv CELL.txt       # joules spent per seed
+ns3-bench-parse --get lifetime_pct --from energy --proto aodv CELL.txt   # '<seed> <lifetime %>' per seed
+ns3-bench-parse --get energy_j --from energy --proto aodv CELL.txt       # joules spent per seed
 ```
 
 `# energy <arm>` gives the means over the seeds and `firstDeathS`, the first

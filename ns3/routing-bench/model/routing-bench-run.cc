@@ -2741,7 +2741,10 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         if (energyOn) {
             for (double c : g_energyConsumedJ) {
                 consumed += c;
-                residual.push_back(P.energyJ - c);
+                // #478: a real battery (--energySource) holds no less than
+                // nothing, while the accounting may book a depleted radio's
+                // last period past it; without one the books stay as they were.
+                residual.push_back(P.energySource ? std::max(0.0, P.energyJ - c) : P.energyJ - c);
             }
         }
         r.energyJ = consumed;
