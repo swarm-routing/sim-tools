@@ -72,6 +72,13 @@ struct Params {
     double energyJ;   // initial energy per node (J)
     double voltageV;  // supply voltage (V)
     double txCurrentA, rxCurrentA, idleCurrentA;
+    // #453: --energySource. On, every node gets an ns-3 BasicEnergySource,
+    // drained by its radio with the joules the accounting books from the five
+    // values above (BenchRadioEnergyModel, routing-bench-run.cc), so an arm
+    // that reads an EnergySource (swarm-adapter-ns3's EnergyMetricHook) sees a
+    // real battery, and a depleted radio turns off. Off (the default, and what
+    // every published number was measured under) installs nothing.
+    bool energySource = false;
     // #217: window over which "distinct next hops used for a destination" is
     // counted (s). See the path-diversity block above main().
     double pathWindowS;
