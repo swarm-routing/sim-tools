@@ -36,6 +36,7 @@
 #include "ns3/simulator.h"
 #include "ns3/stock-arms.h"
 #include "ns3/test.h"
+#include "ns3/udp-header.h"
 #include "ns3/udp-socket-factory.h"
 #include "ns3/uinteger.h"
 #include "ns3/wifi-helper.h"
@@ -52,6 +53,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -236,6 +238,46 @@ public:
     }
 };
 
+// #476: static routing, and node 0 sends one copy of its first data packet
+// again with TTL 61, so the sink gets that packet twice: once at 1 hop, once
+// at 4 (TTL-based: 64 - 61 + 1). A duplicate delivery at another hop count.
+class DupCopyArm : public Arm {
+public:
+    std::string Name() const override { return "dup-copy"; }
+    void InstallRouting(InternetStackHelper& internet, RunContext&) override {
+        internet.SetRoutingHelper(m_static);
+    }
+    int64_t AssignStreams(RunContext&, int64_t) override { return 0; }
+    void AfterAddresses(RunContext& run, const Ipv4InterfaceContainer&) override {
+        s_sent = false;
+        Ptr<Ipv4L3Protocol> l3 = run.nodes.Get(0)->GetObject<Ipv4L3Protocol>();
+        l3->TraceConnectWithoutContext("SendOutgoing", MakeBoundCallback(&DupCopyArm::Copy, l3));
+    }
+
+private:
+    static void Copy(Ptr<Ipv4L3Protocol> l3, const Ipv4Header& ip, Ptr<const Packet> p, uint32_t) {
+        UdpHeader udp;
+        if (s_sent || ip.GetProtocol() != 17 || p->PeekHeader(udp) == 0 ||
+            udp.GetDestinationPort() != 9) {
+            return;
+        }
+        s_sent = true;
+        Ipv4Header copy = ip;
+        copy.SetTtl(61);
+        Simulator::ScheduleNow(&DupCopyArm::Send, l3, copy, p->Copy());
+    }
+    static void Send(Ptr<Ipv4L3Protocol> l3, Ipv4Header ip, Ptr<Packet> p) {
+        Socket::SocketErrno err;
+        Ptr<Ipv4Route> route = l3->GetRoutingProtocol()->RouteOutput(p, ip, nullptr, err);
+        if (route) l3->SendWithHeader(p, ip, route);
+    }
+    static bool s_sent;
+    Ipv4StaticRoutingHelper m_static;
+};
+
+bool DupCopyArm::s_sent = false;
+
+Ptr<Arm> MakeDupCopyArm() { return Create<DupCopyArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
 Ptr<Arm> MakeRingDsdvArm() { return Create<RingDsdvArm>(); }
@@ -1475,6 +1517,115 @@ private:
     }
 };
 
+namespace {
+
+// The value of `key` on an arm's line `marker` for `seed` (`key=value`
+// fields), or "" when the line or the key is missing.
+std::string MarkerValue(const std::string& output, const std::string& marker, uint32_t seed,
+                        const std::string& arm, const std::string& key) {
+    const std::string line =
+        MarkerLines(output, marker + " " + std::to_string(seed) + " " + arm + " ");
+    const std::size_t at = line.find(" " + key + "=");
+    if (at == std::string::npos) return "";
+    const std::size_t from = at + key.size() + 2;
+    return line.substr(from, line.find_first_of(" \n", from) - from);
+}
+
+// The last field of an arm's ##ROUTE## line for `seed` (its hopsMean), or "".
+std::string RouteHopsMean(const std::string& output, uint32_t seed, const std::string& arm) {
+    std::string line =
+        MarkerLines(output, "##ROUTE## " + std::to_string(seed) + " " + arm + " ");
+    while (!line.empty() && line.back() == '\n') line.pop_back();
+    const std::size_t at = line.rfind(' ');
+    return at == std::string::npos ? "" : line.substr(at + 1);
+}
+
+}  // namespace
+
+// #476: ##DROPID## ends in the seed's per-delivery hop mean (hopsMean), the
+// deliveries it averages over (hopsN, duplicates included) and the duplicate
+// deliveries (hopsDup). It equals ##ROUTE##'s hopsMean where that line is
+// written, the seeds' values average to the job's '# paths ... hopsMean=' to
+// its two decimals, and a duplicate at another hop count is counted in both.
+class HopsPerSeedTest : public TestCase {
+public:
+    HopsPerSeedTest()
+        : TestCase("hops per seed: ##DROPID## hopsMean/hopsN/hopsDup for every arm, "
+                   "duplicates included (#476)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("dup-copy")) {
+            RegisterArm("dup-copy", "test: static routing, one data packet delivered twice",
+                        &MakeDupCopyArm);
+        }
+        const std::string stem = "/tmp/routing-bench-hops-" + std::to_string(getpid());
+        const std::string trace = stem + "-pair.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream pair;
+        for (int i = 0; i < 2; ++i) {
+            pair << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                 << "$node_(" << i << ") set Y_ 0.0\n"
+                 << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, pair.str());
+        WriteFile(flows, "0 1 1 19 2048\n");
+        const std::vector<std::vector<std::string>> runs{
+            {"--mobility=trace", "--traceFile=" + trace, "--flowsFile=" + flows, "--range=150",
+             "--time=20", "--runs=1", "--perf=0", "--protocols=dup-copy"},
+            {"--nNodes=8", "--time=8", "--runs=3", "--perf=0", "--protocols=aodv,olsr,dsdv"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        for (std::size_t i = 0; i < res.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+
+        // The duplicate: n deliveries, one of them the 4-hop copy.
+        const std::string& dup = res[0].output;
+        NS_TEST_ASSERT_MSG_EQ(MarkerValue(dup, "##DROPID##", 1, "dup-copy", "hopsDup"), "1",
+                              "one duplicate delivery: " << MarkerLines(dup, "##DROPID##"));
+        const std::string nTok = MarkerValue(dup, "##DROPID##", 1, "dup-copy", "hopsN");
+        NS_TEST_ASSERT_MSG_NE(nTok, "", "hopsN is written");
+        const long long n = nTok.empty() ? 0 : std::stoll(nTok);
+        NS_TEST_ASSERT_MSG_GT(n, 10, "the pair delivers");
+        std::ostringstream want;
+        want << std::fixed << std::setprecision(4)
+             << (n ? static_cast<double>((n - 1) * 1 + 4) / static_cast<double>(n) : 0.0);
+        NS_TEST_ASSERT_MSG_EQ(MarkerValue(dup, "##DROPID##", 1, "dup-copy", "hopsMean"),
+                              want.str(), "the copy's 4 hops count in the mean");
+        NS_TEST_ASSERT_MSG_EQ(RouteHopsMean(dup, 1, "dup-copy"), want.str(),
+                              "##ROUTE## prints the same hopsMean");
+
+        // Stock arms: equal to ##ROUTE##, and the job mean to '# paths'.
+        const std::string& out = res[1].output;
+        for (const std::string arm : {"aodv", "olsr", "dsdv"}) {
+            double sum = 0.0;
+            for (uint32_t s = 1; s <= 3; ++s) {
+                const std::string v = MarkerValue(out, "##DROPID##", s, arm, "hopsMean");
+                NS_TEST_ASSERT_MSG_NE(v, "", arm << " seed " << s << ": hopsMean is written");
+                NS_TEST_ASSERT_MSG_NE(MarkerValue(out, "##DROPID##", s, arm, "hopsDup"), "",
+                                      arm << " seed " << s << ": hopsDup is written");
+                const std::string route = RouteHopsMean(out, s, arm);
+                if (!route.empty()) {
+                    NS_TEST_ASSERT_MSG_EQ(v, route, arm << " seed " << s << ": = ##ROUTE##");
+                }
+                sum += v.empty() ? 0.0 : std::stod(v);
+            }
+            const std::string line = MarkerLines(out, "# paths " + arm + " ");
+            const std::size_t at = line.find(" hopsMean=");
+            NS_TEST_ASSERT_MSG_NE(at, std::string::npos, arm << ": '# paths' has hopsMean");
+            const double job = at == std::string::npos ? -1.0 : std::stod(line.substr(at + 10));
+            // '# paths' rounds the mean to 2 decimals, the seeds to 4.
+            NS_TEST_ASSERT_MSG_EQ_TOL(sum / 3.0, job, 0.005 + 0.00005,
+                                      arm << ": the seeds average to '# paths' hopsMean");
+        }
+    }
+};
+
 class RoutingBenchTestSuite : public TestSuite {
 public:
     RoutingBenchTestSuite() : TestSuite("routing-bench", BENCH_TEST_TYPE_UNIT) {
@@ -1489,6 +1640,7 @@ public:
         AddTestCase(new LivelockWatchTest, BENCH_TEST_QUICK);
         AddTestCase(new FailuresTest, BENCH_TEST_QUICK);
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
+        AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
     }
 };
 

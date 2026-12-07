@@ -79,7 +79,7 @@ flag or a condition, absent rather than zero when they do not apply):
 
 | Marker | Fields | When |
 |--------|--------|------|
-| `##DROPID##` | `<seed> <arm> key=value ...` | UDP runs |
+| `##DROPID##` | `<seed> <arm> key=value ...`, ending in `hopsMean= hopsN= [hopsDup=]` (below) | UDP runs |
 | `##REINJ##` | `<seed> <arm> key=value ...` | arms whose measurement keeps the re-injection books |
 | `##DIAG##` | `<seed> <arm> attack key=value ...` | `--blackhole`/`--grayhole` (below) |
 | `##RUN##` | `<seed> <arm> pdr delay delay99 thrput nrl jitter off50 off90 nrl_bytes` | always; positional, the row pairing uses |
@@ -115,6 +115,44 @@ spends control packets to find its routes (#351):
   `hopRx` exceeds `hopTx` or a cause is below -100 %. PDR still reads as
   for any arm; the other causes count events on every copy, so read them
   with care.
+
+## `##DROPID##`: the per-delivery hop mean of each seed (`hopsMean`)
+
+Every `##DROPID##` line (every arm and seed of a UDP run) ends in the seed's
+hop count over delivered data (sim-tools#476):
+
+```
+##DROPID## <seed> <arm> hopTx=... ... hopsMean=<mean> hopsN=<n> [hopsDup=<n>]
+##DROPID## 2 aodv hopTx=... unackedRx=0 pqSilent=75 pqEcb=1201 hopsMean=1.5392 hopsN=612 hopsDup=0
+```
+
+| Key | Meaning |
+|-----|---------|
+| `hopsMean` | mean hop count over every data delivery at a sink (IP `LocalDeliver`), duplicate copies included, from the delivered packet's IP TTL (802.11s: the mesh hops), 4 decimals; `0.0000` when nothing was delivered. The same value, in the same format, as the last column of `##ROUTE##` (#217), so where that line is written the two are equal |
+| `hopsN` | the deliveries `hopsMean` averages over (duplicates included) |
+| `hopsDup` | of those, the deliveries of a `(flow, seq)` delivered before (#386's duplicate copies); only when every delivery of the seed was identified by `(flow, seq)` (UDP with the application's `SeqTsSizeHeader` right after the UDP header at the sink), absent otherwise (absence, not zero: #382) |
+
+The seeds' `hopsMean` average to the job mean `# paths <arm> ... hopsMean=`,
+which rounds to 2 decimals. `hopsMean` is a per-*delivery* mean: an arm that
+delivers a second copy of a packet at another hop count pulls it towards the
+copy. The per-*packet* mean needs each packet's hop count (`##COMMON##` keeps
+one per `(flow, seq)`, the last delivery's); `hopsDup` says how many
+deliveries separate the two (`hopsN - hopsDup` packets).
+
+Unlike `##ROUTE##`, these keys do not need the path hook to recognise the
+arm's data on every hop, so they are written whether or not `##ROUTE##` is
+(an arm that forwards its data with its own header after UDP, and removes it
+before the sink, has these keys but no `##ROUTE##` row). Read them through
+the reader:
+
+```bash
+python3 python/ns3_tool/bench_parse.py --get hopsMean --from dropid --proto termite CELL   # "<seed> <value>" per seed
+```
+
+They are appended at the end of the line under contract v1 (golden rule
+11): `##DROPID##` is free-form in `benchmarks`' `schemas/markers/v1.json`, no
+existing key changes meaning, every other line is byte-identical, and TCP runs
+(no `##DROPID##`) are unchanged.
 
 ## `##PERF##`: what one run cost
 
