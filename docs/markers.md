@@ -330,3 +330,30 @@ All of this is appended under contract v1, not a version bump (golden rule
 11): the keys, the `##DROPID##` field and the `# drops` cause exist only on an
 attacked run, no existing field changes meaning, and `overlap`'s new term is
 zero on every other run.
+
+## `##CONFIG##`: the battery (`--energySource`)
+
+A run with `--energySource` (#453;
+[`ns3/routing-bench/README.md`](../ns3/routing-bench/README.md) "A battery an
+arm reads") gives every node an ns-3 `BasicEnergySource`, which the energy
+markers do not read: `##ENERGY##`, `##AIR##` and `# energy` stay the
+harness's accounting (#209). It names the battery with six keys, appended to
+the end of the first `##CONFIG##` line, after any attacker keys:
+
+```
+##CONFIG## scenario=- nNodes=20 ... protocols=aodv isolateArms=1 energySource=1 energyJ=20 voltageV=3 txCurrentA=0.38 rxCurrentA=0.313 idleCurrentA=0.273
+```
+
+| Key | Meaning |
+|-----|---------|
+| `energySource` | `1`: every node has a source |
+| `energyJ` | each source's initial energy (J), `--energyJ` |
+| `voltageV` | its supply voltage (V), `--voltageV` |
+| `txCurrentA`, `rxCurrentA`, `idleCurrentA` | the radio currents (A) it is drained with, `--txCurrentA`, `--rxCurrentA`, `--idleCurrentA` (also CCA-busy and switching) |
+
+The keys are printed only with `--energySource`. Without it nothing is
+installed and every line is byte-identical to the harness before #453: an
+appended field under contract v1, not a version bump (golden rule 11). With
+it, until a source depletes every line but `##CONFIG##` and `##PERF##` is
+the run's without it; a source that reaches its low-battery threshold turns
+its radio off, which shows in the result lines.

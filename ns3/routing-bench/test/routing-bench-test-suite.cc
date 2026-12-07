@@ -17,6 +17,8 @@
 #include "ns3/aodv-helper.h"
 #include "ns3/aodv-routing-protocol.h"
 #include "ns3/boolean.h"
+#include "ns3/energy-source-container.h"
+#include "ns3/energy-source.h"
 #include "ns3/failure-schedule.h"
 #include "ns3/header.h"
 #include "ns3/icmp-error-guard-helper.h"
@@ -64,6 +66,13 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+// EnergySource and EnergySourceContainer moved into ns3::energy in ns-3.41:
+// named unqualified, they resolve on either side of the move.
+namespace ns3 {
+namespace energy {}
+}  // namespace ns3
+using namespace ns3::energy;
 
 // TestSuite/TestCase enums became scoped (enum class) in ns-3.42 and the
 // unscoped aliases were removed in ns-3.47 (the oracle module's pattern).
@@ -445,7 +454,47 @@ private:
     OwnHeaderRoutingHelper m_helper;
 };
 
+// #453: the own-header chain, reading each node's battery the way
+// swarm-adapter-ns3's EnergyMetricHook does: the node's first EnergySource,
+// through its "RemainingEnergy" trace (never GetRemainingEnergy(), which
+// updates the source). EmitDiagnostics prints, per node, whether a source was
+// found and the last fraction it reported.
+class EnergyProbeArm : public OwnHeaderArm {
+public:
+    std::string Name() const override { return "energy-probe"; }
+    void AfterStack(RunContext& run) override {
+        const uint32_t n = run.nodes.GetN();
+        m_initialJ.assign(n, 0.0);
+        m_remainingJ.assign(n, std::nan(""));
+        for (uint32_t i = 0; i < n; ++i) {
+            Ptr<EnergySourceContainer> c = run.nodes.Get(i)->GetObject<EnergySourceContainer>();
+            if (!c || c->GetN() == 0) continue;
+            Ptr<EnergySource> s = c->Get(0);
+            m_initialJ[i] = s->GetInitialEnergy();
+            s->TraceConnectWithoutContext(
+                "RemainingEnergy",
+                Callback<void, double, double>(
+                    [this, i](double, double now) { m_remainingJ[i] = now; }));
+        }
+    }
+    void EmitDiagnostics(RunContext& run, const Measurement&, double, std::ostream& out) override {
+        for (uint32_t i = 0; i < m_initialJ.size(); ++i) {
+            std::ostringstream line;
+            line << "# energy-probe " << run.seed << " node=" << i
+                 << " source=" << (m_initialJ[i] > 0.0 ? 1 : 0) << std::setprecision(12)
+                 << " fraction=" << m_remainingJ[i] / m_initialJ[i] << " harness="
+                 << (run.residualEnergy ? run.residualEnergy(i) : -1.0) << '\n';
+            out << line.str();
+        }
+    }
+
+private:
+    std::vector<double> m_initialJ;
+    std::vector<double> m_remainingJ;
+};
+
 Ptr<Arm> MakeOwnHeaderArm() { return Create<OwnHeaderArm>(); }
+Ptr<Arm> MakeEnergyProbeArm() { return Create<EnergyProbeArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
 Ptr<Arm> MakeRingDsdvArm() { return Create<RingDsdvArm>(); }
@@ -1852,6 +1901,147 @@ private:
     }
 };
 
+namespace {
+
+// The `key` field of every `# energy-probe <seed>` line, in node order.
+std::vector<std::string> ProbeValues(const std::string& output, uint32_t seed,
+                                     const std::string& key) {
+    std::istringstream in(MarkerLines(output, "# energy-probe " + std::to_string(seed) + " "));
+    std::vector<std::string> values;
+    for (std::string line; std::getline(in, line);) {
+        const std::size_t at = line.find(" " + key + "=");
+        if (at == std::string::npos) continue;
+        const std::size_t from = at + key.size() + 2;
+        values.push_back(line.substr(from, line.find(' ', from) - from));
+    }
+    return values;
+}
+
+// Column `col` (0-based, after "##RUN##") of an arm's ##RUN## row for `seed`.
+double RunField(const std::string& output, uint32_t seed, const std::string& arm, int col) {
+    std::istringstream in(MarkerLines(output, "##RUN## " + std::to_string(seed) + " " + arm + " "));
+    std::string m;
+    in >> m;
+    std::string tok;
+    for (int i = 0; i <= col && in >> tok; ++i) {
+    }
+    return tok.empty() ? -1.0 : std::stod(tok);
+}
+
+}  // namespace
+
+// #453: --energySource gives every node an ns-3 EnergySource an arm can read,
+// a battery the arm sees fall below full; without it no node has one. Until a
+// source depletes the run is the run without it (the stock arms' rows and the
+// energy markers byte-identical, only ##CONFIG## and ##PERF## differ); a
+// battery that depletes mid-run turns the radios off and costs delivery; the
+// option is refused without an initial energy.
+class EnergySourceTest : public TestCase {
+public:
+    EnergySourceTest()
+        : TestCase("energy: --energySource installs a battery an arm reads (#453)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("energy-probe")) {
+            RegisterArm("energy-probe", "test: the own-header chain, reading each node's battery",
+                        &MakeEnergyProbeArm);
+        }
+        const std::string stem = "/tmp/routing-bench-energy-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 4; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 3 1 19 2048\n");
+        const std::vector<std::string> probe{"--mobility=trace",      "--traceFile=" + trace,
+                                             "--flowsFile=" + flows,  "--range=150",
+                                             "--time=20",             "--runs=1",
+                                             "--perf=0",              "--protocols=energy-probe"};
+        const std::vector<std::string> stock{"--nNodes=8", "--time=8", "--runs=2", "--perf=0",
+                                             "--protocols=aodv,olsr,dsdv"};
+        auto with = [](std::vector<std::string> v, const std::vector<std::string>& more) {
+            v.insert(v.end(), more.begin(), more.end());
+            return v;
+        };
+        const std::vector<std::vector<std::string>> runs{
+            with(probe, {"--energySource=1"}),
+            probe,
+            with(probe, {"--energySource=1", "--energyJ=10"}),
+            with(probe, {"--energySource=1", "--energyJ=0"}),
+            with(stock, {"--energySource=1"}),
+            stock,
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        for (std::size_t i : {0, 1, 2, 4, 5}) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+
+        // On: every node has a source, and its arm reads a fraction below 1.
+        const std::vector<std::string> on = ProbeValues(res[0].output, 1, "fraction");
+        NS_TEST_ASSERT_MSG_EQ(on.size(), 4u, "one probe line per node:\n" << res[0].output);
+        for (std::size_t i = 0; i < on.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(ProbeValues(res[0].output, 1, "source")[i], "1",
+                                  "node " << i << " has a source");
+            const double f = std::stod(on[i]);
+            NS_TEST_ASSERT_MSG_EQ(std::isnan(f), false, "node " << i << ": not NaN");
+            NS_TEST_ASSERT_MSG_GT(f, 0.9, "node " << i << ": 5000 J lasts the run");
+            NS_TEST_ASSERT_MSG_LT(f, 1.0, "node " << i << ": the radio drew from it");
+            // The source drains what the accounting books, ahead of it by at
+            // most the span the PHY has not logged yet (< 1 s idle of 5000 J).
+            const double h = std::stod(ProbeValues(res[0].output, 1, "harness")[i]);
+            NS_TEST_ASSERT_MSG_LT_OR_EQ(f, h + 1e-12, "node " << i << ": never behind the books");
+            NS_TEST_ASSERT_MSG_GT(f, h - 2e-4, "node " << i << ": the battery is the accounting's");
+        }
+        NS_TEST_ASSERT_MSG_NE(MarkerLines(res[0].output, "##CONFIG## scenario=")
+                                  .find(" energySource=1 energyJ=5000 voltageV=3 txCurrentA=0.38 "
+                                        "rxCurrentA=0.313 idleCurrentA=0.273\n"),
+                              std::string::npos, "##CONFIG## names the battery");
+
+        // Off: no source, and the same rows.
+        for (const std::string& s : ProbeValues(res[1].output, 1, "source")) {
+            NS_TEST_ASSERT_MSG_EQ(s, "0", "no source without --energySource");
+        }
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[1].output, "##CONFIG## scenario=").find("energySource"),
+                              std::string::npos, "##CONFIG## unchanged without it");
+        for (const char* m : {"##RUN## ", "##ENERGY## ", "##AIR## ", "##ROUTE## "}) {
+            NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[0].output, m), MarkerLines(res[1].output, m),
+                                  m << "identical while no battery depletes");
+        }
+        for (const std::string arm : {"aodv", "olsr", "dsdv"}) {
+            NS_TEST_ASSERT_MSG_EQ(ArmRows(res[4].output, arm), ArmRows(res[5].output, arm),
+                                  arm << ": rows identical with and without --energySource");
+        }
+        for (const char* m : {"##ENERGY## ", "##AIR## ", "##DROPID## "}) {
+            NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[4].output, m), MarkerLines(res[5].output, m),
+                                  m << "stock arms identical with and without --energySource");
+        }
+
+        // Depleted: 10 J at ~0.8 W reaches the 10% threshold near 11 s of the
+        // 20 s run; the radios turn off, the arm reads the floor, and the
+        // chain delivers less than with a battery that lasts.
+        for (const std::string& v : ProbeValues(res[2].output, 1, "fraction")) {
+            NS_TEST_ASSERT_MSG_LT(std::stod(v), 0.11,
+                                  "a depleted battery reads its floor:\n"
+                                      << MarkerLines(res[2].output, "# energy"));
+        }
+        NS_TEST_ASSERT_MSG_LT(RunField(res[2].output, 1, "energy-probe", 2),
+                              RunField(res[1].output, 1, "energy-probe", 2) - 20.0,
+                              "a depleted chain delivers less");
+
+        // Refused without an initial energy.
+        NS_TEST_ASSERT_MSG_NE(res[3].status, 0, "--energySource with --energyJ=0 is refused");
+    }
+};
+
 class RoutingBenchTestSuite : public TestSuite {
 public:
     RoutingBenchTestSuite() : TestSuite("routing-bench", BENCH_TEST_TYPE_UNIT) {
@@ -1868,6 +2058,7 @@ public:
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
+        AddTestCase(new EnergySourceTest, BENCH_TEST_QUICK);
     }
 };
 

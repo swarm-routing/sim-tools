@@ -9,6 +9,9 @@
  * is routing-bench-internal.h.
  */
 #include "ns3/core-module.h"
+#include "ns3/basic-energy-source-helper.h"
+#include "ns3/device-energy-model.h"
+#include "ns3/energy-source.h"
 #include "ns3/network-module.h"
 #include "ns3/mobility-module.h"
 #include "ns3/wifi-module.h"
@@ -968,6 +971,165 @@ double g_energyInitJ = 0.0;             // this run's --energyJ
 double g_energyVoltV = 0.0;
 double g_energyTxA = 0.0, g_energyRxA = 0.0, g_energyIdleA = 0.0;
 
+// --- the battery of --energySource (#453) ------------------------------------
+// The device energy model behind each node's BasicEnergySource. Not ns-3's
+// WifiRadioEnergyModel, for two reasons: the #256 event leak above, and
+// NS3-006 (sim-tools#480: on ns-3.49 its own switch-to-off event turns the
+// model OFF before the source depletes, so the source stops draining and the
+// radio never turns off). This one draws what the accounting books: at the
+// end of each PHY state period OnPhyState hands it that period's joules (the
+// same sum(duration x I(state) x V)), and whenever the source updates (at
+// once after those periods, and on the source's own periodic update, ns-3's
+// 1 s) the model asks for the joules booked so far that the source has not
+// given yet, as an average current over the time since its last update. The
+// PHY logs an idle or CCA-busy period only when it ends, so the time after
+// the last logged period is drawn at the current of the PHY's state now, and
+// what was drawn ahead is netted out once the periods are logged: a node
+// left idle with no neighbour still drains. The source thus runs at most one
+// unlogged span ahead of the accounting's residual, never behind it. A
+// millionth of the battery is never drawn (the source refuses a draw beyond
+// what it holds, and rounding must not ask for one). When the source reaches
+// its low-battery threshold the model turns the radio off
+// (WifiPhy::SetOffMode, at once or, mid-transmission, when it ends:
+// TurnOffIfDepleted); an OFF radio draws nothing.
+}  // namespace routing_bench_detail
+// DeviceEnergyModel and EnergySource moved into ns3::energy in ns-3.41: named
+// unqualified, they resolve on either side of the move.
+namespace ns3 {
+namespace energy {}
+}  // namespace ns3
+namespace routing_bench_detail {
+using namespace ns3::energy;
+
+/// The accounting's current in each PHY state (#209): CcaBusy and Switching
+/// draw the idle current; SLEEP and OFF draw nothing (unreachable under
+/// AdhocWifiMac but for a depleted radio, which --energySource turns off).
+double StateCurrentA(WifiPhyState state) {
+    switch (state) {
+        case WifiPhyState::TX:
+            return g_energyTxA;
+        case WifiPhyState::RX:
+            return g_energyRxA;
+        case WifiPhyState::IDLE:
+        case WifiPhyState::CCA_BUSY:
+        case WifiPhyState::SWITCHING:
+            return g_energyIdleA;
+        default:
+            return 0.0;
+    }
+}
+
+class BenchRadioEnergyModel : public DeviceEnergyModel {
+public:
+    static TypeId GetTypeId() {
+        static TypeId tid = TypeId("ns3::RoutingBenchRadioEnergyModel")
+                                .SetParent<DeviceEnergyModel>()
+                                .SetGroupName("RoutingBench");
+        return tid;
+    }
+    void Attach(Ptr<EnergySource> source, Ptr<WifiPhy> phy) {
+        m_phy = phy;
+        source->AppendDeviceEnergyModel(this);
+        SetEnergySource(source);
+        source->TraceConnectWithoutContext(
+            "RemainingEnergy", MakeCallback(&BenchRadioEnergyModel::NotifyRemaining, this));
+    }
+    void SetEnergySource(Ptr<EnergySource> source) override {
+        m_source = source;
+        m_initialJ = source->GetInitialEnergy();
+        m_sourceLeftJ = m_initialJ;
+    }
+    /// Book `joules` for a PHY state period ending at `end`, and update the
+    /// source once the event that logged it is done (ScheduleNow: the same
+    /// instant, out of the PHY's transition; a transition can log two
+    /// periods, an idle and a CCA-busy one, and they update the source once).
+    void Book(double joules, Time end) {
+        if (!m_source) return;
+        m_bookedJ += joules;
+        if (end > m_bookedUntil) m_bookedUntil = end;
+        if (!m_updateScheduled) {
+            m_updateScheduled = true;
+            Simulator::ScheduleNow(&BenchRadioEnergyModel::Update, this);
+        }
+    }
+    double GetTotalEnergyConsumption() const override { return m_initialJ - m_sourceLeftJ; }
+    void ChangeState(int) override {}
+    // Out of the source's update, which is running.
+    void HandleEnergyDepletion() override {
+        m_depleted = true;
+        Simulator::ScheduleNow(&BenchRadioEnergyModel::TurnOffIfDepleted, this);
+    }
+    void HandleEnergyRecharged() override {}
+    void HandleEnergyChanged() override {}
+
+protected:
+    void DoDispose() override {
+        m_source = nullptr;
+        m_phy = nullptr;
+        DeviceEnergyModel::DoDispose();
+    }
+
+private:
+    void Update() {
+        m_updateScheduled = false;
+        m_source->UpdateEnergySource();
+    }
+    void NotifyRemaining(double, double nowJ) { m_sourceLeftJ = nowJ; }
+    // A depleted source turns the radio off, but never mid-transmission: on
+    // ns-3.49, WifiPhy::SetOffMode during a transmission leaves the frame
+    // exchange's end-of-TX event a null MPDU (NS3-007, sim-tools#481). A
+    // transmitting radio turns off when its transmission ends (one event,
+    // after the frame exchange's own, which was scheduled first).
+    void TurnOffIfDepleted() {
+        if (!m_depleted || m_off || !m_phy) return;
+        if (m_phy->IsStateTx()) {
+            if (!m_offScheduled) {
+                m_offScheduled = true;
+                Simulator::Schedule(m_phy->GetDelayUntilIdle(),
+                                    &BenchRadioEnergyModel::RetryTurnOff, this);
+            }
+            return;
+        }
+        m_off = true;
+        m_phy->SetOffMode();
+    }
+    void RetryTurnOff() {
+        m_offScheduled = false;
+        TurnOffIfDepleted();
+    }
+    // The source asks once per update, for the span since its last one: the
+    // joules booked (and, past the last logged period, drawn at the current
+    // of the PHY's state now) that it has not given yet, as a current.
+    double DoGetCurrentA() const override {
+        const Time now = Simulator::Now();
+        const double span = (now - m_lastUpdate).GetSeconds();
+        m_lastUpdate = now;
+        if (span <= 0.0 || !m_source) return 0.0;
+        double dueJ = m_bookedJ;
+        if (now > m_bookedUntil && m_phy) {
+            dueJ += StateCurrentA(m_phy->GetState()->GetState()) * m_source->GetSupplyVoltage() *
+                    (now - m_bookedUntil).GetSeconds();
+        }
+        const double drawJ = std::min(dueJ - (m_initialJ - m_sourceLeftJ),
+                                      m_sourceLeftJ - 1e-6 * m_initialJ);
+        if (drawJ <= 0.0) return 0.0;
+        return drawJ / (m_source->GetSupplyVoltage() * span);
+    }
+    Ptr<EnergySource> m_source;
+    Ptr<WifiPhy> m_phy;
+    double m_initialJ = 0.0;
+    double m_sourceLeftJ = 0.0;  // the source's remaining energy, from its trace
+    double m_bookedJ = 0.0;      // the accounting's joules for this radio
+    Time m_bookedUntil = Seconds(0);
+    mutable Time m_lastUpdate = Seconds(0);
+    bool m_updateScheduled = false;
+    bool m_depleted = false;
+    bool m_off = false;
+    bool m_offScheduled = false;
+};
+
+std::vector<Ptr<BenchRadioEnergyModel>> g_energyModels;  // per radio; empty when off
+
 // #308 phase 2 step 3: channel-occupancy totals, summed over nodes (seconds).
 //
 // Step 2 measured the deficit as 36% extra path length and 64% extra cost per
@@ -994,7 +1156,7 @@ double ResidualEnergyFraction(uint32_t node) {
     return left < 0.0 ? 0.0 : left;
 }
 
-void OnPhyState(uint32_t node, Time, Time duration, WifiPhyState state) {
+void OnPhyState(uint32_t node, Time start, Time duration, WifiPhyState state) {
     switch (state) {
         case WifiPhyState::TX:
             g_airTxS += duration.GetSeconds();
@@ -1008,30 +1170,15 @@ void OnPhyState(uint32_t node, Time, Time duration, WifiPhyState state) {
         default:
             break;
     }
-    double currentA;
-    switch (state) {
-        case WifiPhyState::TX:
-            currentA = g_energyTxA;
-            break;
-        case WifiPhyState::RX:
-            currentA = g_energyRxA;
-            break;
-        // CcaBusy and Switching draw the idle current — the same tie the
-        // helper-based install kept (see the --idleCurrentA note below).
-        case WifiPhyState::IDLE:
-        case WifiPhyState::CCA_BUSY:
-        case WifiPhyState::SWITCHING:
-            currentA = g_energyIdleA;
-            break;
-        // SLEEP/OFF: unreachable under AdhocWifiMac (no power save, and
-        // nothing turns a PHY off any more — that was the leaking event's
-        // job). Zero draw if a future config ever reaches them.
-        default:
-            currentA = 0.0;
-            break;
-    }
+    // CcaBusy and Switching draw the idle current — the same tie the
+    // helper-based install kept (see the --idleCurrentA note below); SLEEP
+    // and OFF draw nothing (StateCurrentA).
+    const double currentA = StateCurrentA(state);
     double& consumed = g_energyConsumedJ[node];
-    consumed += duration.GetSeconds() * currentA * g_energyVoltV;
+    const double bookedJ = duration.GetSeconds() * currentA * g_energyVoltV;
+    consumed += bookedJ;
+    // #453: the same joules from the node's battery, with --energySource.
+    if (node < g_energyModels.size()) g_energyModels[node]->Book(bookedJ, start + duration);
     if (g_firstDeathS < 0.0 && g_energyInitJ - consumed <= 0.10 * g_energyInitJ) {
         g_firstDeathS = Simulator::Now().GetSeconds();
     }
@@ -1781,6 +1928,32 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                 w->GetPhy()->GetState()->TraceConnectWithoutContext(
                     "State", MakeBoundCallback(&OnPhyState, i));
             }
+        }
+    }
+    // #453: --energySource gives every node ns-3's own battery, a
+    // BasicEnergySource from --energyJ and --voltageV, aggregated to the node
+    // in an EnergySourceContainer (where swarm-adapter-ns3's EnergyMetricHook
+    // finds it), drained by a BenchRadioEnergyModel on its radio with exactly
+    // the joules the accounting above books (see that class). At the source's
+    // low-battery threshold (10%, the accounting's first-death threshold) the
+    // radio turns off. It draws no random stream and changes no protocol
+    // state, so until a source depletes every row is the run's without it.
+    g_energyModels.assign(energyOn && P.energySource ? radios.GetN() : 0, nullptr);
+    if (energyOn && P.energySource) {
+        BasicEnergySourceHelper source;
+        source.Set("BasicEnergySourceInitialEnergyJ", DoubleValue(P.energyJ));
+        source.Set("BasicEnergySupplyVoltageV", DoubleValue(P.voltageV));
+        // `auto`: EnergySourceContainer moved into ns3::energy in ns-3.41.
+        const auto sources = source.Install(nodes);
+        for (uint32_t i = 0; i < radios.GetN(); ++i) {
+            Ptr<NetDevice> d = radios.Get(i);
+            uint32_t k = 0;
+            while (k < nodes.GetN() && nodes.Get(k) != d->GetNode()) ++k;
+            NS_ABORT_MSG_UNLESS(k < nodes.GetN(), "--energySource: radio " << i << " has no node");
+            Ptr<WifiNetDevice> w = d->GetObject<WifiNetDevice>();
+            NS_ABORT_MSG_UNLESS(w && w->GetPhy(), "--energySource: radio " << i << " is not Wi-Fi");
+            g_energyModels[i] = CreateObject<BenchRadioEnergyModel>();
+            g_energyModels[i]->Attach(sources.Get(k), w->GetPhy());
         }
     }
 
@@ -3239,6 +3412,7 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
 
     // ns3-tools#91: read before Destroy, which resets the count.
     r.events = Simulator::GetEventCount();
+    g_energyModels.clear();  // #453: the run's batteries go with its nodes
     Simulator::Destroy();
     return r;
 }

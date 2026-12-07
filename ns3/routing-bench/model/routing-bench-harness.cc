@@ -417,6 +417,17 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
                  "Radio idle current (A); also applied to the "
                  "CCA-busy and switching states",
                  idleCurrentA);
+    // #453: a real battery for the arms that read one (default off).
+    bool energySource = false;
+    cmd.AddValue("energySource",
+                 "Install an ns-3 BasicEnergySource per node (--energyJ, "
+                 "--voltageV), drained by its radio with the joules the energy "
+                 "accounting books from the --*CurrentA values, so an arm that reads "
+                 "an EnergySource (swarm-core's energy port through EnergyMetricHook) "
+                 "sees a real battery; a radio turns off when its source reaches "
+                 "ns-3's 10% low-battery threshold. Needs --energyJ > 0; the values "
+                 "go on ##CONFIG##. Default 0: no source installed",
+                 energySource);
     // #217: the window over which concurrently-used next hops are counted.
     // Carried into the CSV (path_div_window_s) because it defines what the
     // diversity number means — see the path-diversity block above main().
@@ -704,6 +715,9 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
     P.txCurrentA = txCurrentA;
     P.rxCurrentA = rxCurrentA;
     P.idleCurrentA = idleCurrentA;
+    NS_ABORT_MSG_IF(energySource && energyJ <= 0.0,
+                    "--energySource needs --energyJ > 0: the source starts with --energyJ (#453)");
+    P.energySource = energySource;
     P.pathWindowS = pathWindowS > 0.0 ? pathWindowS : kDefaultPathWindowS;
     // #639: a replayed scene. The trace names its nodes, so it sets nNodes
     // (an explicit, different --nNodes is refused); the flow file is checked
@@ -923,6 +937,13 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
     }
     // sim-tools#127: appended, and only with an attacker, likewise.
     std::cout << bench::AttackerConfigKeys(P.attackers);
+    // #453: appended, and only with --energySource, likewise: the battery the
+    // arms read, as ns-3's BasicEnergySource and WifiRadioEnergyModel got it.
+    if (P.energySource) {
+        std::cout << " energySource=1 energyJ=" << P.energyJ << " voltageV=" << P.voltageV
+                  << " txCurrentA=" << P.txCurrentA << " rxCurrentA=" << P.rxCurrentA
+                  << " idleCurrentA=" << P.idleCurrentA;
+    }
     std::cout << '\n';
     // Module-level ##CONFIG## lines (AntHocNet's attributes at their effective
     // values), then those of each listed arm (the oracle's recompute cadence
