@@ -22,7 +22,8 @@ and `--workflow FILE` (default: the plan's `workflow`, else
 benchmark-cell.yml): the repository's thin caller of the reusable cell, and
 `--dispatcher gh|rest` (default $NS3_CAMPAIGN_DISPATCHER, else gh): `gh api`,
 or the same calls through urllib with GH_TOKEN/GITHUB_TOKEN for a session
-that may not run gh (`rest_api`, #435; campaign.py's docstring). State
+that may not run gh (`rest_api`, #435; campaign.py's docstring). `plan` takes
+`--dispatcher` too, as campaign.py's does, without effect (NST-003). State
 (pins, dispatch date, the label -> run id log `runs.tsv`, downloaded
 artifacts) lives in `--work`, default .campaign/<generation>/, so `dispatch`
 is resumable: it dispatches until the cap and exits, and is re-run until every
@@ -1591,8 +1592,12 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("plan")
         s.add_argument("--arm", help="only this arm's jobs")
-        if name in ("dispatch", "status", "collect"):
+        # NST-003 (#488): wherever campaign.py's parser takes it, so one
+        # command line serves both kinds of plan; `plan` reaches no GitHub
+        # API here and accepts it without effect.
+        if name in ("plan", "dispatch", "status", "collect"):
             add_dispatcher(s)
+        if name in ("dispatch", "status", "collect"):
             s.add_argument("--work", help="state directory (default .campaign/<generation>)")
             s.add_argument(
                 "--repo",
