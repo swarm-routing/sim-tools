@@ -641,9 +641,12 @@ void CountReinjL3Drop(const Ipv4Header& ip, Ptr<const Packet> p, Ipv4L3Protocol:
 // i.e. before the adapter's own (NotifyInterfaceUp), so a MAC drop's Mac state
 // is always overwritten by the re-injection the same drop triggers. Identity is
 // the (flow, seq) key every other per-packet book uses (see #386 above), so the
-// copies a re-injection duplicates share one fate. Gated on g_fateOn, set by an
-// arm that asks for the book (Measurement::TrackPacketFate: the adaptive arms,
-// UDP only): the other arms never parse anything here and stay byte-identical.
+// copies a re-injection duplicates share one fate. g_fateOn is set by an arm
+// that asks for the book (Measurement::TrackPacketFate: the adaptive arms, UDP
+// only): for it the partition replaces the event books' causes. sim-tools#475:
+// the book itself (g_fateBook) is kept for every UDP arm, read-only, so every
+// arm's ##DROPID## carries the partition; an arm that did not ask keeps every
+// other field as before and gets the partition appended at the end.
 // sim-tools#127: a packet an attacker dropped reads Attack.
 enum class Fate : uint8_t { Tx, AtNode, Mac, Route, Ttl, Other, Attack };
 struct FateInfo {
@@ -651,6 +654,7 @@ struct FateInfo {
     uint32_t recovered = 0;  // Mac/ArpReinject events on this key
 };
 bool g_fateOn = false;
+bool g_fateBook = false;  // sim-tools#475: the book is kept (g_fateOn, or UDP)
 std::map<std::pair<Address, uint32_t>, FateInfo> g_fate;
 uint64_t g_fateRecovered = 0;  // recovered loss events (data re-injections)
 
@@ -717,7 +721,7 @@ void CountDataHopTx(Ptr<const Packet> p, Ptr<Ipv4> ipv4, uint32_t iface) {
                 if (it != g_reinj.end()) ++it->second.postTx;
             }
         }
-        if (g_fateOn) FateMarkIp(p, Fate::Tx);  // #761
+        if (g_fateBook) FateMarkIp(p, Fate::Tx);  // #761
     }
 }
 void CountDataHopRx(Ptr<const Packet> p, Ptr<Ipv4>, uint32_t iface) {
@@ -731,7 +735,7 @@ void CountDataHopRx(Ptr<const Packet> p, Ptr<Ipv4>, uint32_t iface) {
                 if (it != g_reinj.end()) ++it->second.postRx;
             }
         }
-        if (g_fateOn) FateMarkIp(p, Fate::AtNode);  // #761
+        if (g_fateBook) FateMarkIp(p, Fate::AtNode);  // #761
     }
 }
 
@@ -749,13 +753,13 @@ void CountAdaptiveReinject(const Ipv4Header& ip, Ptr<const Packet> p) {
     Ptr<Packet> c = p->Copy();
     c->AddHeader(ip);
     if (IsDataIp(c)) ++g_adaptiveReinjData;
-    if (g_fateOn) FateRecovered(ip, p);  // #761
+    if (g_fateBook) FateRecovered(ip, p);  // #761
 }
 void CountAdaptiveArpReinject(const Ipv4Header& ip, Ptr<const Packet> p) {
     Ptr<Packet> c = p->Copy();
     c->AddHeader(ip);
     if (IsDataIp(c)) ++g_adaptiveArpReinjData;
-    if (g_fateOn) FateRecovered(ip, p);  // #761
+    if (g_fateBook) FateRecovered(ip, p);  // #761
 }
 
 void CountMacDataDrop(WifiMacDropReason reason, Ptr<const BENCH_WIFI_MPDU> mpdu) {
@@ -767,7 +771,7 @@ void CountMacDataDrop(WifiMacDropReason reason, Ptr<const BENCH_WIFI_MPDU> mpdu)
     pkt->RemoveHeader(llc);
     if (llc.GetType() != 0x0800) return;  // not IPv4
     if (IsDataIp(pkt)) ++g_macDataDrops;
-    if (g_fateOn) FateMarkIp(pkt, Fate::Mac);  // #761
+    if (g_fateBook) FateMarkIp(pkt, Fate::Mac);  // #761
 }
 
 // --- #229: routing-layer pending-queue conservation (dsdv + aodv arms only) --
@@ -1645,6 +1649,13 @@ public:
     // #761: per-packet terminal fate (see the FateInfo block).
     void TrackPacketFate() override {
         g_fateOn = true;
+        KeepFateBook();
+    }
+    // sim-tools#475: keep the book without replacing the event books' causes
+    // (every UDP arm). Connected once, whichever asks first.
+    void KeepFateBook() {
+        if (g_fateBook) return;
+        g_fateBook = true;
         for (uint32_t i = 0; i < m_nodes.GetN(); ++i) {
             Ptr<Ipv4L3Protocol> l3 = m_nodes.Get(i)->GetObject<Ipv4L3Protocol>();
             if (l3) {
@@ -1752,7 +1763,8 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
     g_dataHopTx = g_dataHopRx = g_macDataDrops = 0;          // #215
     g_adaptiveReinjData = g_adaptiveArpReinjData = 0;        // #563
     g_fateOn = false;                                        // #761
-    g_fate.clear();                                          // #761
+    g_fateBook = false;                                      // sim-tools#475
+    g_fate.clear();                                         // #761
     g_fateRecovered = 0;                                     // #761
     g_ackedDataHops = 0;                                     // #377
     // #217
@@ -2215,6 +2227,9 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
     // neither emits neither line (#382: absence, not zero).
     HarnessMeasurement measurement(nodes);
     arm->ConnectTraces(run, measurement);
+    // sim-tools#475: the per-packet fate book for every UDP arm (an arm that
+    // asked for it above already has it). Trace sinks only: no event changes.
+    if (P.transport != "tcp") measurement.KeepFateBook();
     for (uint32_t i = 0; i < radios.GetN(); ++i) {
         Ptr<WifiNetDevice> w = radios.Get(i)->GetObject<WifiNetDevice>();
         Ptr<WifiMac> wmac = w ? w->GetMac() : nullptr;  // `mac` above is the helper
@@ -2518,7 +2533,7 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         bench::AttackHooks hooks;
         hooks.isData = &IsDataIp;
         hooks.onDrop = [](Ptr<const Packet> ip) {
-            if (g_fateOn) FateMarkIp(ip, Fate::Attack);
+            if (g_fateBook) FateMarkIp(ip, Fate::Attack);
         };
         bench::InstallAttackers(P.attackers, nodes, streamBase + kAttackStreamOffset, hooks);
     }
@@ -2632,11 +2647,18 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
     // (loopback or pending queue) instead, so FlowMonitor already counts it
     // -- measured, their delivered-bytes share of offered traffic matches
     // their PDR to 0.05 pp in every committed cell (#510).
+    // sim-tools#475: the sends the arm put back as offered and lost for want
+    // of a route never entered IP, so the fate book never keyed them; they
+    // are booked terminal-route in the partition below.
+    uint64_t srcRefused = 0;
     {
         bench::RunCounts counts;
         counts.txPackets = r.txPackets;
         counts.dropRoute = dropRoute;
         arm->AdjustCounts(run, counts);
+        if (counts.txPackets > r.txPackets && counts.dropRoute > dropRoute) {
+            srcRefused = std::min(counts.txPackets - r.txPackets, counts.dropRoute - dropRoute);
+        }
         r.txPackets = counts.txPackets;
         dropRoute = counts.dropRoute;
     }
@@ -3105,7 +3127,9 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
         uint64_t fDelivered = 0, fMac = 0, fRoute = 0, fTtl = 0, fOther = 0, fTx = 0, fAtNode = 0,
                  fRecoveredPkts = 0, fAttack = 0;
         int64_t fUnseen = 0;
-        if (g_fateOn) {
+        // sim-tools#475: the partition is counted wherever the book is kept;
+        // only an arm that asked for it (g_fateOn) has its causes replaced.
+        if (g_fateBook) {
             for (const auto& kv : g_rxCount) fDelivered += kv.second.size();
             for (const auto& kv : g_fate) {
                 if (kv.second.recovered) ++fRecoveredPkts;
@@ -3135,9 +3159,14 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                         break;
                 }
             }
+            // sim-tools#475: the source's refused sends (above). Not on an arm
+            // that asked for the book: its line stays as it was.
+            if (!g_fateOn) fRoute += srcRefused;
             fUnseen = static_cast<int64_t>(r.txPackets) - static_cast<int64_t>(fDelivered) -
                       static_cast<int64_t>(fMac + fRoute + fTtl + fOther + fTx + fAtNode +
                                            fAttack);
+        }
+        if (g_fateOn) {
             const int64_t chanN = static_cast<int64_t>(fTx) - static_cast<int64_t>(dropQueue);
             overlap = -chanN;
             r.dropAttackPct = 100.0 * fAttack / tx;  // sim-tools#127: per packet here
@@ -3198,6 +3227,20 @@ Result RunOne(const std::string& proto, const Params& P, uint32_t seed) {
                                 : 0.0);
             std::cout << " hopsMean=" << hops.str() << " hopsN=" << g_hopCount;
             if (g_hopKeyed == g_hopCount) std::cout << " hopsDup=" << g_hopDup;
+            // sim-tools#475: the same partition for every other arm, appended
+            // at the END (contract v1), only where the book keyed at least one
+            // of the arm's data packets on the way, or no offered packet
+            // entered IP (none offered, or every one refused at its source);
+            // a book blind to the arm's data writes nothing (absence, not
+            // zero: #382). No recovered/recoveredPkts: those count an adaptive
+            // arm's re-injections, reported only by the arms that asked above.
+            if (g_fateBook && !g_fateOn && (!g_fate.empty() || r.txPackets == srcRefused)) {
+                std::cout << " delivered=" << fDelivered << " termMac=" << fMac
+                          << " termRoute=" << fRoute << " termTtl=" << fTtl
+                          << " termOther=" << fOther << " termTx=" << fTx
+                          << " termAtNode=" << fAtNode << " unseen=" << fUnseen;
+                if (!P.attackers.Empty()) std::cout << " termAttack=" << fAttack;
+            }
             std::cout << '\n';
         }
 

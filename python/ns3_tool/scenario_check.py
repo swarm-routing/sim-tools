@@ -282,8 +282,9 @@ DROPID_LINE = re.compile(
     r"^\s*##DROPID##\s+(\d+)\s+([a-z][\w-]*)\s+.*\boverlap=(-?\d+)\b"
     r".*\bunackedRx=(-?\d+)\b"
 )
-# #761: the adaptive arms' per-packet terminal-fate tail (ara/termite/qrouting
-# only). `unseen` is offered minus every partition class, so it can only go
+# #761: the per-packet terminal-fate tail (every UDP arm since sim-tools#475,
+# appended after the hop fields on an arm that did not ask for the book).
+# `unseen` is offered minus every partition class, so it can only go
 # negative if one packet was booked in two classes.
 DROPID_FATE = re.compile(r"^\s*##DROPID##\s+(\d+)\s+([a-z][\w-]*)\s+.*\bunseen=(-?\d+)\b")
 # #800: the same tail's `delivered` (distinct (flow, seq) keys at the sinks)

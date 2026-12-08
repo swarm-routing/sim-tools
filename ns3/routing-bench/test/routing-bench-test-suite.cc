@@ -495,7 +495,16 @@ private:
     std::vector<double> m_remainingJ;
 };
 
+// sim-tools#475: the own-header chain, asking for the per-packet fate book
+// the way the adaptive arms do (#761), so its ##DROPID## layout is pinned.
+class FateOptInArm : public OwnHeaderArm {
+public:
+    std::string Name() const override { return "fate-optin"; }
+    void ConnectTraces(RunContext&, Measurement& m) override { m.TrackPacketFate(); }
+};
+
 Ptr<Arm> MakeOwnHeaderArm() { return Create<OwnHeaderArm>(); }
+Ptr<Arm> MakeFateOptInArm() { return Create<FateOptInArm>(); }
 Ptr<Arm> MakeEnergyProbeArm() { return Create<EnergyProbeArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
@@ -1903,6 +1912,166 @@ private:
     }
 };
 
+// sim-tools#475: every UDP arm's ##DROPID## carries the per-packet terminal-
+// fate partition (#761), not only the arms that ask for it: the stock arms
+// and an arm with its own header after UDP get it appended at the end of the
+// line, it closes on the offered packets (delivered + term* + unseen, with
+// unseen 0: every packet booked once), and an arm that asks keeps its layout
+// (recovered=, the partition before hopsMean, written once).
+class FateEveryArmTest : public TestCase {
+public:
+    FateEveryArmTest()
+        : TestCase("fate: ##DROPID## terminal-fate partition for every UDP arm "
+                   "(sim-tools#475)") {}
+
+private:
+    static const std::vector<std::string>& Keys() {
+        static const std::vector<std::string> keys{
+            "delivered", "termMac", "termRoute",  "termTtl",
+            "termOther", "termTx",  "termAtNode", "unseen"};
+        return keys;
+    }
+    // delivered + term* + unseen (+ termAttack when written), -1 if a key is
+    // missing.
+    static long long Partition(const std::string& out, uint32_t seed, const std::string& arm) {
+        long long sum = 0;
+        for (const std::string& k : Keys()) {
+            const std::string v = MarkerValue(out, "##DROPID##", seed, arm, k);
+            if (v.empty()) return -1;
+            sum += std::stoll(v);
+        }
+        const std::string a = MarkerValue(out, "##DROPID##", seed, arm, "termAttack");
+        return a.empty() ? sum : sum + std::stoll(a);
+    }
+    static std::string Diag(const std::string& out, uint32_t seed, const std::string& arm,
+                            const std::string& key) {
+        const std::string line =
+            MarkerLines(out, "##DIAG## " + std::to_string(seed) + " " + arm + " attack ");
+        const std::size_t at = line.find(" " + key + "=");
+        if (at == std::string::npos) return "";
+        const std::size_t from = at + key.size() + 2;
+        return line.substr(from, line.find_first_of(" \n", from) - from);
+    }
+
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("own-header")) {
+            RegisterArm("own-header", "test: static routing, its own header after UDP",
+                        &MakeOwnHeaderArm);
+        }
+        if (!Registry().Has("fate-optin")) {
+            RegisterArm("fate-optin", "test: own-header, asking for the fate book",
+                        &MakeFateOptInArm);
+        }
+        const std::string stem = "/tmp/routing-bench-fate-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 4; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 3 1 19 2048\n");
+        const std::vector<std::string> chainArgs{"--mobility=trace", "--traceFile=" + trace,
+                                                 "--flowsFile=" + flows, "--range=150",
+                                                 "--time=20", "--runs=2", "--perf=0"};
+        std::vector<std::string> gray = chainArgs;
+        gray.push_back("--protocols=aodv,own-header");
+        gray.push_back("--grayhole=1,0.5");
+        std::vector<std::string> optin = chainArgs;
+        optin.push_back("--protocols=fate-optin");
+        const std::vector<std::vector<std::string>> runs{
+            {"--nNodes=20", "--time=20", "--runs=2", "--perf=0", "--protocols=aodv,olsr,dsdv"},
+            gray,
+            optin,
+            {"--nNodes=8", "--time=8", "--runs=1", "--perf=0", "--protocols=aodv",
+             "--transport=tcp"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        for (std::size_t i = 0; i < res.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+
+        // The stock arms: every seed has the partition, at the end of the
+        // line, after hopsMean, without the adaptive arms' recovered=. OLSR's
+        // sends refused at the source (#510) are terminal-route; on the arms
+        // with a pending queue the partition agrees with #229's books (a
+        // queue drop is terminal-route, a silent shed or a packet still
+        // queued sits at its node).
+        const std::string& stock = res[0].output;
+        for (const std::string arm : {"aodv", "olsr", "dsdv"}) {
+            for (uint32_t s = 1; s <= 2; ++s) {
+                if (arm != "olsr") {
+                    NS_TEST_ASSERT_MSG_EQ(MarkerValue(stock, "##DROPID##", s, arm, "termAtNode"),
+                                          MarkerValue(stock, "##DROPID##", s, arm, "pqSilent"),
+                                          arm << " seed " << s << ": termAtNode = pqSilent");
+                    NS_TEST_ASSERT_MSG_EQ(MarkerValue(stock, "##DROPID##", s, arm, "termRoute"),
+                                          MarkerValue(stock, "##DROPID##", s, arm, "pqEcb"),
+                                          arm << " seed " << s << ": termRoute = pqEcb");
+                }
+                const std::string line =
+                    MarkerLines(stock, "##DROPID## " + std::to_string(s) + " " + arm + " ");
+                NS_TEST_ASSERT_MSG_GT(Partition(stock, s, arm), 0,
+                                      arm << " seed " << s << ": the partition: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(stock, "##DROPID##", s, arm, "unseen"), "0",
+                                      arm << " seed " << s << ": every packet booked: " << line);
+                NS_TEST_ASSERT_MSG_LT(line.find(" hopsMean="), line.find(" delivered="),
+                                      arm << " seed " << s << ": appended after hopsMean");
+                NS_TEST_ASSERT_MSG_EQ(line.find(" recovered="), std::string::npos,
+                                      arm << " seed " << s << ": no recovered=");
+            }
+        }
+
+        // The chain under a grayhole: ##DIAG## names the offered packets, so
+        // the partition closes on them, the attacked ones included.
+        const std::string& g = res[1].output;
+        for (const std::string arm : {"aodv", "own-header"}) {
+            for (uint32_t s = 1; s <= 2; ++s) {
+                const std::string offered = Diag(g, s, arm, "offered");
+                NS_TEST_ASSERT_MSG_NE(offered, "", arm << " seed " << s << ": ##DIAG## offered");
+                if (offered.empty()) continue;
+                const std::string line =
+                    MarkerLines(g, "##DROPID## " + std::to_string(s) + " " + arm + " ");
+                NS_TEST_ASSERT_MSG_EQ(Partition(g, s, arm), std::stoll(offered),
+                                      arm << " seed " << s << ": closes on offered: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(g, "##DROPID##", s, arm, "unseen"), "0",
+                                      arm << " seed " << s << ": every packet booked: " << line);
+                NS_TEST_ASSERT_MSG_GT(std::stoll(MarkerValue(g, "##DROPID##", s, arm, "delivered")),
+                                      0, arm << " seed " << s << ": some delivered: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(g, "##DROPID##", s, arm, "termAttack"),
+                                      Diag(g, s, arm, "dropped"),
+                                      arm << " seed " << s << ": the attacker's drops: " << line);
+            }
+        }
+
+        // An arm that asks keeps the #761 layout: recovered= first, the
+        // partition before hopsMean, written once.
+        const std::string& o = res[2].output;
+        for (uint32_t s = 1; s <= 2; ++s) {
+            const std::string line =
+                MarkerLines(o, "##DROPID## " + std::to_string(s) + " fate-optin ");
+            const std::size_t first = line.find(" delivered=");
+            NS_TEST_ASSERT_MSG_NE(line.find(" recovered="), std::string::npos,
+                                  "seed " << s << ": recovered= " << line);
+            NS_TEST_ASSERT_MSG_LT(first, line.find(" hopsMean="),
+                                  "seed " << s << ": before hopsMean " << line);
+            NS_TEST_ASSERT_MSG_EQ(line.find(" delivered=", first + 1), std::string::npos,
+                                  "seed " << s << ": written once " << line);
+            NS_TEST_ASSERT_MSG_EQ(MarkerValue(o, "##DROPID##", s, "fate-optin", "unseen"), "0",
+                                  "seed " << s << ": every packet booked " << line);
+        }
+
+        // TCP: no ##DROPID## at all, as before.
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[3].output, "##DROPID##"), "",
+                              "no ##DROPID## under TCP");
+    }
+};
+
 namespace {
 
 // The `key` field of every `# energy-probe <seed>` line, in node order.
@@ -2179,6 +2348,7 @@ public:
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
+        AddTestCase(new FateEveryArmTest, BENCH_TEST_QUICK);
         AddTestCase(new EnergySourceTest, BENCH_TEST_QUICK);
         AddTestCase(new WsnConvergecastTest, BENCH_TEST_QUICK);
     }
