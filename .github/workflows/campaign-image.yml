@@ -112,7 +112,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@5941f17840084f408071a1bacbf7cad64702a1e5 # main@2026-12-08
+    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@d9d1ec037b873d1e7042e53311dbcf04e26c32e9 # main@2026-12-08
     with:
       dependencies: ${{ needs.inputs.outputs.dependencies }}
       modules: ${{ needs.inputs.outputs.modules }}
