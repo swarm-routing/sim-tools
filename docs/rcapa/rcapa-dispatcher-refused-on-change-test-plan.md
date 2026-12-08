@@ -135,7 +135,7 @@ classDiagram
 | 2026-12-08 | reproduce: v1.2.0, `a3a65c7`, `5c2e6b9`; no release carries the option ([log](https://github.com/swarm-routing/sim-tools/issues/488#issuecomment-7523467758)) |
 | 2026-12-08 | source: the routing, the two parsers, `plan` reaches no `gh()` ([log](https://github.com/swarm-routing/sim-tools/issues/488#issuecomment-7523477817); line corrected in a [note](https://github.com/swarm-routing/sim-tools/issues/488#issuecomment-7523485488)) |
 | 2026-12-08 | duplicate-search: none ([log](https://github.com/swarm-routing/sim-tools/issues/488#issuecomment-7523537048)) |
-| 2026-12-08 | fix: [swarm-routing/sim-tools#491](https://github.com/swarm-routing/sim-tools/pull/491) |
+| 2026-12-08 | fix: [swarm-routing/sim-tools#491](https://github.com/swarm-routing/sim-tools/pull/491) ([log](https://github.com/swarm-routing/sim-tools/issues/488#issuecomment-7523714974)) |
 
 ## Links
 
