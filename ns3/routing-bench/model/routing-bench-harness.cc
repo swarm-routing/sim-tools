@@ -292,7 +292,8 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
     cmd.AddValue("transport",
                  "Transport: 'udp' (CBR OnOff, default — what every "
                  "published number was measured under) | 'tcp' (saturating "
-                 "BulkSend). A TCP cell is its own regime: pdr/thrput/nrl "
+                 "BulkSend; --cbrBps and --offTime set no rate). A TCP "
+                 "cell is its own regime: pdr/thrput/nrl "
                  "change meaning and the reorder columns go absent; read "
                  "##GOODPUT##.",
                  transport);
@@ -620,6 +621,14 @@ int ns3::bench::RunHarness(int argc, char* argv[], const std::string& program) {
                             << "' (expected udp|tcp). Refusing rather than "
                                "defaulting to udp: a typo would silently produce a "
                                "UDP run labelled as a TCP one (#63).");
+    // NST-002 (#485): under TCP every flow is a saturating BulkSend (#63), so
+    // --cbrBps and --offTime set no rate. Warn, on stderr only (stdout is the
+    // marker contract), and once: never in an --isolateArms worker.
+    if (transport == "tcp" && (cbrBps >= 0 || offTime != 0.0) && !ArmIsolation::InWorker()) {
+        std::cerr << "warning: --transport=tcp: every flow is a saturating BulkSend, so "
+                     "--cbrBps and --offTime set no rate and are ignored; read ##GOODPUT## "
+                     "(NST-002, swarm-routing/sim-tools#485)\n";
+    }
     NS_ABORT_MSG_UNLESS(
         mobilityModel == "rwp" || mobilityModel == "ssrwp" || mobilityModel == "gaussmarkov" ||
             mobilityModel == "manhattan" || mobilityModel == "trace",

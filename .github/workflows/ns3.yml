@@ -197,6 +197,10 @@ jobs:
         if: needs.changes.outputs.docs-only != 'true' && (matrix.version == 'latest')
         timeout-minutes: 15
         run: bash tools/checks/check-perf-markers.sh /opt/ns-3 "olsr dsdv"
+      - name: "Under --transport=tcp, --cbrBps/--offTime warn on stderr only (NST-002, #485)"
+        if: needs.changes.outputs.docs-only != 'true' && (matrix.version == 'latest')
+        timeout-minutes: 10
+        run: bash tools/checks/check-tcp-rate-warning.sh /opt/ns-3 dsdv
       - name: "The family catalogue's presets are what routing-compare prints in ##CONFIG## (#55)"
         if: needs.changes.outputs.docs-only != 'true' && (matrix.version == 'latest')
         timeout-minutes: 10

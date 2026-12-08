@@ -93,6 +93,23 @@ After every arm and seed: `##MATCH##` and `##COMMON##` (per seed, across arms),
 the summary table and `# stddev` lines. Before the runs: `##CONFIG##`
 (`key=value`).
 
+### Reading a TCP cell
+
+Under `--transport=tcp` every flow is a saturating `BulkSend` (#63), not the
+CBR OnOff of `--transport=udp`: the offered load is whatever TCP can push, and
+`--cbrBps` and `--offTime` set no rate (they stay in `##CONFIG##`;
+routing-compare warns on stderr when either is given, NST-002, #485). The
+`##RUN##` columns change meaning with it:
+
+- `pdr`: TCP retransmits until it succeeds, so FlowMonitor's sent packets
+  include the retransmissions and `pdr` is not a delivery ratio;
+- `thrput`: IP bytes received, retransmitted segments included, not goodput;
+- `nrl`: its per-delivered-packet denominator grows with the saturating
+  traffic, which flatters the arm that moves the most segments.
+
+The headline of a TCP cell is `##GOODPUT##` (application bytes delivered,
+kbit/s). A TCP cell is not a variant of a UDP cell at the same `--cbrBps`.
+
 ### Reading an arm that is not unicast routing
 
 Two readings assume an arm that forwards data hop by hop over unicast and

@@ -315,6 +315,16 @@ scope in #127). A harness with its own `main` gets the same by calling
 `bench::ParseAttackers` once and `bench::InstallAttackers` in each run, after
 the devices and the internet stack exist.
 
+## A TCP cell (`--transport=tcp`)
+
+`--transport=udp` (the default) sends each flow as a CBR OnOff at `--cbrBps`.
+`--transport=tcp` sends each flow as an unbounded `BulkSend` (#63): the
+flows saturate the channel, whatever `--cbrBps` or `--offTime` say. Both flags
+set no rate under TCP; routing-compare still records them in `##CONFIG##`
+and, when either is given, prints one warning line on stderr (NST-002, #485;
+stdout is unchanged). A TCP cell is its own regime: read `##GOODPUT##`, not
+`pdr`, `thrput` or `nrl` (`docs/markers.md`, "Reading a TCP cell").
+
 ## A battery an arm reads (`--energySource`)
 
 The harness accounts radio energy itself (#209): it integrates each radio's
