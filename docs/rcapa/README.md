@@ -57,6 +57,7 @@ sequenceDiagram
 | ID | RCAPA | RCAPA ticket | Fixed in |
 |----|-------|--------------|----------|
 | NST-001 | [the Wilcoxon p differs in its last digit across platforms](rcapa-wilcoxon-p-last-digit-differs-across-platforms.md) | [swarm-routing/sim-tools#444](https://github.com/swarm-routing/sim-tools/issues/444) | `main` ([swarm-routing/sim-tools#447](https://github.com/swarm-routing/sim-tools/pull/447)); no release yet |
+| NST-003 | [`--dispatcher` is refused on a change-test plan's `plan`](rcapa-dispatcher-refused-on-change-test-plan.md) | [swarm-routing/sim-tools#488](https://github.com/swarm-routing/sim-tools/issues/488) | in review ([swarm-routing/sim-tools#491](https://github.com/swarm-routing/sim-tools/pull/491)); no release yet |
 
 ## Adding one: the ticket first
 
