@@ -229,9 +229,9 @@ Contract v1 (golden rule 11): the fields are appended, no key changes meaning,
 an arm that asked keeps its line byte for byte, and keeping the book connects
 trace sinks only, so no simulation event changes: on `main`'s paper, `--sink`
 (converge), fanet and 802.11a static-mesh (hwmp) cells and an attacked cell,
-every line but `##DROPID##` and `##PERF##` (wall and CPU time) is
-byte-identical, and every `##DROPID##` line is identical up to the appended
-suffix.
+every line but `##DROPID##` and `##PERF##` is byte-identical, `##PERF##`
+differs only in CPU and wall time and peak RSS (its event counts are equal),
+and every `##DROPID##` line is identical up to the appended suffix.
 
 ## `##ROUTE##`: which arms it covers
 
