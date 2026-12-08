@@ -27,7 +27,7 @@ while [[ $# -gt 0 && $1 == --* ]]; do
     case $1 in
     --dry-run) dry=(--dry-run) ;;
     --expect)
-        [[ $# -ge 2 && -n $2 ]] || {
+        [[ $# -ge 2 && -n $2 && $2 != -* ]] || {
             echo "$usage" >&2
             exit 2
         }
@@ -49,7 +49,7 @@ src=$1
 shift
 ids=()
 if [[ $# -gt 0 ]]; then
-    ids=("$@")
+    mapfile -t ids < <(printf '%s\n' "$@" | sort -u)
 else
     shopt -s nullglob
     for d in "$here"/OMNET-*/; do

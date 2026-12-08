@@ -52,8 +52,9 @@ not the end. The full procedure is in the register's
 ["Adding a bug"](../omnet-bugs.md#adding-a-bug); in short:
 
 1. **Open the RCAPA ticket first**: an issue in swarm-routing/sim-tools
-   titled `[rcapa] OMNET-NNN <short description>`, opened with
-   swarm-routing/.github `tools/rcapa/rcapa.py open`, labelled `rcapa`.
+   titled `[rcapa] OMNET-NNN <short description>`, labelled `rcapa`
+   (`rcapa.py open` does not take the `OMNET-` prefix yet: the register's
+   "Adding a bug" step 1 gives the command until it does).
    Its acceptance criteria: this document written, the five whys cited, the
    reproducer verified on the release the adapter pins and on the current
    upstream source, corrective and preventive actions linked, the upstream

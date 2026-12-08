@@ -76,8 +76,9 @@ as source only.
 1. The bug has its RCAPA ticket, RCAPA and register row first
    ([`docs/omnet-bugs.md`](../../docs/omnet-bugs.md) "Adding a bug").
 2. Add `OMNET-NNN/` as above (copying the closest `ns3/patches/NS3-NNN/` for
-   the scripts' shape); its `test.sh` must fail on the stock tree before the
-   patch and pass after; its README states the `.patch`'s licence.
+   the scripts' shape); its reproducer must fail on the stock tree and pass
+   once patched, and its `test.sh`, which checks both, succeeds when every
+   check passes; its README states the `.patch`'s licence.
 3. Add a row to the table above, a CI step running its `test.sh` once an
    OMNeT++ image exists, and name the directory in the register's
    "Workaround" column and the RCAPA's corrective actions.

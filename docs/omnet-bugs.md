@@ -62,10 +62,20 @@ or a contributor) follows these steps.
 1. **Open the RCAPA ticket first**, before any investigation: an issue in
    this repository titled `[rcapa] OMNET-NNN <short description>`, with the
    next free number (numbers are never reused, and OMNeT++ and INET share
-   one sequence), opened with swarm-routing/.github `tools/rcapa/rcapa.py
-   open` (CONTRIBUTING "RCAPA"). Label `rcapa` (the org has no OMNeT++
-   counterpart of `ns3-upstream`, so `rcapa` is the one the ticket-first
-   check requires), plus `verification`, a priority and a model suggestion.
+   one sequence). swarm-routing/.github `tools/rcapa/rcapa.py open` does not
+   know the `OMNET-` prefix yet (it takes `NS3-NNN` and each repository's
+   regression prefix, `NST` here), so until it does, open the ticket through
+   the REST API, with the next free number written out:
+
+   ```bash
+   gh api repos/swarm-routing/sim-tools/issues -f title='[rcapa] OMNET-001 <short description>' \
+       -f 'labels[]=rcapa' -f 'labels[]=verification' -F body=@ticket.md
+   ```
+
+   `rcapa.py log` and `rcapa.py steps` already work on an `OMNET-NNN` ticket.
+   Label `rcapa` (the org has no OMNeT++ counterpart of `ns3-upstream`, so
+   `rcapa` is the one the ticket-first check requires), plus `verification`,
+   a priority and a model suggestion.
    Body: Context, Scope, Acceptance criteria (the RCAPA document written, the
    five whys cited, the reproducer verified on the release the adapter pins
    and on the current upstream source, corrective and preventive actions
@@ -102,7 +112,10 @@ or a contributor) follows these steps.
    docs/omnet-rcapa/` checks it, in CI on every pull request.
 7. When a fix reaches a release: set the status to **fixed in OMNeT++ X.Y**
    or **fixed in INET X.Y**, re-run the reproducer on that release, and
-   remove the workarounds in the same round. A row and its RCAPA are never
+   remove the workarounds in the same round; a patch directory stays until
+   no supported or pinned release needs it
+   ([`omnetpp/patches/README.md`](../omnetpp/patches/README.md) "Retiring a
+   patch"). A row and its RCAPA are never
    deleted.
 
 Only what a source supports goes in: a claim without a link to its evidence

@@ -66,7 +66,7 @@ Licence column: **GPL** is `GPL-2.0-only`, **dual** is `MIT OR GPL-2.0-only`
 | `.github/workflows/` (the rest: org-managed) | agnostic | org | GPL | — | swarm-routing/.github |
 | `docs/markers.md` | agnostic | contract | GPL | — | the readers, swarm-routing/benchmarks, every harness |
 | `docs/ns3-bugs.md`, `docs/ns3-rcapa/` (incl. the reproducer `aodv-hello-restart.cc`) | ns-3 | register | GPL | — | org CONTRIBUTING, swarm-routing/.github issue templates, sim-containers README, vcpkg `ns3` portfile messages |
-| `docs/omnet-bugs.md`, `docs/omnet-rcapa/` (#487) | OMNeT++, INET | register (`OMNET-NNN`) | GPL | — | swarm-routing/swarm-adapter-omnet (golden rule 12, `docs/install.md`) |
+| `docs/omnet-bugs.md`, `docs/omnet-rcapa/` (#487) | OMNeT++, INET | register (`OMNET-NNN`) | GPL | — | swarm-routing/swarm-adapter-omnet (golden rule 12, `docs/install.md`) *(planned: its follow-up PR, #487)* |
 | `docs/rcapa/` | agnostic | register (`NST-NNN`, our own regressions) | GPL | — | org CONTRIBUTING |
 | `docs/bring-your-own-protocol.md`, `docs/families/`, `docs/profiling.md`, `docs/api/Doxyfile` | ns-3 | docs | GPL | `api-docs.yml` (Doxygen) | users of the released packages |
 | `docs/roadmap.md`, `docs/development.md`, `docs/install.md`, `docs/adr/`, `docs/layout.md`, `docs/references.bib` | agnostic | docs | GPL | — | contributors |

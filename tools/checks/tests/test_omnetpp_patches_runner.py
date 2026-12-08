@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("no source", []),
         ("missing source dir", [str(tmp / "nope")]),
         ("--expect without a release", ["--expect"]),
+        ("--expect followed by an option", ["--expect", "--dry-run", str(src)]),
         ("unknown flag", ["--bogus", str(src)]),
     ):
         code, _, err = run(root, *args)
@@ -89,6 +90,8 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("refused exits 1, all run", code == 1 and out.count("OMNET-") == 3, out)
     code, out, _ = run(root, str(src), "OMNET-001")
     expect("named ID only", code == 0 and out.count("OMNET-") == 1, out)
+    code, out, _ = run(root, "--dry-run", str(src), "OMNET-002", "OMNET-001")
+    expect("named IDs run in ID order", out.splitlines()[0].startswith("OMNET-001"), out)
     code, _, err = run(root, str(src), "OMNET-009")
     expect("unknown ID exits 2", code == 2 and "no such patch" in err, err)
 
