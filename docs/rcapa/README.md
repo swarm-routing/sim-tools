@@ -5,8 +5,9 @@ the full record of one **regression in a published library**: a version of
 it that another project consumes (a release pinned by a lock, PyPI, a vcpkg
 port) worked, and a later one broke. A bug or change that never reached a
 published version needs none (an ordinary `bug` issue is enough), a Docker
-image needs one only when its composition is the cause, and an upstream
-ns-3 bug is an `NS3-NNN` in swarm-routing/ns3-tools. The org's rule and its decision table are in
+image needs one only when its composition is the cause, an upstream
+ns-3 bug is an `NS3-NNN` in swarm-routing/ns3-tools, and an upstream OMNeT++
+or INET bug an `OMNET-NNN` here. The org's rule and its decision table are in
 [CONTRIBUTING.md, "RCAPA"](https://github.com/swarm-routing/.github/blob/main/CONTRIBUTING.md#rcapa)
 ([ADR-0003](https://github.com/swarm-routing/.github/blob/main/docs/adr/0003-rcapa-for-ns3-bugs-and-released-regressions.md)).
 This page is the project's flow and its index.
@@ -17,7 +18,12 @@ This page covers ns3-tools' **own** code. Upstream ns-3 bugs keep their
 register here: `NS3-NNN` in [`../ns3-bugs.md`](../ns3-bugs.md) with one RCAPA
 each in [`../ns3-rcapa/`](../ns3-rcapa/README.md) (form *ns-3 bug (RCAPA)*,
 labels `rcapa` and `ns3-upstream`, always required), and a defect in how we
-carry a report upstream is a `PROC-NNN` there.
+carry a report upstream is a `PROC-NNN` there. Upstream OMNeT++ and INET
+bugs have the same shape (maintainer decision 2026-12-08, recorded on
+swarm-routing/.github#1197): `OMNET-NNN` in [`../omnet-bugs.md`](../omnet-bugs.md)
+with one RCAPA each in [`../omnet-rcapa/`](../omnet-rcapa/README.md) and
+their patches in `omnetpp/patches/OMNET-NNN/`; the ticket needs `rcapa`
+(the org has no OMNeT++ counterpart of `ns3-upstream`).
 
 **Published** versions of ns3-tools are its `v*` releases as consumers pin
 them: AntHocNet's `ns3-tools.lock` (the `routing-bench` harness and the
@@ -30,7 +36,7 @@ with its failing check as the reproducer.
 | | |
 |---|---|
 | Published as | `v*` releases pinned by AntHocNet's `ns3-tools.lock`, and `ns3-tools` on PyPI |
-| ID prefix | `NST-NNN` (ns3-tools' own code); `NS3-NNN` and `PROC-NNN` stay in [`../ns3-bugs.md`](../ns3-bugs.md) |
+| ID prefix | `NST-NNN` (ns3-tools' own code); `NS3-NNN` and `PROC-NNN` stay in [`../ns3-bugs.md`](../ns3-bugs.md), `OMNET-NNN` (upstream OMNeT++ and INET) in [`../omnet-bugs.md`](../omnet-bugs.md) |
 | Ticket | an issue in swarm-routing/ns3-tools, form *Regression in a release (RCAPA)*, title `[rcapa] NST-NNN <short description>`, labels `rcapa` and `bug`, opened from the consumer's finding |
 | Verified by | the consumer's failing check on the new release against the old one; then `make check` (ruff, the Python self-tests), the readers byte-identical on `python/tests/fixtures/cells/` and on AntHocNet's corpus (`NS3_TOOL_CELLS`), `scenario_check` and `change_plan` verdicts equal to AntHocNet's, the harness suite and stock-arm checks of `ns3.yml` |
 | Corrective action | the fix PR with a fixture or self-test that fails without it; a marker change follows golden rule 11; then a release and the PyPI publish |

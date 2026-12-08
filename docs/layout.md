@@ -10,8 +10,8 @@ that adds one moves its row to current.
 ## The two axes
 
 **Simulator.** The top level is the simulator axis: a simulator folder
-(`ns3/`; `omnetpp/` planned, #383) holds code that builds against that
-simulator. Everything else at the top level is **agnostic**: it reads or
+(`ns3/`; `omnetpp/`, its patches today and its harness planned, #383) holds
+code that builds against that simulator, or changes its source. Everything else at the top level is **agnostic**: it reads or
 writes marker lines, plans, data or docs, and builds against no simulator,
 even where today it names ns-3 programs (the Python column below says which).
 
@@ -21,7 +21,7 @@ even where today it names ns-3 programs (the Python column below says which).
 |------|------|----------|
 | harness | the comparison harness: scenario, traffic, measurement (topology oracle, drop book), markers, the arm registry and the stock arms | `<sim>/routing-bench/` (ns-3) |
 | workaround | our code avoiding an upstream simulator bug at run time; names its register ID | the module that needs it (NS3-001's guard, NS3-002's arm isolation: `ns3/routing-bench/`) |
-| patch | a diff to the simulator's own source, self-detecting, one per register ID | `<sim>/patches/<ID>/` (`ns3/patches/`, its convention in [`ns3/patches/README.md`](../ns3/patches/README.md)) |
+| patch | a diff to the simulator's own source, self-detecting, one per register ID | `<sim>/patches/<ID>/` (`ns3/patches/`, its convention in [`ns3/patches/README.md`](../ns3/patches/README.md); `omnetpp/patches/`, the same for OMNeT++ and INET, [`omnetpp/patches/README.md`](../omnetpp/patches/README.md)) |
 | arm | a comparator arm we did not design (secure, learned, DTN), its own contrib module | `<sim>/arms/<name>/` *(planned, epic #15)* |
 | probe | non-intrusive trace readers (oracle, drop book) on any program | `<sim>/probes/` *(planned, #40)* |
 | reader | marker-line readers, paired statistics, views | `python/ns3_tool/` |
@@ -32,7 +32,7 @@ even where today it names ns-3 programs (the Python column below says which).
 | check | CI and release-gate scripts | `tools/checks/` |
 | release | building and checking the release assets | `tools/release/`, `.cz.toml`, `release.yml` |
 | contract | the marker-line contract (simulator-agnostic) | `docs/markers.md` |
-| register | upstream ns-3 bugs and their RCAPAs; our own regressions | `docs/ns3-bugs.md`, `docs/ns3-rcapa/`; `docs/rcapa/` |
+| register | upstream ns-3 bugs and their RCAPAs; upstream OMNeT++ and INET bugs and theirs; our own regressions | `docs/ns3-bugs.md`, `docs/ns3-rcapa/`; `docs/omnet-bugs.md`, `docs/omnet-rcapa/`; `docs/rcapa/` |
 | docs | guides, roadmap, ADRs | `docs/` |
 
 ## Inventory (`main`, 2026-11-25)
@@ -48,14 +48,15 @@ Licence column: **GPL** is `GPL-2.0-only`, **dual** is `MIT OR GPL-2.0-only`
 | `ns3/patches/<ID>/` (NS3-001, NS3-005), `ns3/patches/apply.sh` (the runner: `not-affected \| applied \| already-fixed \| refused`), `ns3/patches/README.md` (the convention) | ns-3 | patch | GPL | `sim-tools-ns3-patches-<ver>.tar.gz` *(planned, #379)* | CI (`ns3.yml` `ns3-patches`); vcpkg `ns3` port, which downloads the released asset and keeps no copies *(#380; until then it carries its own copy of NS3-001's patch, byte-identical to `ns3/patches/NS3-001/`)*; the patched `ns3-dev` image variant beside the stock tags, self-detecting patches only *(#381; first case NS3-005)* |
 | `ns3/arms/<name>/` *(planned, epic #15)* | ns-3 | arm | GPL | in the ns-3 tarball (#382) | campaigns, the guide |
 | `ns3/probes/` *(planned, #40)* | ns-3 | probe | GPL | in the ns-3 tarball (#382) | any ns-3 program |
-| `omnetpp/` *(planned, #383)* | OMNeT++ | as `ns3/` | decided in its PR | `sim-tools-omnetpp` | swarm-routing/swarm-adapter-omnet |
+| `omnetpp/patches/<ID>/` (none yet), `omnetpp/patches/apply.sh` (the runner: `not-affected \| applied \| already-fixed \| refused`), `omnetpp/patches/README.md` (the convention) | OMNeT++, INET | patch | GPL for our files; a `.patch` keeps its upstream licence (OMNeT++: Academic Public License; INET: LGPL), never distributed as a binary | `sim-tools-omnetpp-patches` *(planned, #383)* | swarm-routing/swarm-adapter-omnet's builds, once a patch exists (#487) |
+| `omnetpp/` (the rest: harness, arms) *(planned, #383)* | OMNeT++ | as `ns3/` | decided in its PR | `sim-tools-omnetpp` | swarm-routing/swarm-adapter-omnet |
 | `python/ns3_tool/` | agnostic (see "Python modules") | reader, plausibility, campaign | dual | PyPI `swarm-sim-tools` (wheel, sdist; also release assets) | AntHocNet (`ns3-tools.lock`), the guide's users, this repository's campaign workflows |
 | `python/tests/` | agnostic | tests | dual; `fixtures/` GPL (data) | not shipped | CI (`python.yml`, `ns3.yml` python-quality) |
 | `python/tests/benchmarks/` | agnostic | contract (vendored validator of swarm-routing/benchmarks at a pinned commit) | dual | not shipped | the reader tests |
 | `scenarios/<family>/{preset,preflight,anchors}.toml`, `scenarios/<family>/fixtures/`, `scenarios/README.md` | agnostic data (presets are `routing-compare` flags) | catalogue | GPL | not packaged: read from a checkout (`--catalogue`, `$NS3_TOOL_SCENARIOS`) | `ns3-tool sweep --family`, `ns3-scenario-check`, `check-scenarios.py`, `docs/families/` |
 | `campaigns/*.toml` | agnostic (pins ns-3 images and modules) | plan | GPL | not packaged; copied into each benchmarks run | `campaign-image.yml`, `campaign-cell.yml`, swarm-routing/benchmarks |
 | `tools/checks/check-stock-arms.sh`, `arm-delivers.sh`, `check-scaffold-arm.sh`, `check-perf-markers.sh`, `check-tcp-rate-warning.sh` | ns-3 | check | dual | not shipped (#350) | `ns3.yml`; sim-containers `test/downstream.txt` (`check-stock-arms.sh` at `@main`); the guide |
-| `tools/checks/check-scenarios.py`, `check-refs.py`, `check-python-boundary.py` (#377), `tests/` | agnostic | check | dual | not shipped | `make test`, CI |
+| `tools/checks/check-scenarios.py`, `check-refs.py`, `check-python-boundary.py` (#377), `check-rcapa-tickets.py` (both registers), `tests/` (incl. `test_omnetpp_patches_runner.py`, #487) | agnostic | check | dual | not shipped | `make test`, CI |
 | `tools/release/dist.sh`, `tools/requirements/` | agnostic (builds the ns-3 and Python assets) | release | dual | not shipped | `make dist`, `release.yml` |
 | `.cz.toml`, `CHANGELOG.md`, `CITATION.cff` | agnostic | release | GPL | the release, Zenodo | swarm-routing/.github `reusable-release.yml` |
 | `.github/workflows/ns3.yml` | ns-3 (plus the Python quality job) | check | GPL | — | every PR |
@@ -65,6 +66,7 @@ Licence column: **GPL** is `GPL-2.0-only`, **dual** is `MIT OR GPL-2.0-only`
 | `.github/workflows/` (the rest: org-managed) | agnostic | org | GPL | — | swarm-routing/.github |
 | `docs/markers.md` | agnostic | contract | GPL | — | the readers, swarm-routing/benchmarks, every harness |
 | `docs/ns3-bugs.md`, `docs/ns3-rcapa/` (incl. the reproducer `aodv-hello-restart.cc`) | ns-3 | register | GPL | — | org CONTRIBUTING, swarm-routing/.github issue templates, sim-containers README, vcpkg `ns3` portfile messages |
+| `docs/omnet-bugs.md`, `docs/omnet-rcapa/` (#487) | OMNeT++, INET | register (`OMNET-NNN`) | GPL | — | swarm-routing/swarm-adapter-omnet (golden rule 12, `docs/install.md`) |
 | `docs/rcapa/` | agnostic | register (`NST-NNN`, our own regressions) | GPL | — | org CONTRIBUTING |
 | `docs/bring-your-own-protocol.md`, `docs/families/`, `docs/profiling.md`, `docs/api/Doxyfile` | ns-3 | docs | GPL | `api-docs.yml` (Doxygen) | users of the released packages |
 | `docs/roadmap.md`, `docs/development.md`, `docs/install.md`, `docs/adr/`, `docs/layout.md`, `docs/references.bib` | agnostic | docs | GPL | — | contributors |
@@ -129,10 +131,10 @@ earlier cell is reused.
 ## Where a new file goes
 
 1. **Does it build against a simulator?** Yes: under that simulator's folder
-   (`ns3/`, later `omnetpp/`). No: an agnostic top-level path.
+   (`ns3/`, `omnetpp/`). No: an agnostic top-level path.
 2. **In a simulator folder, by kind:** a diff to the simulator's source →
-   `<sim>/patches/<ID>/` (the register ID first: an `NS3-NNN` ticket and its
-   RCAPA, AGENTS.md "Agent pitfalls"); run-time code avoiding a simulator bug
+   `<sim>/patches/<ID>/` (the register ID first: an `NS3-NNN` or `OMNET-NNN`
+   ticket and its RCAPA, AGENTS.md "Agent pitfalls"); run-time code avoiding a simulator bug
    → the module that needs it, naming the ID; a comparator arm →
    `<sim>/arms/<name>/`, its own contrib module (golden rule 12); a probe →
    `<sim>/probes/` (golden rule 10); harness code → `<sim>/routing-bench/`.

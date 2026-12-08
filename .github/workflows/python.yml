@@ -58,7 +58,7 @@ jobs:
         # reads docs/: runs on a docs-only change too
         run: |
           python3 -I tools/checks/check-refs.py --self-test
-          python3 -I tools/checks/check-refs.py docs/ns3-bugs.md docs/ns3-rcapa/
+          python3 -I tools/checks/check-refs.py docs/ns3-bugs.md docs/ns3-rcapa/ docs/omnet-bugs.md docs/omnet-rcapa/
       # ns3-tools#55: the network-family catalogue is complete, sourced and
       # agrees with scenario_check and its pages.
       - name: The family catalogue (scenarios/)

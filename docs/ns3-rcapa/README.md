@@ -10,7 +10,9 @@ This register is for upstream ns-3 bugs (`NS3-NNN`) and for defects in how we
 carry a report upstream (`PROC-NNN`). A regression in a published release of
 ns3-tools' **own** code is an `NST-NNN` RCAPA in
 [`../rcapa/README.md`](../rcapa/README.md), which holds that flow
-(swarm-routing/.github ADR-0003).
+(swarm-routing/.github ADR-0003). An upstream OMNeT++ or INET bug is an
+`OMNET-NNN` in [`../omnet-rcapa/`](../omnet-rcapa/README.md), the same
+format.
 
 | RCAPA | Register row | RCAPA ticket |
 |-------|--------------|--------------|
@@ -91,7 +93,9 @@ same format. The full procedure is in the register's
 runs it when a `GITHUB_TOKEN` or `GH_TOKEN` is set, CI's `rcapa-tickets.yml`
 on every pull request) reads the GitHub API, from the pull request's merge
 base, for each `NS3-NNN` or `PROC-NNN` whose RCAPA document, register row or
-`ns3/patches/<ID>/` the change adds or changes. It fails when:
+`ns3/patches/<ID>/` the change adds or changes (and each `OMNET-NNN` of the
+OMNeT++ register, [`../omnet-rcapa/README.md`](../omnet-rcapa/README.md)). It
+fails when:
 
 - no issue titled `[rcapa] <ID> ...` exists in this repository;
 - the issue lacks `rcapa` (and `ns3-upstream`, for an `NS3-NNN`);
