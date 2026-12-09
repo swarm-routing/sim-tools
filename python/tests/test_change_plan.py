@@ -20,6 +20,7 @@ Run: python3 test_change_plan.py   (no pytest dependency; exits non-zero on the
 import argparse
 import base64
 import contextlib
+import datetime
 import glob
 import importlib.util
 import io
@@ -181,7 +182,8 @@ class FakeGh:
             self.dispatched.append((url, body))
             self.active += 1
             self.next_id += 1
-            self.runs.append({"id": self.next_id, "display_title": body["inputs"]["label"]})
+            self.runs.append({"id": self.next_id, "display_title": body["inputs"]["label"],
+                              "event": "workflow_dispatch"})  # fmt: skip
             i = body["inputs"]
             if "key" in i:
                 self.cells[self.next_id] = (
@@ -191,7 +193,7 @@ class FakeGh:
                     f"image={i['image']} modules={self.modules} key={i['key']}\n",
                 )
             return ""
-        if "event=workflow_dispatch" in url:
+        if "event=workflow_dispatch" in url or "/runs?per_page=" in url:
             return json.dumps({"workflow_runs": list(reversed(self.runs))})
         raise AssertionError(f"unexpected gh call {args}")
 
@@ -1463,10 +1465,12 @@ def recover(plan, work, fake, **kw):
 
 
 def finish(fake, first_day="2026-12-08"):
-    """Every fake run completed, the first created on first_day, the others a day later."""
+    """Every fake run a completed dispatch, the first created on first_day, the others a day later."""
+    later = (datetime.date.fromisoformat(first_day) + datetime.timedelta(days=1)).isoformat()
     for i, r in enumerate(sorted(fake.runs, key=lambda r: r["id"])):
         r.setdefault("status", "completed")
-        r.setdefault("created_at", f"{first_day if i == 0 else '2026-12-09'}T10:00:00Z")
+        r.setdefault("event", "workflow_dispatch")
+        r.setdefault("created_at", f"{first_day if i == 0 else later}T10:00:00Z")
 
 
 def read_tsv(work):
@@ -1510,9 +1514,16 @@ def _recover():
                "recover-verdicts", lines)  # fmt: skip
         # a --work that holds a campaign is never overwritten
         code, _o, err = recover(plan, work, fake)
-        expect(code and "already holds" in str(code), "recover-not-empty", (code, err))
+        expect(code and "is not empty" in str(code), "recover-not-empty", (code, err))
+        stray = os.path.join(d, "stray", "artifacts")  # no state, but not empty: refused too
+        os.makedirs(stray)
+        code, _o, err = recover(plan, os.path.dirname(stray), fake)
+        expect(code and "is not empty" in str(code), "recover-not-empty-artifacts", (code, err))
+        # a push-triggered run of the same name is not a dispatch: never listed
+        fake.runs.append({"id": 550, "display_title": "vtest/control/sat", "event": "push"})
         # a run of a label queued after its keyed run: nothing written
         fake.runs.append({"id": 600, "display_title": "vtest/quiet/sat", "status": "queued",
+                          "event": "workflow_dispatch",
                           "created_at": "2026-12-09T11:00:00Z"})  # fmt: skip
         busy = os.path.join(d, "busy")
         code, _o, err = recover(plan, busy, fake)
@@ -1546,6 +1557,11 @@ def _recover_frozen_rolling():
         fake = keyed()
         dispatch(plan, first, fake, cap=10)
         expect(len(fake.dispatched) == 7, "recover-frozen-dispatched", fake.dispatched)
+        # A newer run of the same name on another digest, under another key: its
+        # digest is never recorded.
+        fake.runs.append({"id": 700, "display_title": "vtest/control/grid"})
+        fake.cells[700] = ("benchmark-cell-" + "1" * 64,
+                           "##RUN## 1 anthocnet 1\n" + prov(image=ROLL2))  # fmt: skip
         finish(fake, cp.load_state(first)["date"])
         # After the dispatch: the tag moves, a bump lands in the caller on main.
         TAGS[TAG] = ROLL2

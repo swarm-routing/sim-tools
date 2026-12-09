@@ -45,7 +45,10 @@ recorded as state.json `ref`, else `ref`), only a run that uploaded the job's
 `benchmark-cell-<key>` (expired or not) counts, so a same-named run of
 another plan, pin or caller is never taken; without `key` the run-name alone
 decides. A rolling plan's digest is read back from the newest finished cell
-of its arms (its ##PROV## image=) and recorded as `dispatch` would have.
+of its arms (its ##PROV## image=; with `key`, only a cell whose run uploaded
+its job's key on that digest) and recorded as `dispatch` would have. The
+runs are listed unfiltered and the event checked locally (GitHub caps a
+filtered run search at 1,000 results); --work must be missing or empty.
 `pins` names the arms with a recovered run, `date` is the earliest recovered
 run's creation date (UTC). While a run of a label is queued or running and
 newer than its match, recover writes nothing and asks to be run again once
@@ -1140,8 +1143,16 @@ def keyed_run(repo, key):
 
 def key_runs(repo, key):
     """Ids of every run that uploaded benchmark-cell-<key>, expired or not (recover)."""
-    data = json.loads(gh(f"repos/{repo}/actions/artifacts?name={ARTIFACT}-{key}&per_page=100"))
-    return {(x.get("workflow_run") or {}).get("id") for x in data.get("artifacts", [])} - {None}
+    ids, page = set(), 1
+    while True:
+        data = json.loads(
+            gh(f"repos/{repo}/actions/artifacts?name={ARTIFACT}-{key}&per_page=100&page={page}")
+        )
+        arts = data.get("artifacts", [])
+        ids |= {(x.get("workflow_run") or {}).get("id") for x in arts}
+        if len(arts) < 100:
+            return ids - {None}
+        page += 1
 
 
 def check_reused(repo, work, rid, sha, image, key, own, command):
@@ -1373,17 +1384,14 @@ def cmd_status(plan, a):
 
 
 def dispatched_runs(repo, wf):
-    """Every workflow_dispatch run of the caller, page by page (100 a page)."""
+    """Every workflow_dispatch run of the caller, page by page (100 a page). The
+    listing is unfiltered and the event checked here: GitHub caps a filtered
+    run search (event=...) at 1,000 results, whatever the page."""
     out, page = [], 1
     while True:
-        data = json.loads(
-            gh(
-                f"repos/{repo}/actions/workflows/{wf}/runs?event=workflow_dispatch"
-                f"&per_page=100&page={page}"
-            )
-        )
+        data = json.loads(gh(f"repos/{repo}/actions/workflows/{wf}/runs?per_page=100&page={page}"))
         runs = data.get("workflow_runs", [])
-        out += runs
+        out += [r for r in runs if r.get("event") == "workflow_dispatch"]
         if len(runs) < 100:
             return out
         page += 1
@@ -1402,10 +1410,18 @@ def tag_commit(repo, tag):
     return obj["sha"]
 
 
-def recover_images(plan, repo, titled, state):
+def recover_key(plan, repo, caller, job, sha, image):
+    """The cell key of one job (label, cell, arm, workflow, inputs) on `image`."""
+    harness, args, _version = legacy_command(job[3], job[4], plan["program"])
+    return campaign_module().cell_key(image, cell_modules(repo, sha, caller), harness, args)
+
+
+def recover_images(plan, repo, caller, titled, state):
     """A rolling plan's digests, read from the cells (recover): for each tag,
     the ##PROV## image= of the newest finished run titled for one of its arms'
-    labels. A tag with no such cell stays unrecorded (dispatch resolves it)."""
+    labels; with a keyed caller, only a run that uploaded the key its job has
+    on that digest, so a later run of the same name on another digest is never
+    taken. A tag with no such cell stays unrecorded (dispatch resolves it)."""
     images = state.setdefault("images", {})
     for tag in rolling_tags(plan):
         arms = {
@@ -1414,11 +1430,11 @@ def recover_images(plan, repo, titled, state):
             if (plan["pins"].get(arm, {}).get("image") or plan.get("image")) == tag
         }
         runs = sorted(
-            (r for label, _c, arm, *_ in jobs(plan) if arm in arms for r in titled(label)),
-            key=lambda r: r["id"],
+            ((r, job) for job in jobs(plan) if job[2] in arms for r in titled(job[0])),
+            key=lambda x: x[0]["id"],
             reverse=True,
         )
-        for r in runs:
+        for r, job in runs:
             if r.get("status") != "completed":
                 continue
             with tempfile.TemporaryDirectory() as dest:
@@ -1428,9 +1444,15 @@ def recover_images(plan, repo, titled, state):
                     continue
                 prov = prov_of(results_text(dest) or "") or {}
             digest = DIGEST_RE.search(prov.get("image", ""))
-            if digest:
-                images[tag] = f"{tag.rsplit(':', 1)[0]}@{digest.group(0)}"
-                break
+            if not digest:
+                continue
+            ref = f"{tag.rsplit(':', 1)[0]}@{digest.group(0)}"
+            if caller is not None:
+                key = recover_key(plan, repo, caller, job, pin(plan, job[2])[0], ref)
+                if r["id"] not in key_runs(repo, key):
+                    continue
+            images[tag] = ref
+            break
 
 
 def cmd_recover(plan, a):
@@ -1438,8 +1460,8 @@ def cmd_recover(plan, a):
     run named <generation>/<label>, and with a keyed caller only one that
     uploaded the job's benchmark-cell-<key>."""
     work = work_dir(plan, a)
-    if load_state(work) or read_log(work):
-        sys.exit(f"{work} already holds a campaign's state: recover writes only an empty --work")
+    if os.path.isdir(work) and os.listdir(work):
+        sys.exit(f"{work} is not empty: recover writes only into an empty --work")
     repo, wf = target(plan, a)
     state, ref = {"repo": repo, "workflow": wf}, plan["ref"]
     if plan.get("freeze") is True:  # the tag the first dispatch made, if it made one
@@ -1456,24 +1478,23 @@ def cmd_recover(plan, a):
             by_title.get(f"{plan['generation']}/{label}", []), key=lambda r: r["id"], reverse=True
         )
 
-    if rolling_tags(plan):
-        recover_images(plan, repo, titled, state)
-        roll(plan, state, "recorded", work)
     caller = read_caller(repo, wf, ref)
+    if rolling_tags(plan):
+        recover_images(plan, repo, caller, titled, state)
+        roll(plan, state, "recorded", work)
     if caller is None:
         print(f"{repo} {wf} at {ref} forwards no `key`: runs matched by run-name only",
               file=sys.stderr)  # fmt: skip
     found, created, pins, missing, pending = {}, [], {}, [], []
-    for label, cell, arm, jwf, inp in selected(plan, a):
+    for job in selected(plan, a):
+        label, arm = job[0], job[2]
         sha, image = pin(plan, arm)
         runs = titled(label)
         done = [r for r in runs if r.get("status") == "completed"]
         if not IMAGE_RE.fullmatch(image):  # a rolling tag no cell recorded: no digest to pin
             done = []
         elif caller is not None:
-            harness, args, _version = legacy_command(jwf, inp, plan["program"])
-            key = campaign_module().cell_key(image, cell_modules(repo, sha, caller), harness, args)
-            ids = key_runs(repo, key)
+            ids = key_runs(repo, recover_key(plan, repo, caller, job, sha, image))
             done = [r for r in done if r["id"] in ids]
         hit = done[0] if done else None
         newer = [r["id"] for r in runs if r.get("status") != "completed"
