@@ -13,6 +13,7 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
 
     ns3-campaign plan     PLAN                      # every job; dispatches nothing
     ns3-campaign dispatch PLAN [--arm A] [--cap N] [--wait] [--dry-run] [--no-reuse]
+    ns3-campaign recover  PLAN [--arm A]            # state.json + runs.tsv rebuilt from GitHub (#497)
     ns3-campaign status   PLAN [--arm A] [--brief]
     ns3-campaign collect  PLAN --out DIR [--from DIR] [--arm A] [--redispatch]
     ns3-campaign verdicts PLAN --dir DIR [--arm A]
@@ -27,6 +28,33 @@ that may not run gh (`rest_api`, #435; campaign.py's docstring). State
 artifacts) lives in `--work`, default .campaign/<generation>/, so `dispatch`
 is resumable: it dispatches until the cap and exits, and is re-run until every
 label is logged.
+
+    state.json   repo, workflow, date, pins (arm -> [source_sha, image]); with
+                 freeze: true, ref ({branch, sha, tag}); with rolling_image:
+                 true, images (tag -> digest ref); deps, from the first collect
+    runs.tsv     label<TAB>run id[<TAB>reused], one line per dispatched job
+
+A campaign whose dispatching session is gone (#497): in a new session, with
+an empty --work, `recover PLAN` rebuilds state.json and runs.tsv from the
+repository's caller runs (as campaign.py's `recover` does for a TOML plan,
+#459), then `status`, `collect` and `verdicts` run as in the first session.
+Each job's run is the newest finished workflow_dispatch run of the caller
+named `<generation>/<label>`; when the caller forwards `key` (read at the
+campaign's ref: with `freeze: true` the existing `campaign/<generation>` tag,
+recorded as state.json `ref`, else `ref`), only a run that uploaded the job's
+`benchmark-cell-<key>` (expired or not) counts, so a same-named run of
+another plan, pin or caller is never taken; without `key` the run-name alone
+decides. A rolling plan's digest is read back from the newest finished cell
+of its arms (its ##PROV## image=; with `key`, only a cell whose run uploaded
+its job's key on that digest) and recorded as `dispatch` would have. The
+runs are listed unfiltered and the event checked locally (GitHub caps a
+filtered run search at 1,000 results); --work must be missing or empty.
+`pins` names the arms with a recovered run, `date` is the earliest recovered
+run's creation date (UTC). While a run of a label is queued or running and
+newer than its match, recover writes nothing and asks to be run again once
+it finishes. A reused cell has no run named for this generation: recover
+lists it, with the unsent jobs, as not found, and `dispatch` reuses or sends
+them.
 
 A campaign is cells x arms (AntHocNet's format, unchanged):
 
@@ -1113,6 +1141,20 @@ def keyed_run(repo, key):
     return next((rid for rid in rids if run_state(repo, rid) == "success"), None)
 
 
+def key_runs(repo, key):
+    """Ids of every run that uploaded benchmark-cell-<key>, expired or not (recover)."""
+    ids, page = set(), 1
+    while True:
+        data = json.loads(
+            gh(f"repos/{repo}/actions/artifacts?name={ARTIFACT}-{key}&per_page=100&page={page}")
+        )
+        arts = data.get("artifacts", [])
+        ids |= {(x.get("workflow_run") or {}).get("id") for x in arts}
+        if len(arts) < 100:
+            return ids - {None}
+        page += 1
+
+
 def check_reused(repo, work, rid, sha, image, key, own, command):
     """Why run `rid` is not the cell keyed `key` ("" when it is); downloads it."""
     src = os.path.join(work, "artifacts", str(rid))
@@ -1339,6 +1381,154 @@ def cmd_status(plan, a):
         if not (a.brief and state == "success"):
             print(f"{label}\t{rid or '-'}\t{state}")
     print(", ".join(f"{v} {k}" for k, v in sorted(counts.items())), file=sys.stderr)
+
+
+def dispatched_runs(repo, wf):
+    """Every workflow_dispatch run of the caller, page by page (100 a page). The
+    listing is unfiltered and the event checked here: GitHub caps a filtered
+    run search (event=...) at 1,000 results, whatever the page."""
+    out, page = [], 1
+    while True:
+        data = json.loads(gh(f"repos/{repo}/actions/workflows/{wf}/runs?per_page=100&page={page}"))
+        runs = data.get("workflow_runs", [])
+        out += [r for r in runs if r.get("event") == "workflow_dispatch"]
+        if len(runs) < 100:
+            return out
+        page += 1
+
+
+def tag_commit(repo, tag):
+    """The commit tag `tag` names in the repository, or None when there is no such tag."""
+    try:
+        obj = json.loads(gh(f"repos/{repo}/git/ref/tags/{tag}"))["object"]
+    except RuntimeError as e:
+        if "404" not in str(e) and "Not Found" not in str(e):
+            raise
+        return None
+    if obj.get("type") == "tag":  # an annotated tag: the commit it targets
+        return json.loads(gh(f"repos/{repo}/git/tags/{obj['sha']}"))["object"]["sha"]
+    return obj["sha"]
+
+
+def recover_key(plan, repo, caller, job, sha, image):
+    """The cell key of one job (label, cell, arm, workflow, inputs) on `image`."""
+    harness, args, _version = legacy_command(job[3], job[4], plan["program"])
+    return campaign_module().cell_key(image, cell_modules(repo, sha, caller), harness, args)
+
+
+def recover_images(plan, repo, caller, titled, state):
+    """A rolling plan's digests, read from the cells (recover): for each tag,
+    the ##PROV## image= of the newest finished run titled for one of its arms'
+    labels; with a keyed caller, only a run that uploaded the key its job has
+    on that digest, so a later run of the same name on another digest is never
+    taken. A tag with no such cell stays unrecorded (dispatch resolves it)."""
+    images = state.setdefault("images", {})
+    for tag in rolling_tags(plan):
+        arms = {
+            arm
+            for arm in plan["arms"]
+            if (plan["pins"].get(arm, {}).get("image") or plan.get("image")) == tag
+        }
+        runs = sorted(
+            ((r, job) for job in jobs(plan) if job[2] in arms for r in titled(job[0])),
+            key=lambda x: x[0]["id"],
+            reverse=True,
+        )
+        for r, job in runs:
+            if r.get("status") != "completed":
+                continue
+            with tempfile.TemporaryDirectory() as dest:
+                try:
+                    fetch(repo, r["id"], dest)
+                except RuntimeError:
+                    continue
+                prov = prov_of(results_text(dest) or "") or {}
+            digest = DIGEST_RE.search(prov.get("image", ""))
+            if not digest:
+                continue
+            ref = f"{tag.rsplit(':', 1)[0]}@{digest.group(0)}"
+            if caller is not None:
+                sha = plan["pins"].get(job[2], {}).get("source_sha", plan.get("source_sha"))
+                if not sha:  # an arm this plan leaves unpinned (run with --arm): no key
+                    continue
+                key = recover_key(plan, repo, caller, job, sha, ref)
+                if r["id"] not in key_runs(repo, key):
+                    continue
+            images[tag] = ref
+            break
+
+
+def cmd_recover(plan, a):
+    """Rebuild state.json and runs.tsv from GitHub: each label's newest finished
+    run named <generation>/<label>, and with a keyed caller only one that
+    uploaded the job's benchmark-cell-<key>."""
+    work = work_dir(plan, a)
+    if os.path.isdir(work) and os.listdir(work):
+        sys.exit(f"{work} is not empty: recover writes only into an empty --work")
+    repo, wf = target(plan, a)
+    state, ref = {"repo": repo, "workflow": wf}, plan["ref"]
+    if plan.get("freeze") is True:  # the tag the first dispatch made, if it made one
+        tag = f"campaign/{plan['generation']}"
+        sha = tag_commit(repo, tag)
+        if sha:
+            state["ref"], ref = {"branch": plan["ref"], "sha": sha, "tag": tag}, tag
+    by_title = {}
+    for r in dispatched_runs(repo, wf):
+        by_title.setdefault(r.get("display_title"), []).append(r)
+
+    def titled(label):  # newest first
+        return sorted(
+            by_title.get(f"{plan['generation']}/{label}", []), key=lambda r: r["id"], reverse=True
+        )
+
+    caller = read_caller(repo, wf, ref)
+    if rolling_tags(plan):
+        recover_images(plan, repo, caller, titled, state)
+        roll(plan, state, "recorded", work)
+    if caller is None:
+        print(f"{repo} {wf} at {ref} forwards no `key`: runs matched by run-name only",
+              file=sys.stderr)  # fmt: skip
+    found, created, pins, missing, pending = {}, [], {}, [], []
+    for job in selected(plan, a):
+        label, arm = job[0], job[2]
+        sha, image = pin(plan, arm)
+        runs = titled(label)
+        done = [r for r in runs if r.get("status") == "completed"]
+        if not IMAGE_RE.fullmatch(image):  # a rolling tag no cell recorded: no digest to pin
+            done = []
+        elif caller is not None:
+            ids = key_runs(repo, recover_key(plan, repo, caller, job, sha, image))
+            done = [r for r in done if r["id"] in ids]
+        hit = done[0] if done else None
+        newer = [r["id"] for r in runs if r.get("status") != "completed"
+                 and r["id"] > (hit["id"] if hit else 0)]  # fmt: skip
+        if newer:
+            pending.append(f"{label} (run {max(newer)})")
+        elif hit is None:
+            missing.append(label)
+        else:
+            found[label] = hit["id"]
+            created.append(hit["created_at"])
+            pins[arm] = [sha, image]
+    if pending:
+        sys.exit(
+            f"still queued or running: {', '.join(pending)}; nothing written. Run `recover` "
+            "again once they finish"
+        )
+    if found:  # dispatch's date: its first cell's, UTC; else the next dispatch sets it
+        state.update(pins=pins, date=min(created)[:10])
+    save_state(work, state)
+    write_log(work, found)
+    for label, rid in found.items():
+        print(f"{label}\t{rid}")
+    print(f"recovered {len(found)} of {len(selected(plan, a))} cell run(s) into {work}",
+          file=sys.stderr)  # fmt: skip
+    if missing:
+        print(
+            f"no run found for {', '.join(missing)}: reused at dispatch, never sent, or "
+            "dispatched on another key; `dispatch` reuses or sends them",
+            file=sys.stderr,
+        )
 
 
 def results_text(directory):
@@ -1578,6 +1768,7 @@ def reference_verdicts(plan, a):
 COMMANDS = {
     "plan": cmd_plan,
     "dispatch": cmd_dispatch,
+    "recover": cmd_recover,
     "status": cmd_status,
     "collect": cmd_collect,
     "verdicts": cmd_verdicts,
@@ -1591,7 +1782,7 @@ def main(argv=None):
         s = sub.add_parser(name)
         s.add_argument("plan")
         s.add_argument("--arm", help="only this arm's jobs")
-        if name in ("dispatch", "status", "collect"):
+        if name in ("dispatch", "recover", "status", "collect"):
             add_dispatcher(s)
             s.add_argument("--work", help="state directory (default .campaign/<generation>)")
             s.add_argument(
