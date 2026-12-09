@@ -1447,6 +1447,141 @@ def plan_out_work(plan, work, offline=False):
     return code, out.getvalue(), err.getvalue()
 
 
+def recover(plan, work, fake, **kw):
+    """cmd_recover into `work`: (exit code, stdout, stderr)."""
+    cp.gh = fake
+    code = 0
+    with (
+        contextlib.redirect_stdout(io.StringIO()) as out,
+        contextlib.redirect_stderr(io.StringIO()) as err,
+    ):
+        try:
+            cp.cmd_recover(plan, ns(work=work, **kw))
+        except SystemExit as e:
+            code = e.code
+    return code, out.getvalue(), err.getvalue()
+
+
+def finish(fake, first_day="2026-12-08"):
+    """Every fake run completed, the first created on first_day, the others a day later."""
+    for i, r in enumerate(sorted(fake.runs, key=lambda r: r["id"])):
+        r.setdefault("status", "completed")
+        r.setdefault("created_at", f"{first_day if i == 0 else '2026-12-09'}T10:00:00Z")
+
+
+def read_tsv(work):
+    with open(os.path.join(work, "runs.tsv")) as f:
+        return f.read()
+
+
+@case("recover: a change-test plan's runs.tsv and state.json rebuilt from its keyed runs (#497)")
+def _recover():
+    fake = keyed()
+    with tempfile.TemporaryDirectory() as d:
+        plan, first = plan_of(d), os.path.join(d, "first")
+        dispatch(plan, first, fake, cap=10)
+        expect(len(fake.dispatched) == 7, "recover-dispatched", fake.dispatched)
+        # Same run-name, another plan's key (a re-used generation): never taken.
+        fake.runs.append({"id": 500, "display_title": "vtest/control/grid"})
+        fake.cells[500] = ("benchmark-cell-" + "0" * 64, "##RUN## 1 anthocnet 1\n")
+        finish(fake)
+        work = os.path.join(d, "second")
+        code, out, err = recover(plan, work, fake)
+        expect(code == 0 and read_tsv(work) == read_tsv(first), "recover-log",
+               (code, err, read_tsv(work)))  # fmt: skip
+        state, orig = cp.load_state(work), cp.load_state(first)
+        expect(state == dict(orig, date="2026-12-08"), "recover-state", (state, orig))
+        expect("recovered 7 of 7" in err and "\t500" not in out, "recover-print", out + err)
+        # collect and verdicts run on the recovered state as in the first session
+        out_dir = os.path.join(d, "out")
+        code, cerr = collect(plan, work, None, out_dir)
+        expect(code == 0 and "wrote 5 file(s), skipped 0" in cerr, "recover-collect", cerr)
+        real = cp.subprocess.run
+        cp.subprocess.run = lambda cmd, **_k: argparse.Namespace(
+            stdout="    paired 95% CI (n=1): dPDR 0\n"
+        )
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as vout:
+                cp.cmd_verdicts(plan, ns(dir=out_dir))
+        finally:
+            cp.subprocess.run = real
+        lines = vout.getvalue().splitlines()
+        expect(len(lines) == 8 and all("\tpaired 95% CI (n=1)" in ln for ln in lines),
+               "recover-verdicts", lines)  # fmt: skip
+        # a --work that holds a campaign is never overwritten
+        code, _o, err = recover(plan, work, fake)
+        expect(code and "already holds" in str(code), "recover-not-empty", (code, err))
+        # a run of a label queued after its keyed run: nothing written
+        fake.runs.append({"id": 600, "display_title": "vtest/quiet/sat", "status": "queued",
+                          "created_at": "2026-12-09T11:00:00Z"})  # fmt: skip
+        busy = os.path.join(d, "busy")
+        code, _o, err = recover(plan, busy, fake)
+        expect(code and "quiet/sat (run 600)" in str(code) and not os.path.exists(busy),
+               "recover-pending", (code, err))  # fmt: skip
+        # ns3-campaign routes `recover` on a change-test plan here, with --dispatcher rest
+        fake.runs.pop()
+        via = os.path.join(d, "via")
+        routed = cp.campaign_module().change_plan  # campaign.py's own import of this module
+        real_gh, routed.gh = routed.gh, fake
+        try:
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                cp.campaign_module().main(
+                    ["recover", plan["_path"], "--work", via, "--dispatcher", "rest"]
+                )
+            expect(routed.DISPATCHER == "rest" and read_tsv(via) == read_tsv(first),
+                   "recover-cli", routed.DISPATCHER)  # fmt: skip
+        finally:
+            routed.gh = real_gh
+            routed.set_dispatcher("gh")
+
+
+@case("recover: frozen ref and caller read at the tag; a rolling image's digest from ##PROV##")
+def _recover_frozen_rolling():
+    TAGS[TAG] = ROLL1
+    with tempfile.TemporaryDirectory() as d:
+        plan, first = rolling_of(d, freeze=True), os.path.join(d, "first")
+        fake = keyed()
+        dispatch(plan, first, fake, cap=10)
+        expect(len(fake.dispatched) == 7, "recover-frozen-dispatched", fake.dispatched)
+        finish(fake, cp.load_state(first)["date"])
+        # After the dispatch: the tag moves, a bump lands in the caller on main.
+        TAGS[TAG] = ROLL2
+        fake.heads["main"] = "b" * 40
+        fake.callers["main"] = KEY_CALLER.replace(f"@{DEP1}", f"@{'e' * 40}")
+        fake.callers["campaign/vtest"] = KEY_CALLER
+        work = os.path.join(d, "second")
+        code, _out, err = recover(rolling_of(d, freeze=True), work, fake)
+        state, orig = cp.load_state(work), cp.load_state(first)
+        expect(code == 0 and read_tsv(work) == read_tsv(first) and state == orig,
+               "recover-frozen", (code, err, state, orig))  # fmt: skip
+        expect(state["images"] == {TAG: ROLL1} and state["ref"]["tag"] == "campaign/vtest",
+               "recover-frozen-state", state)  # fmt: skip
+        # a dispatch on the recovered state keeps the digest and sends nothing again
+        n = len(fake.dispatched)
+        err = dispatch(rolling_of(d, freeze=True), work, fake, cap=10)
+        expect(len(fake.dispatched) == n and "all 7 job(s) dispatched" in err,
+               "recover-frozen-dispatch", err)  # fmt: skip
+
+
+@case("recover: a caller without `key` matches by run-name; unsent labels are listed")
+def _recover_unkeyed():
+    with tempfile.TemporaryDirectory() as d:
+        plan, first = plan_of(d), os.path.join(d, "first")
+        fake = FakeGh()
+        dispatch(plan, first, fake, cap=2)  # cap 2: two of seven sent
+        finish(fake)
+        work = os.path.join(d, "second")
+        code, _out, err = recover(plan, work, fake)
+        expect(code == 0 and read_tsv(work) == read_tsv(first) and len(cp.read_log(work)) == 2,
+               "recover-unkeyed", (code, err))  # fmt: skip
+        expect("recovered 2 of 7" in err and "no run found for control/vanet-s1, " in err
+               and "run-name only" in err,
+               "recover-unkeyed-missing", err)  # fmt: skip
+
+
 @case("NS3_TOOL_ANTHOCNET: plan flags v2.7.x-image-control's 3.42-vs-3.48 MANET and ISL cells")
 def _corpus_control():
     root = os.environ.get("NS3_TOOL_ANTHOCNET")
