@@ -1448,7 +1448,10 @@ def recover_images(plan, repo, caller, titled, state):
                 continue
             ref = f"{tag.rsplit(':', 1)[0]}@{digest.group(0)}"
             if caller is not None:
-                key = recover_key(plan, repo, caller, job, pin(plan, job[2])[0], ref)
+                sha = plan["pins"].get(job[2], {}).get("source_sha", plan.get("source_sha"))
+                if not sha:  # an arm this plan leaves unpinned (run with --arm): no key
+                    continue
+                key = recover_key(plan, repo, caller, job, sha, ref)
                 if r["id"] not in key_runs(repo, key):
                     continue
             images[tag] = ref

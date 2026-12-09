@@ -1582,6 +1582,31 @@ def _recover_frozen_rolling():
                "recover-frozen-dispatch", err)  # fmt: skip
 
 
+@case("recover: --arm on a rolling plan that pins only that arm skips the other arms' runs")
+def _recover_rolling_one_arm():
+    TAGS[TAG] = ROLL1
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "plan.json")
+        body = {k: v for k, v in PLAN.items() if k != "source_sha"}
+        body.update(rolling_image=True, image=TAG, pins={"control": {"source_sha": SHA}})
+        with open(path, "w") as f:
+            json.dump(body, f)
+        plan = cp.load_plan(path)
+        first, fake = os.path.join(d, "first"), keyed()
+        dispatch(plan, first, fake, cap=10, arm="control")
+        # A newer finished run titled for the unpinned arm's label.
+        fake.runs.append({"id": 800, "display_title": "vtest/quiet/sat"})
+        fake.cells[800] = ("benchmark-cell-" + "2" * 64,
+                           "##RUN## 1 anthocnet 1\n" + prov(image=ROLL2))  # fmt: skip
+        finish(fake, cp.load_state(first)["date"])
+        work = os.path.join(d, "second")
+        code, _out, err = recover(cp.load_plan(path), work, fake, arm="control")
+        state = cp.load_state(work) if code == 0 else {}
+        expect(code == 0 and read_tsv(work) == read_tsv(first)
+               and state.get("images") == {TAG: ROLL1},
+               "recover-rolling-one-arm", (code, err, state))  # fmt: skip
+
+
 @case("recover: a caller without `key` matches by run-name; unsent labels are listed")
 def _recover_unkeyed():
     with tempfile.TemporaryDirectory() as d:
