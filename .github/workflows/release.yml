@@ -62,7 +62,7 @@ jobs:
     if: "${{ github.event_name != 'push' || contains(toJSON(github.event.commits.*.message), 'chore(release): bump version ') }}"
 # org-sync:end release-gate
     permissions: { contents: write, pull-requests: write, id-token: write, attestations: write }
-    uses: swarm-routing/.github/.github/workflows/reusable-release.yml@1c5c65bddfa939c057e426b0f2ad0afa43f7a6a3 # main@2026-12-09
+    uses: swarm-routing/.github/.github/workflows/reusable-release.yml@136976debb6db8403e3c0733d2fd00870d00242a # main@2026-12-09
     with:
       mode: ${{ inputs.mode }}   # empty on push: release
       increment: ${{ inputs.increment != 'auto' && inputs.increment || '' }}   # '' for auto and on push
@@ -84,7 +84,7 @@ jobs:
     needs: release
     if: ${{ needs.release.outputs.mode == 'release' }}
     permissions: { contents: read, packages: write, id-token: write, attestations: write }
-    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@1c5c65bddfa939c057e426b0f2ad0afa43f7a6a3 # main@2026-12-09
+    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@136976debb6db8403e3c0733d2fd00870d00242a # main@2026-12-09
     with:
       modules: routing-bench=ns3/routing-bench
       image: ns3-tools
@@ -160,7 +160,7 @@ jobs:
         id: bot
         continue-on-error: true
         timeout-minutes: 2
-        uses: swarm-routing/.github/.github/actions/bot-token@1c5c65bddfa939c057e426b0f2ad0afa43f7a6a3 # main@2026-12-09
+        uses: swarm-routing/.github/.github/actions/bot-token@136976debb6db8403e3c0733d2fd00870d00242a # main@2026-12-09
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
