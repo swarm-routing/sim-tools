@@ -1468,13 +1468,13 @@ def cmd_recover(plan, a):
         sha, image = pin(plan, arm)
         runs = titled(label)
         done = [r for r in runs if r.get("status") == "completed"]
-        if caller is not None and IMAGE_RE.fullmatch(image):
+        if not IMAGE_RE.fullmatch(image):  # a rolling tag no cell recorded: no digest to pin
+            done = []
+        elif caller is not None:
             harness, args, _version = legacy_command(jwf, inp, plan["program"])
             key = campaign_module().cell_key(image, cell_modules(repo, sha, caller), harness, args)
             ids = key_runs(repo, key)
             done = [r for r in done if r["id"] in ids]
-        elif caller is not None:  # a rolling tag no cell recorded: no key to match
-            done = []
         hit = done[0] if done else None
         newer = [r["id"] for r in runs if r.get("status") != "completed"
                  and r["id"] > (hit["id"] if hit else 0)]  # fmt: skip
