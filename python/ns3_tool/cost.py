@@ -21,6 +21,16 @@ sum x). The error reported is n and the RMSE in seconds. An arm without
 samples is unknown: it gets the slowest fitted arm's prediction as a stated
 upper bound, and with no fitted arm at all there is no number.
 
+Each job is priced from its own configuration (sim-tools#504): a sample
+records the cost keys its ##CONFIG## names (COST_KEYS: scenario, flows,
+cbrBps, areaX, areaY, speed, pause, range, propagation, mobility,
+transport), and a job's curve is fitted over the samples of its arm that
+agree with it on every cost key its args set (config_of). So a protocol's
+heavy anchor cells (100 nodes, two-ray, 900 s) no longer price its light
+smoke cells. With no sample of that configuration the job falls back to the
+arm's curve over all its samples, and the `estimate` and `limit` lines say it
+is an extrapolation. `fit` prints the per-arm curves.
+
     python3 cost.py fit [PATH...]       # every fit and its error (default: the store)
     python3 cost.py seed DIR [--append] # samples of a benchmarks checkout or a cells dir
 
@@ -74,6 +84,25 @@ STEP_LIMIT_MIN = 340  # reusable-benchmark-cell.yml's run step, timeout-minutes 
 STEP_MARGIN = 0.70  # flag a job above this share of the step limit
 K_GRID = [round(0.5 + 0.05 * i, 2) for i in range(51)]  # 0.50 .. 3.00
 CONFIG = re.compile(r"^\s*##CONFIG##\s+(\S+=.*)$")
+# #504: the configuration keys that change a run's cost beside nNodes and time
+# (which the curve fits). A sample records those its ##CONFIG## names; a job
+# is priced from the samples that agree with it on every one its args set.
+COST_KEYS = (
+    "scenario",
+    "flows",
+    "cbrBps",
+    "areaX",
+    "areaY",
+    "speed",
+    "pause",
+    "range",
+    "propagation",
+    "mobility",
+    "transport",
+)
+# Recorded on every sample since ns3-tools#95 (None when absent); the others
+# only when the ##CONFIG## names them, so older samples keep their shape.
+ALWAYS_KEYS = ("scenario", "flows", "cbrBps")
 
 
 def store_path(cache):
@@ -121,23 +150,26 @@ def samples_of_text(text, profile="optimized", program=None, source=None):
         for p in bench_parse.parse_perf(line):
             if p["seed"] is None or p["wall_s"] is None or p["arm"] in (None, "all"):
                 continue
-            block.append(
-                {
-                    "kind": "perf",
-                    "arm": p["arm"],
-                    "program": prog,
-                    "profile": profile,
-                    "scenario": config.get("scenario", p["scenario"]),
-                    "nNodes": _num(config.get("nNodes")),
-                    "time": _num(config.get("time")),
-                    "flows": _num(config.get("flows")),
-                    "cbrBps": _num(config.get("cbrBps")),
-                    "seed": p["seed"],
-                    "wall_s": p["wall_s"],
-                    "cpu_s": p["cpu_s"],
-                    "events": p["events"],
-                }
-            )
+            row = {
+                "kind": "perf",
+                "arm": p["arm"],
+                "program": prog,
+                "profile": profile,
+                "scenario": config.get("scenario", p["scenario"]),
+                "nNodes": _num(config.get("nNodes")),
+                "time": _num(config.get("time")),
+                "flows": _num(config.get("flows")),
+                "cbrBps": _num(config.get("cbrBps")),
+                "seed": p["seed"],
+                "wall_s": p["wall_s"],
+                "cpu_s": p["cpu_s"],
+                "events": p["events"],
+            }
+            for k in COST_KEYS:  # #504
+                if k not in ALWAYS_KEYS and k in config:
+                    v = _num(config[k])
+                    row[k] = config[k] if v is None else v
+            block.append(row)
     return out
 
 
@@ -290,12 +322,22 @@ def predict(f, nodes, time):
     return max(0.0, f["a"] + f["b"] * nodes ** f["k"] * time)
 
 
+class Fits(dict):
+    """{(program, arm, profile): fit}, the arm's curve over all its samples,
+    keeping the samples so a job can be priced from its own configuration
+    (#504, config_fit)."""
+
+    def __init__(self, curves, samples):
+        super().__init__(curves)
+        self.samples = samples
+        self.by_config = {}
+
+
 def fits(samples):
-    """{(program, arm, profile): fit} of the perf samples."""
+    """{(program, arm, profile): fit} of the perf samples (a Fits)."""
+    perf = [s for s in samples if s.get("kind", "perf") == "perf"]
     groups = {}
-    for s in samples:
-        if s.get("kind", "perf") != "perf":
-            continue
+    for s in perf:
         key = (s.get("program"), s.get("arm"), s.get("profile"))
         groups.setdefault(key, []).append((s.get("nNodes"), s.get("time"), s.get("wall_s")))
     out = {}
@@ -303,7 +345,53 @@ def fits(samples):
         f = fit(pts)
         if f:
             out[key] = f
-    return out
+    return Fits(out, perf)
+
+
+def config_of(params):
+    """The cost keys a job's parsed args set ({key: value}), for config_fit."""
+    return {k: params[k] for k in COST_KEYS if params.get(k) not in (None, True)}
+
+
+def _same(a, b):
+    na, nb = _num(a), _num(b)
+    if na is not None and nb is not None:
+        return float(na) == float(nb)
+    return str(a) == str(b)
+
+
+def config_fit(fitted, program, arm, profile, config):
+    """The fit over the samples of (program, arm, profile) that agree with
+    `config` on every key it sets (#504); a sample that does not record a key
+    does not agree. None when no such sample fits (or `fitted` holds no
+    samples: a plain dict)."""
+    samples = getattr(fitted, "samples", None)
+    if samples is None or not config:
+        return None
+    ck = (program, arm, profile, tuple(sorted((k, str(v)) for k, v in config.items())))
+    if ck not in fitted.by_config:
+        pts = [
+            (s.get("nNodes"), s.get("time"), s.get("wall_s"))
+            for s in samples
+            if (s.get("program"), s.get("arm"), s.get("profile")) == (program, arm, profile)
+            and all(s.get(k) is not None and _same(s.get(k), v) for k, v in config.items())
+        ]
+        fitted.by_config[ck] = fit(pts)
+    return fitted.by_config[ck]
+
+
+def arm_fit(fitted, program, arm, profile, config=None):
+    """(fit, basis) of an arm: 'fit' (the cell's configuration, or no
+    configuration given: the arm's curve), 'extrapolated' (a configuration
+    with no sample: the arm's curve over all its samples), or (None, None)."""
+    if config:
+        f = config_fit(fitted, program, arm, profile, config)
+        if f:
+            return f, "fit"
+    f = fitted.get((program, arm, profile))
+    if f:
+        return f, ("extrapolated" if config else "fit")
+    return None, None
 
 
 def overhead(samples):
@@ -315,14 +403,16 @@ def overhead(samples):
     return (xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2), len(xs)
 
 
-def arm_wall(fitted, program, arm, profile, nodes, time):
-    """(seconds per run, basis): basis is 'fit', 'bound:<arm>' (the slowest
-    fitted arm, an upper bound) or None with seconds None (unknown)."""
+def arm_wall(fitted, program, arm, profile, nodes, time, config=None):
+    """(seconds per run, basis): basis is 'fit' (from the samples of the
+    cell's `config` when given, #504), 'extrapolated' (no sample of that
+    configuration: the arm's curve over all its samples), 'bound:<arm>' (the
+    slowest fitted arm, an upper bound) or None with seconds None (unknown)."""
     if not nodes or not time:
         return None, None
-    f = fitted.get((program, arm, profile))
+    f, basis = arm_fit(fitted, program, arm, profile, config)
     if f:
-        return predict(f, nodes, time), "fit"
+        return predict(f, nodes, time), basis
     for same in (True, False):  # the slowest fitted arm, same program and profile first
         cands = [
             (predict(g, nodes, time), a)
@@ -345,24 +435,33 @@ def makespan(durations, slots):
 
 
 def estimate(jobs, arms, fitted, over, cap, program, profile="optimized"):
-    """The cost of `jobs` [(label, nNodes, time, seeds_in_block, reusable)].
+    """The cost of `jobs` [(label, nNodes, time, seeds_in_block, reusable[,
+    config])], `config` the cost keys the job's args set (config_of, #504).
 
-    Returns {arms: {arm: {cells, reusable, minutes, elapsed, basis}},
-    total: {...}, overhead: seconds or None}; minutes/elapsed are None when
-    unknown. A job runs its arms and seeds one after another; reusable jobs
-    are free; elapsed is the makespan at `cap` with the runners free."""
+    Returns {arms: {arm: {cells, reusable, minutes, elapsed, basis,
+    extrapolated}}, total: {...}, overhead: seconds or None}; minutes/elapsed
+    are None when unknown, and `extrapolated` counts the jobs priced from the
+    arm's curve for want of samples of their configuration. A job runs its
+    arms and seeds one after another; reusable jobs are free; elapsed is the
+    makespan at `cap` with the runners free."""
     per_arm, durations, unknown = {}, [], False
     run = [j for j in jobs if not j[4]]
     for arm in arms:
         row = {"cells": len(jobs), "reusable": len(jobs) - len(run), "basis": "fit"}
+        row["extrapolated"], row["fit"] = 0, None
         secs = []
-        for _label, nodes, time, n, _r in run:
-            w, basis = arm_wall(fitted, program, arm, profile, nodes, time)
+        for label, nodes, time, n, *rest in run:
+            config = rest[1] if len(rest) > 1 else None
+            w, basis = arm_wall(fitted, program, arm, profile, nodes, time, config)
             if w is None:
                 row["basis"] = None
                 break
-            if basis != "fit":
+            if basis == "extrapolated":
+                row["extrapolated"] += 1
+            elif basis != "fit":
                 row["basis"] = basis
+            if row["fit"] is None and basis in ("fit", "extrapolated"):
+                row["fit"] = arm_fit(fitted, program, arm, profile, config)[0]
             secs.append(w * n)
         if row["basis"] is None:
             row.update(minutes=None, elapsed=None)
@@ -392,8 +491,13 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
     lines = []
     for arm, r in est["arms"].items():
         if r["basis"] == "fit":
-            f = fitted[(program, arm, profile)]
+            f = r.get("fit") or fitted[(program, arm, profile)]
             why = f"fit: n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2f} s"
+            if r.get("extrapolated"):  # #504
+                why += (
+                    f"; extrapolated for {r['extrapolated']} of {r['cells'] - r['reusable']} "
+                    "job(s): no samples of their configuration, the arm's curve over all its samples"
+                )
         elif r["basis"]:
             why = f"no samples: upper bound from the slowest known arm, {r['basis'][6:]}"
         else:
@@ -433,17 +537,20 @@ def step_margin(flag=None, plan_value=None):
     return float(m)
 
 
-def job_wall(fitted, program, arms, nodes, time, profile="optimized"):
+def job_wall(fitted, program, arms, nodes, time, profile="optimized", config=None):
     """(seconds per seed, basis) of one job: its arms one after another; basis
-    'fit', 'bound:<arm>' (an upper bound) or None with seconds None (unknown)."""
+    'fit', 'extrapolated' (an arm with no sample of `config`, #504),
+    'bound:<arm>' (an upper bound) or None with seconds None (unknown)."""
     if not arms:
         return None, None
     total, basis = 0.0, "fit"
     for arm in arms:
-        w, b = arm_wall(fitted, program, arm, profile, nodes, time)
+        w, b = arm_wall(fitted, program, arm, profile, nodes, time, config)
         if w is None:
             return None, None
-        if b != "fit":
+        if b == "extrapolated":
+            basis = b if basis == "fit" else basis
+        elif b != "fit":
             basis = b
         total += w
     return total, basis
@@ -451,7 +558,8 @@ def job_wall(fitted, program, arms, nodes, time, profile="optimized"):
 
 def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized"):
     """(lines, flagged labels) of the jobs `rows` [(label, program, arms, nNodes,
-    time, seeds)] against `margin` of the step limit, as `limit` lines."""
+    time, seeds[, config])] against `margin` of the step limit, as `limit`
+    lines; `config` the cost keys the job's args set (config_of, #504)."""
     cap = margin * limit
     over = f"{round(cap, 1):g} min ({round(margin * 100, 1):g}% of the {limit}-min step limit"
     fitted = fits(samples)
@@ -461,18 +569,21 @@ def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized")
             f"against {over}; seed the store with cost.py seed DIR --append)"
         ], []
     lines, flagged = [], []
-    for label, program, arms, nodes, time, seeds in rows:
-        per, basis = job_wall(fitted, program, arms, nodes, time, profile)
+    for label, program, arms, nodes, time, seeds, *rest in rows:
+        config = rest[0] if rest else None
+        per, basis = job_wall(fitted, program, arms, nodes, time, profile, config)
         if per is None:
             lines.append(
                 f"limit\t{label}\tunknown\t(no samples for its arms, no --protocols, "
                 "or no --nNodes/--time)"
             )
             continue
-        bound = basis != "fit"
+        bound = basis not in ("fit", "extrapolated")
         minutes = per * seeds / 60
         est = f"{'<=' if bound else '~'}{minutes:.1f} min"
         why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if bound else ""
+        if basis == "extrapolated":  # #504
+            why = "\t(extrapolated: no samples of its configuration, the arm's curve over all its samples)"
         if minutes <= cap:
             lines.append(f"limit\t{label}\t{est}\tok{why}")
             continue

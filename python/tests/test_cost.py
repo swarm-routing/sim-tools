@@ -332,8 +332,92 @@ def test_step_limit():
             check("0 < margin <= 1" in str(e.code), f"step margin {bad!r} refused")
 
 
+SMOKE = os.path.join(TESTS, "fixtures", "perf", "smoke-cost-seed-1")
+SMOKE_ARGS = (
+    "--scenario=paper --nNodes=50 --time=300 --areaX=1500 --areaY=300 --speed=20 "
+    "--pause={pause} --range=300 --propagation=range --transport=udp --runs=20 "
+    "--protocols=beeadhoc --diag"
+)
+
+
+def config_of_args(args):
+    """cost.config_of of `--k=v` args, parsed as campaign.parameters does."""
+    p = {}
+    for tok in args.split():
+        k, eq, v = tok[2:].partition("=")
+        p[k] = (cost._num(v) if cost._num(v) is not None else v) if eq else True
+    return cost.config_of(p)
+
+
+def test_config_fit():
+    """#504: a job is priced from the samples of its own configuration."""
+    prog, rng = "routing-compare", random.Random(504)
+    light = {"propagation": "range", "flows": 10}
+    heavy = {"propagation": "tworay", "flows": 25}
+    rows = []
+    for conf, a, b in ((light, 1.0, 1e-3), (heavy, 10.0, 1e-2)):
+        for n in (20, 50, 100):
+            for t in (100, 300, 900):
+                w = (a + b * n * t) * (1 + rng.uniform(-0.01, 0.01))
+                rows.append({"kind": "perf", "id": f"{conf['flows']}-{n}-{t}", "arm": "x",
+                             "program": prog, "profile": "optimized", "scenario": "paper",
+                             "nNodes": n, "time": t, "seed": 1, "wall_s": w, **conf})  # fmt: skip
+    fitted = cost.fits(rows)
+    for conf, a, b in ((light, 1.0, 1e-3), (heavy, 10.0, 1e-2)):
+        w, basis = cost.arm_wall(fitted, prog, "x", "optimized", 50, 300, conf)
+        check(
+            basis == "fit" and close(w, a + b * 50 * 300, 0.05),
+            f"config fit: {conf} priced from its own samples ({w:.1f} s, {basis})",
+        )
+    curve = cost.predict(fitted[(prog, "x", "optimized")], 50, 300)
+    w, basis = cost.arm_wall(fitted, prog, "x", "optimized", 50, 300, {"propagation": "log"})
+    check(
+        basis == "extrapolated" and w == curve,
+        "config fit: no sample of the configuration, the old curve, said so",
+    )
+    w, basis = cost.arm_wall(fitted, prog, "x", "optimized", 50, 300)
+    check(basis == "fit" and w == curve, "config fit: no configuration given, the old curve")
+    old = {k: v for k, v in rows[0].items() if k != "propagation"}  # a sample without the key
+    w, basis = cost.arm_wall(cost.fits([old]), prog, "x", "optimized", 50, 300, light)
+    check(basis == "extrapolated", "config fit: a sample that does not record a key never agrees")
+    check(
+        config_of_args("--scenario=paper --nNodes=50 --time=300 --flows=10 --diag --pause=30")
+        == {"scenario": "paper", "flows": 10, "pause": 30},
+        "config_of: the cost keys the args set, not nNodes, time or a bare flag",
+    )
+    jobs = [("l", 50, 300, 2, False, light), ("u", 50, 300, 2, False, {"mobility": "gauss"})]
+    est = cost.estimate(jobs, ["x"], fitted, None, 1, prog)
+    lines = cost.report(est, 1, fitted, prog)
+    check(
+        est["arms"]["x"]["extrapolated"] == 1
+        and any("extrapolated for 1 of 2 job(s)" in ln for ln in lines)
+        and est["total"]["bound"] is False,
+        f"estimate: an extrapolated job is counted and said so ({lines})",
+    )
+    s = cost.cells_samples(SMOKE)
+    check(
+        len(s) == 40 and all(x["propagation"] == "range" and x["pause"] in (30, 300)
+                             and x["areaX"] == 1500 for x in s),
+        "samples: a cell's cost keys are recorded",
+    )  # fmt: skip
+
+    # The BeeAdHoc smoke (#504): 4 jobs of 20 seeds, measured ~35 runner-min,
+    # priced among the anchor cells (bee-anchor-2: 100 nodes, 900 s, tworay).
+    both = cost.cells_samples(BEE) + s
+    rows = [("p%d" % p, prog, ["beeadhoc"], 50, 300, 20, config_of_args(SMOKE_ARGS.format(pause=p)))
+            for p in (30, 300, 30, 300)]  # fmt: skip
+    total = 0.0
+    lines, _flagged = cost.step_limit(rows, both, 0.7)
+    for ln in lines[:-1]:
+        total += float(ln.split("\t")[2].lstrip("~").split()[0])
+    check(35 / 2 <= total <= 35 * 2, f"smoke: {total:.1f} runner-min, within 2x of 35 ({lines})")
+    alone = cost.step_limit(rows, s, 0.7)[0]
+    check(lines == alone, "smoke: the anchor cells do not move its price")
+
+
 if __name__ == "__main__":
     test_fit()
+    test_config_fit()
     test_estimate()
     test_samples()
     test_seed()
