@@ -79,7 +79,7 @@ flag or a condition, absent rather than zero when they do not apply):
 
 | Marker | Fields | When |
 |--------|--------|------|
-| `##DROPID##` | `<seed> <arm> key=value ...`, ending in `hopsMean= hopsN= [hopsDup=]` (below) | UDP runs |
+| `##DROPID##` | `<seed> <arm> key=value ...`, with `hopsMean= hopsN= [hopsDup=]` and the terminal-fate partition `delivered= term*= unseen=` (below) | UDP runs |
 | `##REINJ##` | `<seed> <arm> key=value ...` | arms whose measurement keeps the re-injection books |
 | `##DIAG##` | `<seed> <arm> attack key=value ...` | `--blackhole`/`--grayhole` (below) |
 | `##RUN##` | `<seed> <arm> pdr delay delay99 thrput nrl jitter off50 off90 nrl_bytes` | always; positional, the row pairing uses |
@@ -168,6 +168,70 @@ They are appended at the end of the line under contract v1 (golden rule
 11): `##DROPID##` is free-form in `benchmarks`' `schemas/markers/v1.json`, no
 existing key changes meaning, every other line is byte-identical, and TCP runs
 (no `##DROPID##`) are unchanged.
+
+## `##DROPID##`: each packet's terminal fate, for every arm
+
+The drop book's causes (`# drops`, and `macDrops`, `hopLoss` on `##DROPID##`)
+count loss *events*. The per-packet book (AntHocNet #761) follows every
+offered data packet by its `(flow, seq)` key through the IP and MAC traces and
+keeps the last thing that happened to it, so each packet ends in exactly one
+class. Since sim-tools#475 the harness keeps that book for every arm of a UDP
+run and writes it on every `##DROPID##` line, so the TTL-expiry and MAC shares
+are measured per seed for any arm:
+
+```
+##DROPID## <seed> <arm> ... hopsMean=<mean> hopsN=<n> [hopsDup=<n>] delivered=<n> termMac=<n> termRoute=<n> termTtl=<n> termOther=<n> termTx=<n> termAtNode=<n> unseen=<n> [termAttack=<n>]
+##DROPID## 2 aodv hopTx=... unackedRx=0 pqSilent=192 pqEcb=778 hopsMean=1.2831 hopsN=219 hopsDup=0 delivered=219 termMac=0 termRoute=778 termTtl=0 termOther=0 termTx=61 termAtNode=192 unseen=0
+```
+
+| Key | The offered packets that ... |
+|-----|------------------------------|
+| `delivered` | reached a sink (distinct `(flow, seq)` keys; a copy counts once) |
+| `termMac` | were last dropped by the MAC at its retry limit |
+| `termRoute` | were last dropped at IP for want of a route (`DROP_NO_ROUTE`, `DROP_ROUTE_ERROR`: a pending-queue drop, for instance), or were refused at their source with no route and never entered IP (the sends an arm reports through `AdjustCounts`, OLSR's #510) |
+| `termTtl` | were last dropped at IP with the TTL spent |
+| `termOther` | were last dropped at IP for another reason |
+| `termTx` | were last seen handed to a radio and never again: lost on the channel, or dropped in an interface queue (the channel pool) |
+| `termAtNode` | were last seen at a node and never again: still queued when the run stopped, or shed with no trace (attributed to no cause) |
+| `unseen` | were offered (FlowMonitor) but seen by no hook: `0` when the books agree; negative means a packet was booked twice (`ns3-scenario-check` FAILs that) |
+| `termAttack` | were last dropped by a `--blackhole`/`--grayhole` attacker; only with an attacker |
+
+The partition closes per seed: `delivered + termMac + termRoute + termTtl +
+termOther + termTx + termAtNode + unseen [+ termAttack]` equals the offered
+packets (the `##RUN##` PDR's denominator). The TTL-expiry share of a seed is
+`termTtl` over that sum, the MAC share `termMac` over it. On the arms with a
+pending queue the partition agrees with #229's books: AODV's `termRoute`
+equals `pqEcb` and `termAtNode` `pqSilent` where no other loss occurs.
+
+Where the fields sit depends on whether the arm asked for the book
+(`Measurement::TrackPacketFate()`, the adaptive arms):
+
+- **An arm that asked** (#761) has them after `unackedRx`/`pqSilent pqEcb`,
+  preceded by `recovered=` and `recoveredPkts=` (the losses its re-injections
+  undid, in events and in packets), and its drop book's `mac`, `route`, `ttl`
+  and `chan` count these packets instead of loss events. Its line is
+  unchanged by sim-tools#475.
+- **Every other arm** has them appended at the end of the line, after the
+  hop fields, without `recovered=`/`recoveredPkts=`; its drop book, `overlap`
+  and every other line keep their event meaning, byte for byte.
+
+They are written where the book keyed at least one of the arm's data packets,
+or where no offered packet entered IP (a measured zero); an arm whose data the
+book cannot read (a header between IPv4 and UDP: below) has none (absence,
+not zero: #382). For an arm with its own header after UDP the key comes from
+the source's packet tag (#474). Read them through the reader:
+
+```bash
+python3 python/ns3_tool/bench_parse.py --get termTtl --from dropid --proto termite CELL   # "<seed> <value>" per seed
+```
+
+Contract v1 (golden rule 11): the fields are appended, no key changes meaning,
+an arm that asked keeps its line byte for byte, and keeping the book connects
+trace sinks only, so no simulation event changes: on `main`'s paper, `--sink`
+(converge), fanet and 802.11a static-mesh (hwmp) cells and an attacked cell,
+every line but `##DROPID##` and `##PERF##` is byte-identical, `##PERF##`
+differs only in CPU and wall time and peak RSS (its event counts are equal),
+and every `##DROPID##` line is identical up to the appended suffix.
 
 ## `##ROUTE##`: which arms it covers
 

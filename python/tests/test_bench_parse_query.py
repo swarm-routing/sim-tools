@@ -398,6 +398,53 @@ def test_dropid_hops_per_seed():
     print("ok: ##DROPID## hopsMean/hopsN/hopsDup per seed (#476)")
 
 
+# sim-tools#475: the terminal-fate partition on every UDP arm's ##DROPID##.
+# The stock arms' lines from one routing-compare --nNodes=20 --time=20
+# --runs=2 --protocols=aodv,olsr run (prefix cut at unackedRx=): appended
+# after hopsDup. An arm that asks for the book (#761) keeps it before
+# pqSilent/hopsMean, with recovered= (anchor-ara-p0-pc769.txt seed 1's tail).
+FATE_CELL = """\
+##DROPID## 1 aodv hopTx=10 unackedRx=0 pqSilent=251 pqEcb=883 hopsMean=1.0000 hopsN=123 hopsDup=0 delivered=123 termMac=0 termRoute=883 termTtl=0 termOther=0 termTx=0 termAtNode=251 unseen=0
+##DROPID## 2 aodv hopTx=10 unackedRx=0 pqSilent=192 pqEcb=778 hopsMean=1.2831 hopsN=219 hopsDup=0 delivered=219 termMac=0 termRoute=778 termTtl=0 termOther=0 termTx=61 termAtNode=192 unseen=0
+##DROPID## 1 olsr hopTx=10 unackedRx=0 hopsMean=1.0000 hopsN=42 hopsDup=0 delivered=42 termMac=0 termRoute=1215 termTtl=0 termOther=0 termTx=0 termAtNode=0 unseen=0
+##DROPID## 1 ara hopTx=10 unackedRx=1 recovered=316 recoveredPkts=307 delivered=7860 termMac=2 termRoute=20 termTtl=113 termOther=0 termTx=0 termAtNode=0 unseen=0
+"""
+
+FATE_KEYS = (
+    "delivered",
+    "termMac",
+    "termRoute",
+    "termTtl",
+    "termOther",
+    "termTx",
+    "termAtNode",
+    "unseen",
+)
+
+
+def test_dropid_fate_every_arm():
+    d = bp.parse_dropid(FATE_CELL)
+    for arm, seed in (("aodv", 1), ("aodv", 2), ("olsr", 1), ("ara", 1)):
+        missing = [k for k in FATE_KEYS if k not in d[arm][seed]]
+        check(not missing, f"{arm} seed {seed}: every fate key read, missing {missing}")
+    check("recovered" not in d["aodv"][1], "no recovered= on an arm that did not ask")
+    check(d["ara"][1]["recovered"] == "316", "an arm that asked keeps recovered=")
+    check(
+        bp.query(FATE_CELL, "aodv", "termTx", "dropid") == ["1 0", "2 61"],
+        "--from dropid reads a fate key per seed on a stock arm",
+    )
+    check(bp.query(FATE_CELL, "ara", "termTtl", "dropid") == ["1 113"], "and on an adaptive arm")
+    proc = subprocess.run(
+        [*BP_CLI, "--get", "termRoute", "--from", "dropid", "--proto", "olsr", "-"],
+        input=FATE_CELL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check(proc.returncode == 0 and proc.stdout == "1 1215\n", f"CLI dropid fate: {proc}")
+    print("ok: ##DROPID## terminal fates per seed on every arm (sim-tools#475)")
+
+
 # #478: ##ENERGY## lines as routing-bench writes them: with a battery
 # (--energySource, the wsn-single-hop anchor's aodv seeds 1-2) they end in the
 # residual mean; without one (routing-compare --time=20 --runs=1
@@ -439,6 +486,7 @@ def test_energy_per_seed():
 if __name__ == "__main__":
     test_energy_per_seed()
     test_dropid_hops_per_seed()
+    test_dropid_fate_every_arm()
     test_equivalence_on_committed_cells()
     test_stock_arms_verdict()
     test_run_rows()

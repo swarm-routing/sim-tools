@@ -164,7 +164,9 @@ public:
     /// a protocol that re-routes after a MAC or an ARP drop (UDP only: the
     /// (flow, seq) key does not exist under TCP). The drop book's mac, route,
     /// ttl and chan columns then count packets, and \#\#DROPID\#\# gains the fate
-    /// partition.
+    /// partition. (sim-tools#475: the harness keeps the book for every UDP arm
+    /// and appends the partition to its \#\#DROPID\#\# line; only an arm that
+    /// asks has its drop book's columns replaced by it.)
     virtual void TrackPacketFate() = 0;
     /// #229: pending-queue conservation (pqSilent/pqEcb on \#\#DROPID\#\#).
     virtual void TrackPendingQueue() = 0;
