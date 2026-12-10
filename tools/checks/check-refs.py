@@ -22,8 +22,9 @@ ns3-tools#247):
   repository), upper case, a hyphen, three digits or more (#487): `omnet-1`,
   `OMNETPP-001`, `INET-002`, `ns3_005` are refused with the canonical spelling.
   An `NS3`, `OMNET` or `PROC` ID must have its row in one of the registers
-  among the files checked (`| ID | ...` in `docs/ns3-bugs.md`,
-  `docs/omnet-bugs.md`), and a link whose text is an ID and whose target is a
+  among the files checked (`| ID | ...` in a `*-bugs.md`: `docs/ns3-bugs.md`,
+  `docs/omnet-bugs.md`; with none among them IDs are not looked up, and an
+  ID inside a path is not a reference), and a link whose text is an ID and whose target is a
   local markdown file must point at that ID's register row or RCAPA (a file
   holding the row, or headed `# ID`).
 
@@ -70,7 +71,9 @@ GL_URL = re.compile(
 # `omnetpp-6.0`) is not read as an ID.
 RCAPA_ID = re.compile(r"(?<![\w-])(NS3|OMNET|PROC|NST)-(\d{3,})(?![\w-])")
 NEAR_ID = re.compile(
-    r"(?<![\w/.-])(ns-?3|omnet(?:pp)?|inet|proc|nst)[-_](\d+)(?![\w.-])", re.IGNORECASE
+    # a period ends a sentence unless a word goes on after it (6.0, .patch)
+    r"(?<![\w/.-])(ns-?3|omnet(?:pp)?|inet|proc|nst)[-_](\d+)(?![\w-]|\.\w)",
+    re.IGNORECASE,
 )
 CANONICAL_PREFIX = {
     "ns3": "NS3",
@@ -84,6 +87,7 @@ CANONICAL_PREFIX = {
 REGISTERED = ("NS3", "OMNET", "PROC")  # the prefixes a register row holds
 ROW_ID = re.compile(r"^\|\s*((?:NS3|OMNET|PROC)-\d{3,})\s*\|")
 HEADING_ID = re.compile(r"^#\s+((?:NS3|OMNET|PROC|NST)-\d{3,})\b")
+REGISTER_FILE = re.compile(r"-bugs\.md$")  # docs/ns3-bugs.md, docs/omnet-bugs.md
 QUALIFIED_TEXT = re.compile(
     r"^(swarm-routing/[\w.-]+#\d+|nsnam/ns-3-dev[#!]\d+|omnetpp/omnetpp#\d+|inet-framework/inet#\d+)$"
 )
@@ -234,7 +238,10 @@ def check_text(
         found.extend((n, c, msg) for c, msg in check_line(line))
         found.extend((n, c, msg) for c, msg in check_ids(line))
         if known is not None:
-            for m in RCAPA_ID.finditer(strip_targets(line)):
+            read = strip_targets(line)
+            for m in RCAPA_ID.finditer(read):
+                if read[m.start() - 1 : m.start()] == "/" or read[m.end() : m.end() + 1] == "/":
+                    continue  # a path (ns3/patches/NS3-001/), not a reference
                 if m.group(1) in REGISTERED and m.group(0) not in known:
                     found.append((n, m.start() + 1, f"{m.group(0)} has no row in a register"))
         if base is not None:
@@ -273,12 +280,13 @@ def main(argv: list[str]) -> int:
     bad = 0
     files = files_of(argv)
     texts = {path: path.read_text(encoding="utf-8") for path in files}
-    known: set[str] = set()
-    for text in texts.values():
-        known |= registered_ids(text)
-    # no register among the files: the IDs cannot be looked up, so are not
+    # The registers (docs/ns3-bugs.md, docs/omnet-bugs.md) hold the rows; an
+    # RCAPA's own tables register nothing. With no register among the files
+    # the IDs cannot be looked up, so are not (None); an empty register is.
+    registers = [text for path, text in texts.items() if REGISTER_FILE.search(path.name)]
+    known = set().union(*map(registered_ids, registers)) if registers else None
     for path, text in texts.items():
-        for n, c, msg in check_text(text, known or None, path.parent):
+        for n, c, msg in check_text(text, known, path.parent):
             print(f"{path}:{n}:{c}: {msg}")
             bad += 1
     print(f"check-refs: {len(files)} file(s), {bad} unqualified reference(s)", file=sys.stderr)
@@ -323,6 +331,7 @@ BAD = {
     "INET-003 bug": "written OMNET-003",
     "`ns3_005` in code": "written NS3-005",
     "Ns3-12 here": "written NS3-012",
+    "See omnet-1.": "written OMNET-001",
     "proc-001": "written PROC-001",
     "OMNET-01 short": "written OMNET-001",
 }
@@ -412,6 +421,27 @@ def self_test_ids(d: Path) -> int:
             fails += 1
     if len(lines) != len(want) + 2:  # the run alone: the two links only
         print(f"FAIL: findings {lines}")
+        fails += 1
+
+    # Only a register registers (an RCAPA's own table does not); an empty
+    # register is still a register; an ID in a path is not a reference.
+    two = d / "two"
+    two.mkdir()
+    (two / "omnet-bugs.md").write_text("| ID | Bug |\n|----|-----|\n", encoding="utf-8")
+    (two / "rcapa.md").write_text(
+        "# OMNET-001: no row yet\n\n| OMNET-999 | comparison |\n"
+        "`omnetpp/patches/OMNET-007/apply.sh` and omnetpp/patches/OMNET-007/\n",
+        encoding="utf-8",
+    )
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        code = main([str(two / "omnet-bugs.md"), str(two / "rcapa.md")])
+    got = sorted(line.split("rcapa.md:", 1)[-1] for line in out.getvalue().splitlines())
+    if code != 1 or got != [
+        "1:3: OMNET-001 has no row in a register",
+        "3:3: OMNET-999 has no row in a register",
+    ]:
+        print(f"FAIL: an empty register, an RCAPA's table, a path ({code}, {got})")
         fails += 1
     return fails
 
