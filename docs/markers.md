@@ -354,6 +354,27 @@ an appended field under contract v1, not a version bump (golden rule 11). The
 failures add no marker: their effect shows in the result lines, and with
 `--diag --seriesEvery` in the `# series` lines.
 
+## `##CONFIG##`: the `aodv` arm's no-route ICMP mode (NS3-008)
+
+Where ns-3 answers a no-route failure with an ICMP error (ns-3.49 on,
+`Ipv4L3Protocol::SendIcmpNoRoute`), a run that lists the `aodv` arm prints one
+more `##CONFIG##` line, among the arms' lines after the module-level ones:
+
+```
+##CONFIG## attr routing-bench::aodv::IcmpNoRoute=veto-all
+```
+
+`veto-all`: the arm's guard stops every no-route error, which is ns-3.48's
+behaviour (NS3-008, swarm-routing/sim-tools#510,
+[`ns3-rcapa/ns3-rcapa-aodv-icmp-flood.md`](ns3-rcapa/ns3-rcapa-aodv-icmp-flood.md);
+maintainer decision 2026-12-10). An `aodv` cell on ns-3.49 without the line
+ran under nsnam/ns-3-dev!3101's rules (routing-bench up to v1.2.x), whose
+AODV rows are not comparable with this one's or with ns-3.48's. On ns-3.48
+and earlier the line is not printed and every line is as before, and a run
+that does not list `aodv` has no line. It is an appended line under contract
+v1 (golden rule 11): it adds a `##CONFIG## attr` line, the form the module
+dumps already use, and changes no field.
+
 ## Packet-dropping attackers (`--blackhole`, `--grayhole`)
 
 A run with attackers (sim-tools#127;
