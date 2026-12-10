@@ -190,7 +190,10 @@ public:
     /// as before. It only writes the harness's book: no event, no traffic, no
     /// effect on an arm that never calls it, nothing under TCP. Every UDP
     /// arm's \#\#DROPID\#\# partition reads it; the event books (`# drops`,
-    /// macDrops) still count the drop by its L3 reason.
+    /// macDrops) still count the drop by its L3 reason, except that an arm
+    /// that called TrackPacketFate() has its `# drops` mac, route, ttl and
+    /// chan columns from the partition, so they read the booked fate
+    /// (macDrops stays an event counter).
     virtual void BookPacketFate(const Ipv4Header& /*ip*/, Ptr<const Packet> /*p*/,
                                 PacketFate /*fate*/) {}
     /// #229: pending-queue conservation (pqSilent/pqEcb on \#\#DROPID\#\#).

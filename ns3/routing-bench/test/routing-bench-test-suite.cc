@@ -2224,18 +2224,20 @@ private:
                 NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "unseen"), "0",
                                       arm << " seed " << s << ": counted once: " << line);
                 // Every other field, the event books included, as own-ttl's.
+                std::vector<std::string> ta, tb;
                 std::istringstream a(line);
                 std::istringstream b(
                     MarkerLines(out, "##DROPID## " + std::to_string(s) + " own-ttl "));
-                std::string ta, tb;
-                for (int i = 0; a >> ta && b >> tb; ++i) {
-                    if (i < 3 || ta.rfind("termTtl=", 0) == 0 || ta.rfind("termRoute=", 0) == 0) {
+                for (std::string t; a >> t;) ta.push_back(t);
+                for (std::string t; b >> t;) tb.push_back(t);
+                NS_TEST_ASSERT_MSG_EQ(ta.size(), tb.size(),
+                                      arm << " seed " << s << ": the same fields: " << line);
+                for (std::size_t i = 3; i < std::min(ta.size(), tb.size()); ++i) {
+                    if (ta[i].rfind("termTtl=", 0) == 0 || ta[i].rfind("termRoute=", 0) == 0) {
                         continue;
                     }
-                    NS_TEST_ASSERT_MSG_EQ(ta, tb, arm << " seed " << s << ": " << line);
+                    NS_TEST_ASSERT_MSG_EQ(ta[i], tb[i], arm << " seed " << s << ": " << line);
                 }
-                NS_TEST_ASSERT_MSG_EQ(bool(a >> ta), bool(b >> tb),
-                                      arm << " seed " << s << ": the same fields: " << line);
             }
         }
     }
