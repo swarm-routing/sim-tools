@@ -16,7 +16,17 @@ ns3-tools#247):
   `nsnam/ns-3-dev!N` (merge request) and whose target is the full
   gitlab.com URL (`/-/issues/N` or `/-/work_items/N`; `/-/merge_requests/N`);
 - an OMNeT++ or INET item (their trackers are on GitHub) as
-  `omnetpp/omnetpp#N` or `inet-framework/inet#N`, bare or as a link's text.
+  `omnetpp/omnetpp#N` or `inet-framework/inet#N`, bare or as a link's text;
+- an RCAPA ID as `NS3-NNN` (ns-3), `OMNET-NNN` (OMNeT++ and INET: one
+  sequence), `PROC-NNN` (a process defect) or `NST-NNN` (a regression of this
+  repository), upper case, a hyphen, three digits or more (#487): `omnet-1`,
+  `OMNETPP-001`, `INET-002`, `ns3_005` are refused with the canonical spelling.
+  An `NS3`, `OMNET` or `PROC` ID must have its row in one of the registers
+  among the files checked (`| ID | ...` in a `*-bugs.md`: `docs/ns3-bugs.md`,
+  `docs/omnet-bugs.md`; with none among them IDs are not looked up, and an
+  ID inside a path is not a reference), and a link whose text is an ID and whose target is a
+  local markdown file must point at that ID's register row or RCAPA (a file
+  holding the row, or headed `# ID`).
 
 Fenced code blocks (mermaid included) are skipped; inline code is checked,
 since it is read. Link targets and URLs are not references. A link whose text
@@ -56,6 +66,28 @@ GH_URL = re.compile(
 GL_URL = re.compile(
     r"^https://gitlab\.com/nsnam/ns-3-dev/-/(issues|work_items|merge_requests)/(\d+)(?:[#?/].*)?$"
 )
+# RCAPA IDs (#487): the canonical form, and anything that looks like one. A
+# near miss inside a path, a word or a version (`/ns3-005-x.patch`,
+# `omnetpp-6.0`) is not read as an ID.
+RCAPA_ID = re.compile(r"(?<![\w-])(NS3|OMNET|PROC|NST)-(\d{3,})(?![\w-])")
+NEAR_ID = re.compile(
+    # a period ends a sentence unless a word goes on after it (6.0, .patch)
+    r"(?<![\w/.-])(ns-?3|omnet(?:pp)?|inet|proc|nst)[-_](\d+)(?![\w-]|\.\w)",
+    re.IGNORECASE,
+)
+CANONICAL_PREFIX = {
+    "ns3": "NS3",
+    "ns-3": "NS3",
+    "omnet": "OMNET",
+    "omnetpp": "OMNET",
+    "inet": "OMNET",
+    "proc": "PROC",
+    "nst": "NST",
+}
+REGISTERED = ("NS3", "OMNET", "PROC")  # the prefixes a register row holds
+ROW_ID = re.compile(r"^\|\s*((?:NS3|OMNET|PROC)-\d{3,})\s*\|")
+HEADING_ID = re.compile(r"^#\s+((?:NS3|OMNET|PROC|NST)-\d{3,})\b")
+REGISTER_FILE = re.compile(r"-bugs\.md$")  # docs/ns3-bugs.md, docs/omnet-bugs.md
 QUALIFIED_TEXT = re.compile(
     r"^(swarm-routing/[\w.-]+#\d+|nsnam/ns-3-dev[#!]\d+|omnetpp/omnetpp#\d+|inet-framework/inet#\d+)$"
 )
@@ -63,6 +95,45 @@ QUALIFIED_TEXT = re.compile(
 
 def blank(s: str, a: int, b: int) -> str:
     return s[:a] + " " * (b - a) + s[b:]
+
+
+def strip_targets(line: str) -> str:
+    """The line with its link targets and URLs blanked: what is read."""
+    for m in LINK.finditer(line):
+        line = blank(line, m.start(2), m.end(2))
+    for m in URL.finditer(line):
+        line = blank(line, m.start(), m.end())
+    return line
+
+
+def check_ids(line: str) -> list[tuple[int, str]]:
+    """Findings for RCAPA IDs not in their canonical spelling (#487)."""
+    out: list[tuple[int, str]] = []
+    for m in NEAR_ID.finditer(strip_targets(line)):
+        prefix, num = m.group(1), m.group(2)
+        if RCAPA_ID.fullmatch(m.group(0)):
+            continue
+        want = f"{CANONICAL_PREFIX[prefix.lower()]}-{int(num):03d}"
+        out.append((m.start() + 1, f"{m.group(0)}: an RCAPA ID is written {want}"))
+    return out
+
+
+def registered_ids(text: str) -> set[str]:
+    """The IDs a register's rows hold (outside code fences)."""
+    return {m.group(1) for _, line in prose_lines(text) if (m := ROW_ID.match(line))}
+
+
+def id_target_ok(target: Path, ident: str) -> bool:
+    """A local file holding the ID's register row, or headed `# ID`."""
+    try:
+        lines = [line for _, line in prose_lines(target.read_text(encoding="utf-8"))]
+    except OSError:
+        return False
+    for line in lines:
+        m = ROW_ID.match(line) or HEADING_ID.match(line)
+        if m and m.group(1) == ident:
+            return True
+    return False
 
 
 def check_line(line: str) -> list[tuple[int, str]]:
@@ -135,8 +206,9 @@ def check_line(line: str) -> list[tuple[int, str]]:
     return out
 
 
-def check_text(text: str) -> list[tuple[int, int, str]]:
-    found: list[tuple[int, int, str]] = []
+def prose_lines(text: str) -> list[tuple[int, str]]:
+    """(line number, line) of every line outside code fences."""
+    out: list[tuple[int, str]] = []
     fence: str | None = None
     for n, line in enumerate(text.splitlines(), 1):
         f = FENCE.match(line)
@@ -150,7 +222,44 @@ def check_text(text: str) -> list[tuple[int, int, str]]:
         if fence is not None:
             continue
         # an HTML comment line (the template's notes) is read too: no skip
+        out.append((n, line))
+    return out
+
+
+def check_text(
+    text: str, known: set[str] | None = None, base: Path | None = None
+) -> list[tuple[int, int, str]]:
+    """Findings (line, column, message). With `known` (the registered IDs), an
+    NS3/OMNET/PROC ID outside it is a finding; with `base` (the file's
+    directory), a link from an ID to a local markdown file must reach its row
+    or RCAPA."""
+    found: list[tuple[int, int, str]] = []
+    for n, line in prose_lines(text):
         found.extend((n, c, msg) for c, msg in check_line(line))
+        found.extend((n, c, msg) for c, msg in check_ids(line))
+        if known is not None:
+            read = strip_targets(line)
+            for m in RCAPA_ID.finditer(read):
+                if read[m.start() - 1 : m.start()] == "/" or read[m.end() : m.end() + 1] == "/":
+                    continue  # a path (ns3/patches/NS3-001/), not a reference
+                if m.group(1) in REGISTERED and m.group(0) not in known:
+                    found.append((n, m.start() + 1, f"{m.group(0)} has no row in a register"))
+        if base is not None:
+            for m in LINK.finditer(line):
+                text_, target = m.group(1).strip().strip("`"), m.group(2)
+                if not RCAPA_ID.fullmatch(text_) or "://" in target:
+                    continue
+                path = target.split("#", 1)[0]
+                if not path.endswith(".md"):
+                    continue
+                if not id_target_ok(base / path, text_):
+                    found.append(
+                        (
+                            n,
+                            m.start() + 1,
+                            f"link text {text_} points at {target}, not its row or RCAPA",
+                        )
+                    )
     return found
 
 
@@ -170,8 +279,14 @@ def main(argv: list[str]) -> int:
         return 2
     bad = 0
     files = files_of(argv)
-    for path in files:
-        for n, c, msg in check_text(path.read_text(encoding="utf-8")):
+    texts = {path: path.read_text(encoding="utf-8") for path in files}
+    # The registers (docs/ns3-bugs.md, docs/omnet-bugs.md) hold the rows; an
+    # RCAPA's own tables register nothing. With no register among the files
+    # the IDs cannot be looked up, so are not (None); an empty register is.
+    registers = [text for path, text in texts.items() if REGISTER_FILE.search(path.name)]
+    known = set().union(*map(registered_ids, registers)) if registers else None
+    for path, text in texts.items():
+        for n, c, msg in check_text(text, known, path.parent):
             print(f"{path}:{n}:{c}: {msg}")
             bad += 1
     print(f"check-refs: {len(files)} file(s), {bad} unqualified reference(s)", file=sys.stderr)
@@ -211,7 +326,22 @@ BAD = {
     "omnetpp/omnetpp!12": "only ns-3 merge requests",
     "[inet-framework/inet#5](https://github.com/inet-framework/inet/issues/6)": "points at",
     "inet/other#3": "inet-framework/inet#N",
+    "see omnet-1 here": "omnet-1: an RCAPA ID is written OMNET-001",
+    "OMNETPP-002 again": "written OMNET-002",
+    "INET-003 bug": "written OMNET-003",
+    "`ns3_005` in code": "written NS3-005",
+    "Ns3-12 here": "written NS3-012",
+    "See omnet-1.": "written OMNET-001",
+    "proc-001": "written PROC-001",
+    "OMNET-01 short": "written OMNET-001",
 }
+# RCAPA IDs that are fine on their own (no register lookup): canonical, or
+# not an ID at all (a path, a version, a word).
+GOOD_IDS = """\
+NS3-001, OMNET-001, PROC-001, NST-002 and OMNET-1234; omnetpp-6.0.3 and INET-4.5.
+[the patch](../../ns3/patches/NS3-005/ns3-005-aodv.patch) and `ns3/patches/ns3-005-x/`.
+inet6 and ns-3.49, BENCH_NS3_005, ns3-tools#247 is not an ID either (it is a ref).
+"""
 
 
 def self_test() -> int:
@@ -240,8 +370,80 @@ def self_test() -> int:
         if [(n, c) for n, c, _ in check_text((Path(d) / "b.md").read_text())] != [(2, 5)]:
             print("FAIL: line:col of a finding")
             fails += 1
+        fails += self_test_ids(Path(d))
     print("check-refs self-test:", "FAIL" if fails else "ok")
     return 1 if fails else 0
+
+
+def self_test_ids(d: Path) -> int:
+    """#487: the RCAPA IDs, alone and against the registers among the files."""
+    fails = 0
+    got = [f for f in check_text(GOOD_IDS) if "RCAPA ID" in f[2]]
+    if got:
+        print(f"FAIL: well-formed or non-IDs flagged: {got}")
+        fails += 1
+    reg = d / "reg"
+    (reg / "omnet-rcapa").mkdir(parents=True)
+    (reg / "omnet-bugs.md").write_text(
+        "| ID | Bug |\n|----|-----|\n| OMNET-001 | INET drops a frame |\n"
+        "```\n| OMNET-009 | in a fence: no row |\n```\n",
+        encoding="utf-8",
+    )
+    (reg / "omnet-rcapa" / "omnet-rcapa-frame.md").write_text(
+        "# OMNET-001: INET drops a frame\n\nSee [OMNET-001](../omnet-bugs.md) and\n"
+        "[OMNET-001](omnet-rcapa-frame.md#timeline).\n",
+        encoding="utf-8",
+    )
+    (reg / "ok.md").write_text("OMNET-001 and NST-004 (no register row needed)\n", encoding="utf-8")
+    (reg / "bad.md").write_text(
+        "OMNET-002 has no row; OMNET-009 neither.\n"
+        "[OMNET-001](omnet-rcapa/missing.md), [OMNET-001](ok.md)\n",
+        encoding="utf-8",
+    )
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        good = main([str(reg / "omnet-bugs.md"), str(reg / "omnet-rcapa"), str(reg / "ok.md")])
+        bad = main([str(reg / "omnet-bugs.md"), str(reg / "bad.md")])
+        alone = main([str(reg / "bad.md")])  # no register: IDs not looked up, links still
+    lines = out.getvalue().splitlines()
+    if good != 0 or bad != 1 or alone != 1:
+        print(f"FAIL: register exit codes {good, bad, alone}: {lines}")
+        fails += 1
+    want = [
+        "bad.md:1:1: OMNET-002 has no row in a register",
+        "bad.md:1:23: OMNET-009 has no row in a register",
+        "bad.md:2:1: link text OMNET-001 points at omnet-rcapa/missing.md",
+        "bad.md:2:38: link text OMNET-001 points at ok.md",
+    ]
+    for w in want:
+        if not any(w in line for line in lines[: len(want)]):
+            print(f"FAIL: want {w!r} in {lines}")
+            fails += 1
+    if len(lines) != len(want) + 2:  # the run alone: the two links only
+        print(f"FAIL: findings {lines}")
+        fails += 1
+
+    # Only a register registers (an RCAPA's own table does not); an empty
+    # register is still a register; an ID in a path is not a reference.
+    two = d / "two"
+    two.mkdir()
+    (two / "omnet-bugs.md").write_text("| ID | Bug |\n|----|-----|\n", encoding="utf-8")
+    (two / "rcapa.md").write_text(
+        "# OMNET-001: no row yet\n\n| OMNET-999 | comparison |\n"
+        "`omnetpp/patches/OMNET-007/apply.sh` and omnetpp/patches/OMNET-007/\n",
+        encoding="utf-8",
+    )
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        code = main([str(two / "omnet-bugs.md"), str(two / "rcapa.md")])
+    got = sorted(line.split("rcapa.md:", 1)[-1] for line in out.getvalue().splitlines())
+    if code != 1 or got != [
+        "1:3: OMNET-001 has no row in a register",
+        "3:3: OMNET-999 has no row in a register",
+    ]:
+        print(f"FAIL: an empty register, an RCAPA's table, a path ({code}, {got})")
+        fails += 1
+    return fails
 
 
 if __name__ == "__main__":
