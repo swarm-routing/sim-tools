@@ -508,6 +508,30 @@ duplicate or empty name aborts.
 The optional hooks, in the order the harness calls them, are documented in
 [`routing-bench-arm.h`](model/routing-bench-arm.h) and ADR-0027 §2.
 
+An arm whose protocol drops data for a reason the IP traces cannot see (its
+own header's hop limit, say, which reaches IP as a no-route error callback)
+books that packet's terminal fate itself from `ConnectTraces`, so the
+`##DROPID##` partition files it under the right class (sim-tools#501,
+[`docs/markers.md`](../../docs/markers.md)):
+
+```cpp
+void ConnectTraces(ns3::bench::RunContext& run, ns3::bench::Measurement& m) override {
+    ns3::bench::Measurement* mp = &m;
+    for (uint32_t i = 0; i < run.nodes.GetN(); ++i) {
+        // the protocol's own trace: (const Ipv4Header&, Ptr<const Packet>), the
+        // packet as RouteInput holds it (from the UDP header on)
+        run.nodes.Get(i)->GetObject<ns3::Ipv4>()->GetRoutingProtocol()->TraceConnectWithoutContext(
+            "TtlDrop", ns3::Callback<void, const ns3::Ipv4Header&, ns3::Ptr<const ns3::Packet>>(
+                           [mp](const ns3::Ipv4Header& ip, ns3::Ptr<const ns3::Packet> p) {
+                               mp->BookPacketFate(ip, p, ns3::bench::PacketFate::Ttl);
+                           }));
+    }
+}
+```
+
+The call writes the harness's book only: no event, no traffic, and an arm
+that never calls it is unchanged.
+
 ## Compatibility
 
 No published number may move: the byte-identical control on the committed

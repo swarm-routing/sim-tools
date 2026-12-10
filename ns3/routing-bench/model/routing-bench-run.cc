@@ -649,9 +649,14 @@ void CountReinjL3Drop(const Ipv4Header& ip, Ptr<const Packet> p, Ipv4L3Protocol:
 // other field as before and gets the partition appended at the end.
 // sim-tools#127: a packet an attacker dropped reads Attack.
 enum class Fate : uint8_t { Tx, AtNode, Mac, Route, Ttl, Other, Attack };
+// sim-tools#501: an arm may book a packet's fate itself
+// (Measurement::BookPacketFate): `armBooked` then keeps the generic L3 drop
+// of the same packet, fired before or after the arm's call, from overwriting
+// it; every other event clears it, so the last-event rule holds otherwise.
 struct FateInfo {
     Fate last = Fate::Tx;
     uint32_t recovered = 0;  // Mac/ArpReinject events on this key
+    bool armBooked = false;  // sim-tools#501: `last` is the arm's own booking
 };
 bool g_fateOn = false;
 bool g_fateBook = false;  // sim-tools#475: the book is kept (g_fateOn, or UDP)
@@ -659,7 +664,9 @@ std::map<std::pair<Address, uint32_t>, FateInfo> g_fate;
 uint64_t g_fateRecovered = 0;  // recovered loss events (data re-injections)
 
 void FateMark(const Address& flow, uint32_t seq, Fate f) {
-    g_fate[std::make_pair(flow, seq)].last = f;
+    FateInfo& fi = g_fate[std::make_pair(flow, seq)];
+    fi.last = f;
+    fi.armBooked = false;
 }
 void FateMarkIp(Ptr<const Packet> p, Fate f) {
     Address flow;
@@ -672,6 +679,7 @@ void FateRecovered(const Ipv4Header& ip, Ptr<const Packet> p) {
     if (!ReinjKeyFromUdp(ip, p, flow, seq)) return;
     FateInfo& fi = g_fate[std::make_pair(flow, seq)];
     fi.last = Fate::AtNode;
+    fi.armBooked = false;
     ++fi.recovered;
     ++g_fateRecovered;
 }
@@ -694,7 +702,32 @@ void CountFateL3Drop(const Ipv4Header& ip, Ptr<const Packet> p, Ipv4L3Protocol::
     } else if (reason == Ipv4L3Protocol::DROP_TTL_EXPIRED) {
         f = Fate::Ttl;
     }
-    FateMark(flow, seq, f);
+    FateInfo& fi = g_fate[std::make_pair(flow, seq)];
+    if (fi.armBooked) return;  // sim-tools#501: the arm named this drop
+    fi.last = f;
+}
+// sim-tools#501: the arm's own booking of a packet it dropped.
+void BookArmFate(const Ipv4Header& ip, Ptr<const Packet> p, bench::PacketFate reason) {
+    Address flow;
+    uint32_t seq = 0;
+    if (!ReinjKeyFromUdp(ip, p, flow, seq)) return;
+    Fate f = Fate::Other;
+    switch (reason) {
+        case bench::PacketFate::Ttl:
+            f = Fate::Ttl;
+            break;
+        case bench::PacketFate::Route:
+            f = Fate::Route;
+            break;
+        case bench::PacketFate::Mac:
+            f = Fate::Mac;
+            break;
+        case bench::PacketFate::Other:
+            break;
+    }
+    FateInfo& fi = g_fate[std::make_pair(flow, seq)];
+    fi.last = f;
+    fi.armBooked = true;
 }
 
 void CountDataHopTx(Ptr<const Packet> p, Ptr<Ipv4> ipv4, uint32_t iface) {
@@ -1663,6 +1696,12 @@ public:
                 l3->TraceConnectWithoutContext("Drop", MakeCallback(&CountFateL3Drop));
             }
         }
+    }
+    // sim-tools#501: an arm's own booking (see the FateInfo block); the book
+    // is kept for every UDP arm, so it needs no opt-in, and nothing under TCP.
+    void BookPacketFate(const Ipv4Header& ip, Ptr<const Packet> p,
+                        bench::PacketFate fate) override {
+        if (g_fateBook) BookArmFate(ip, p, fate);
     }
     // #229: pending-queue conservation (see the PqTrackTx block comment).
     void TrackPendingQueue() override {

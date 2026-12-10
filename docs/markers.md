@@ -215,6 +215,24 @@ Where the fields sit depends on whether the arm asked for the book
   hop fields, without `recovered=`/`recoveredPkts=`; its drop book, `overlap`
   and every other line keep their event meaning, byte for byte.
 
+**An arm may book a packet's fate itself** (sim-tools#501). A protocol that
+drops a data packet for a reason the IP traces cannot see, on its own
+header's hop limit for instance (it reaches IP as an `ERROR_NOROUTETOHOST`
+error callback, which reads `termRoute`), calls
+`Measurement::BookPacketFate(ip, p, PacketFate::Ttl)` (or `Route`, `Mac`,
+`Other`) from that drop. The packet, keyed by `(flow, seq)` as every other
+hook keys it (off the source's tag for an arm with its own header after UDP,
+#474), then lands in `termTtl` (`termRoute`, `termMac`, `termOther`): the
+booking replaces the generic fate the same drop leaves (the L3 `Drop`
+trace's reason, whether it fires before or after the call), the packet is
+counted once, and any later sign of it (on the medium, at a node, re-injected)
+wins as before. The call writes the book only (no event, no traffic), so an
+arm that never calls it keeps every line byte for byte, and the `##DROPID##`
+line keeps its shape: the same keys, in the same places, with the booked
+packets in the class the arm named. The event books (`# drops`, `macDrops`,
+`hopLoss`) still count the drop by its L3 reason, except on an arm that asked
+for the book, whose drop-book columns come from the partition.
+
 They are written where the book keyed at least one of the arm's data packets,
 or where no offered packet entered IP (a measured zero); an arm whose data the
 book cannot read (a header between IPv4 and UDP: below) has none (absence,

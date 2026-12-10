@@ -96,6 +96,15 @@ struct HoldTime {
     double deliveredMaxS = 0.0;
 };
 
+/// sim-tools#501: the terminal fate an arm books for one of its data packets
+/// (Measurement::BookPacketFate), the \#\#DROPID\#\# partition's class it lands in.
+enum class PacketFate : uint8_t {
+    Ttl,    ///< termTtl: the protocol's own hop limit or TTL spent
+    Route,  ///< termRoute: no route to forward it on
+    Mac,    ///< termMac: the link gave up under it
+    Other,  ///< termOther: any other drop
+};
+
 /// The run's replay request (--vizTrace, #641).
 struct ReplayRequest {
     std::string path;    ///< --vizTrace
@@ -168,6 +177,22 @@ public:
     /// and appends the partition to its \#\#DROPID\#\# line; only an arm that
     /// asks has its drop book's columns replaced by it.)
     virtual void TrackPacketFate() = 0;
+    /// sim-tools#501: book the terminal fate of one data packet the protocol
+    /// drops itself, with the reason only it knows (a drop on its own header's
+    /// hop limit, say, which reaches IP as an ERROR_NOROUTETOHOST error
+    /// callback and would read termRoute). `ip` and `p` as RouteInput or the
+    /// error callback hold them: the IP header apart, `p` starting at the UDP
+    /// header; the packet is keyed by (flow, seq), off its SeqTsSizeHeader or
+    /// the source's tag (#474), and a packet with no key is ignored. The
+    /// booked fate replaces the generic one the same drop leaves (the L3
+    /// "Drop" trace's reason), before or after the call, and counts the packet
+    /// once; any later sign of it (on the medium, at a node, re-injected) wins
+    /// as before. It only writes the harness's book: no event, no traffic, no
+    /// effect on an arm that never calls it, nothing under TCP. Every UDP
+    /// arm's \#\#DROPID\#\# partition reads it; the event books (`# drops`,
+    /// macDrops) still count the drop by its L3 reason.
+    virtual void BookPacketFate(const Ipv4Header& /*ip*/, Ptr<const Packet> /*p*/,
+                                PacketFate /*fate*/) {}
     /// #229: pending-queue conservation (pqSilent/pqEcb on \#\#DROPID\#\#).
     virtual void TrackPendingQueue() = 0;
     /// #708: 802.11s frames, counted where they are queued.
