@@ -69,7 +69,12 @@ generic over any routing helper; maintainer decision 2026-11-23, the images
 stay stock) and its check runs on `latest` with the others; the 3.48-only leg
 of option A is gone. Retire the guard once an ns-3 release with the fix is
 `latest` (the suite's NS3-001 test then reports that unguarded AODV no longer
-livelocks). C++ formatting is not checked
+livelocks). **NS3-008 (#510):** the errors !3101 still sends flood AODV with
+route discoveries (26 pp PDR on a near-static cell), so the `aodv` arm's guard
+vetoes every no-route ICMP error (`IcmpNoRouteMode::VetoAll`, ns-3.48's
+behaviour; RFC 3561 reports by RERR; maintainer decision 2026-12-10), named on
+`##CONFIG##` as `routing-bench::aodv::IcmpNoRoute=veto-all` where ns-3 sends the
+error. C++ formatting is not checked
 yet, in CI (`format: false` in `ns3.yml`) or by `make`: the harness keeps
 AntHocNet's style until a restyle PR adopts the org `.clang-format` and adds
 clang-format back to `make lint` and `make format`. Never run clang-format on

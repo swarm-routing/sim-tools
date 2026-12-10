@@ -45,9 +45,13 @@ bool IsIcmpErrorType(uint8_t type) {
 }  // namespace
 
 const char* IcmpErrorGuardCounters::ReasonName(uint32_t reason) {
-    static const char* const names[] = {"dest-not-unicast", "fragment", "source-not-host",
-                                        "source-own", "icmp-error"};
+    static const char* const names[] = {"dest-not-unicast", "fragment",   "source-not-host",
+                                        "source-own",       "icmp-error", "veto-all"};
     return reason < N_REASONS ? names[reason] : "allowed";
+}
+
+const char* IcmpNoRouteModeName(IcmpNoRouteMode mode) {
+    return mode == IcmpNoRouteMode::VetoAll ? "veto-all" : "nsnam-3101";
 }
 
 uint64_t IcmpErrorGuardCounters::Vetoed() const {
@@ -62,10 +66,12 @@ public:
 
     static TypeId GetTypeId();
 
-    void Wrap(Ptr<Ipv4RoutingProtocol> inner, std::shared_ptr<IcmpErrorGuardCounters> counters) {
+    void Wrap(Ptr<Ipv4RoutingProtocol> inner, std::shared_ptr<IcmpErrorGuardCounters> counters,
+              IcmpNoRouteMode mode) {
         NS_ABORT_MSG_IF(!inner, "IcmpErrorGuardRouting needs an inner routing protocol");
         m_inner = inner;
         m_counters = counters ? counters : std::make_shared<IcmpErrorGuardCounters>();
+        m_mode = mode;
     }
 
     Ptr<Ipv4Route> RouteOutput(Ptr<Packet> p, const Ipv4Header& header, Ptr<NetDevice> oif,
@@ -119,6 +125,7 @@ private:
     Ptr<Ipv4RoutingProtocol> m_inner;
     Ptr<Ipv4> m_ipv4;
     std::shared_ptr<IcmpErrorGuardCounters> m_counters;
+    IcmpNoRouteMode m_mode = IcmpNoRouteMode::Nsnam3101;
     bool m_armed = false;
     Reason m_armedReason = IcmpErrorGuardCounters::N_REASONS;
     Ipv4Header m_armedHeader;
@@ -185,10 +192,11 @@ IcmpErrorGuardRouting::Reason IcmpErrorGuardRouting::Classify(const Ipv4Header& 
 void IcmpErrorGuardRouting::OnNoRoute(const Ipv4Header& header, Ptr<const Packet> p) {
     if (!StockWouldSend(header)) return;  // stock sends nothing: nothing to guard
     ++m_counters->noRoute;
-    const Reason r = Classify(header, p);
+    Reason r = Classify(header, p);
     if (r == IcmpErrorGuardCounters::N_REASONS) {
         ++m_counters->allowed;
-        return;
+        if (m_mode != IcmpNoRouteMode::VetoAll) return;
+        r = IcmpErrorGuardCounters::VETO_ALL;  // NS3-008: !3101 would send it; this mode not
     }
     Disarm();  // a veto still armed here never met its error
     ++m_counters->armed[r];
@@ -268,9 +276,10 @@ bool IcmpErrorGuardRouting::RouteInput(Ptr<const Packet> p, const Ipv4Header& he
 }
 
 Ptr<Ipv4RoutingProtocol> CreateIcmpErrorGuard(Ptr<Ipv4RoutingProtocol> inner,
-                                              std::shared_ptr<IcmpErrorGuardCounters> counters) {
+                                              std::shared_ptr<IcmpErrorGuardCounters> counters,
+                                              IcmpNoRouteMode mode) {
     Ptr<IcmpErrorGuardRouting> guard = CreateObject<IcmpErrorGuardRouting>();
-    guard->Wrap(inner, counters);
+    guard->Wrap(inner, counters, mode);
     return guard;
 }
 

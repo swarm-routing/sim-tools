@@ -23,6 +23,7 @@ format.
 | [`ns3-rcapa-aodv-lifetime-overflow.md`](ns3-rcapa-aodv-lifetime-overflow.md) | NS3-005: AODV route lifetime overflows int64 when an interface comes up after t=0 | [swarm-routing/sim-tools#374](https://github.com/swarm-routing/sim-tools/issues/374) |
 | [`ns3-rcapa-wifi-energy-early-off.md`](ns3-rcapa-wifi-energy-early-off.md) | NS3-006: WifiRadioEnergyModel switches itself OFF before its BasicEnergySource depletes | [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480) |
 | [`ns3-rcapa-wifi-off-mid-tx.md`](ns3-rcapa-wifi-off-mid-tx.md) | NS3-007: `WifiPhy::SetOffMode` during a no-ack transmission aborts on a null MPDU | [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481) |
+| [`ns3-rcapa-aodv-icmp-flood.md`](ns3-rcapa-aodv-icmp-flood.md) | NS3-008: ns-3.49's no-route ICMP errors flood route discoveries under AODV | [swarm-routing/sim-tools#510](https://github.com/swarm-routing/sim-tools/issues/510) |
 | [`ns3-rcapa-upstream-report-tracking.md`](ns3-rcapa-upstream-report-tracking.md) | PROC-001 (process, ours): upstream reports have no owner after filing | [swarm-routing/ns3-tools#247](https://github.com/swarm-routing/ns3-tools/issues/247) |
 
 ## What an RCAPA answers

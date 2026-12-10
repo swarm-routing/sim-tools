@@ -28,13 +28,13 @@ it depends on none of them.
 | `model/livelock-watch.h/.cc` | the livelock watch (`--livelockEvents`, NS3-001): a `Scheduler` decorator that stops a run once too many events have run at one simulated instant |
 | `model/failure-schedule.h/.cc` | scripted node and link failures (`--failures`, ns3-tools#128): the schedule's reader and checks, the channel's `FailureLossModel`, and the events applied to a run |
 | `model/packet-dropper.h/.cc` | packet-dropping attackers (`--blackhole`, `--grayhole`, sim-tools#127): the attacker sets' reader and checks, and the tap on an attacker's wifi devices that drops the data it is asked to forward |
-| `model/icmp-error-guard-routing.h/.cc` | the ICMP no-route guard (NS3-001): a decorator around any `Ipv4RoutingProtocol` that applies nsnam/ns-3-dev!3101's suppression rules |
+| `model/icmp-error-guard-routing.h/.cc` | the ICMP no-route guard (NS3-001): a decorator around any `Ipv4RoutingProtocol` that applies nsnam/ns-3-dev!3101's suppression rules, or vetoes every no-route error (`IcmpNoRouteMode::VetoAll`, NS3-008) |
 | `helper/icmp-error-guard-helper.h/.cc` | `IcmpErrorGuardHelper`: wraps whatever another `Ipv4RoutingHelper` creates in the guard, and sums its counters |
-| `helper/stock-arms.h/.cc` | `RegisterStockArms()`: `aodv` (behind the ICMP no-route guard), `olsr`, `dsdv` and `hwmp` (with its 802.11s devices) |
+| `helper/stock-arms.h/.cc` | `RegisterStockArms()`: `aodv` (behind the ICMP no-route guard, every no-route error vetoed, NS3-008), `olsr`, `dsdv` and `hwmp` (with its 802.11s devices) |
 | `examples/routing-compare.cc` | the program |
 | `examples/anthocnet-compare.cc` | the same program under its original name (ADR-0027 §4), kept at least through v3.x |
 | `examples/CMakeLists.txt` | finds the arm modules installed beside it and generates `arms-generated.cc` (#768) |
-| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`), and the WSN convergecast's options (with `--sink`, `--flows` >= nNodes makes every node but the sink a source and a smaller `--flows` keeps nodes 0 to flows-1; `##ENERGY##` ends in the residual mean only with `--energySource`, equal to `# energy`'s) (`./test.py -s routing-bench`) |
+| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test in both modes; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded; an AODV relay drop whose source gets ICMP errors under !3101's rules and none under `veto-all`, NS3-008; the `aodv` arm's mode on `##CONFIG##` where ns-3 sends the error), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`), and the WSN convergecast's options (with `--sink`, `--flows` >= nNodes makes every node but the sink a source and a smaller `--flows` keeps nodes 0 to flows-1; `##ENERGY##` ends in the residual mean only with `--energySource`, equal to `# energy`'s) (`./test.py -s routing-bench`) |
 
 The other arms live in their own modules, each in one
 `helper/<module>-bench-arms.cc`: `anthocnet`, `aomdv`, `gpsr` (`gpsr`, `gpcr`,
@@ -89,6 +89,25 @@ byte-identical to unguarded AODV. On ns-3.49 a run that did finish can still
 move: the errors !3101 suppresses are no longer sent. The guard is generic
 over any `Ipv4RoutingHelper`; an AODV-derived arm in another module can wrap
 its own helper the same way.
+
+**NS3-008: every no-route error vetoed.** The errors !3101 still sends (a
+relay's no-route drop of another host's data packet, to that host) cost AODV
+a route discovery back to the source each, on top of the RERR it already
+sends for the same drop (RFC 3561 section 6.11): on a near-static 100-node
+cell, 26 pp of PDR and 3.4× the NRL against ns-3.48
+([`docs/ns3-rcapa/ns3-rcapa-aodv-icmp-flood.md`](../../docs/ns3-rcapa/ns3-rcapa-aodv-icmp-flood.md),
+swarm-routing/sim-tools#510). The guard therefore has a mode,
+`IcmpErrorGuardHelper(inner, IcmpNoRouteMode::VetoAll)`, that stops every
+no-route error, which is ns-3.48's behaviour, and the `aodv` arm uses it
+(maintainer decision 2026-12-10). The default mode, `Nsnam3101`, keeps
+!3101's rules for other helpers. Where ns-3 sends the error (3.49 on), the arm
+names its mode on `##CONFIG##`:
+
+```
+##CONFIG## attr routing-bench::aodv::IcmpNoRoute=veto-all
+```
+
+On ns-3.48 and earlier nothing is added and every line is as before.
 
 ## Failing fast on a livelock (`--livelockEvents`)
 

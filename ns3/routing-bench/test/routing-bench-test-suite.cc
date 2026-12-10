@@ -903,18 +903,22 @@ void SendIcmpOfType(Ptr<Socket> s, uint8_t type) {
 // R forwards and has no route to 10.9.9.0/24. A sends one ICMP message of a
 // type to 10.9.9.9: an Echo Request (8) is answered with one net unreachable
 // from R, an ICMP error (3, 4, 5, 11, 12) with none. Before ns-3.49 there is
-// no no-route error at all, so the Echo Request gets none either.
+// no no-route error at all, so the Echo Request gets none either. NS3-008: in
+// IcmpNoRouteMode::VetoAll the Echo Request's error is stopped too.
 class IcmpNoRouteGuardTest : public TestCase {
 public:
     IcmpNoRouteGuardTest()
-        : TestCase("icmp guard: ns-3-dev!3101's no-route test, router guarded (NS3-001)") {}
+        : TestCase("icmp guard: ns-3-dev!3101's no-route test, router guarded, both modes "
+                   "(NS3-001, NS3-008)") {}
 
 private:
     void DoRun() override {
-        for (uint8_t type : {8, 3, 4, 5, 11, 12}) RunType(type);
+        for (IcmpNoRouteMode mode : {IcmpNoRouteMode::Nsnam3101, IcmpNoRouteMode::VetoAll}) {
+            for (uint8_t type : {8, 3, 4, 5, 11, 12}) RunType(type, mode);
+        }
     }
 
-    void RunType(uint8_t type) {
+    void RunType(uint8_t type, IcmpNoRouteMode mode) {
         Ptr<Node> a = CreateObject<Node>();
         Ptr<Node> r = CreateObject<Node>();
         SimpleNetDeviceHelper link;
@@ -924,7 +928,7 @@ private:
 
         InternetStackHelper plain;
         plain.Install(a);
-        IcmpErrorGuardHelper guard{Ipv4StaticRoutingHelper()};
+        IcmpErrorGuardHelper guard{Ipv4StaticRoutingHelper(), mode};
         InternetStackHelper guarded;
         guarded.SetRoutingHelper(guard);
         guarded.Install(r);
@@ -959,19 +963,24 @@ private:
 
         const IcmpErrorGuardCounters& k = guard.Counters();
         const bool echo = type == 8;
-        NS_TEST_ASSERT_MSG_EQ(sink.unreach, (echo && kIcmpNoRoute) ? 1u : 0u,
-                              "type " << +type << ": net unreachable messages A received");
+        const bool all = mode == IcmpNoRouteMode::VetoAll;
+        const std::string what =
+            std::string(IcmpNoRouteModeName(mode)) + " type " + std::to_string(type);
+        NS_TEST_ASSERT_MSG_EQ(sink.unreach, (echo && !all && kIcmpNoRoute) ? 1u : 0u,
+                              what << ": net unreachable messages A received");
         if (sink.unreach) {
             NS_TEST_ASSERT_MSG_EQ(sink.from, Ipv4Address("10.0.0.2"), "the error is R's");
         }
         // The guard sees the failure on every release; it has an error to stop
         // only where ns-3 builds one.
-        NS_TEST_ASSERT_MSG_EQ(k.noRoute, 1u, "type " << +type << ": one no-route failure");
-        NS_TEST_ASSERT_MSG_EQ(k.allowed, echo ? 1u : 0u, "type " << +type << ": allowed");
+        NS_TEST_ASSERT_MSG_EQ(k.noRoute, 1u, what << ": one no-route failure");
+        NS_TEST_ASSERT_MSG_EQ(k.allowed, echo ? 1u : 0u, what << ": what !3101 sends");
         NS_TEST_ASSERT_MSG_EQ(k.armed[IcmpErrorGuardCounters::ICMP_ERROR], echo ? 0u : 1u,
-                              "type " << +type << ": classified as an ICMP error");
-        NS_TEST_ASSERT_MSG_EQ(k.Vetoed(), (!echo && kIcmpNoRoute) ? 1u : 0u,
-                              "type " << +type << ": errors the guard stopped");
+                              what << ": classified as an ICMP error");
+        NS_TEST_ASSERT_MSG_EQ(k.armed[IcmpErrorGuardCounters::VETO_ALL], (echo && all) ? 1u : 0u,
+                              what << ": vetoed by the mode alone");
+        NS_TEST_ASSERT_MSG_EQ(k.Vetoed(), ((!echo || all) && kIcmpNoRoute) ? 1u : 0u,
+                              what << ": errors the guard stopped");
     }
 };
 
@@ -1106,6 +1115,126 @@ private:
         } else {
             NS_TEST_ASSERT_MSG_EQ(k.Vetoed(), 0u, "no error to stop before ns-3.49");
         }
+    }
+};
+
+namespace {
+
+// NS3-008: AODV's relay drop, the error that floods. A chain 0 - 1 - 2 on two
+// links (10.1.1.0/24, 10.1.2.0/24); node 0 sends 100 packets/s of UDP to node
+// 2 from t = 1 s to 6 s, and node 1's link to node 2 goes down at t = 3 s. A
+// packet node 1 can no longer forward makes AODV send its RERR to node 0 and
+// return no route (RFC 3561 6.11); ns-3.49 then sends node 0 an ICMP net
+// unreachable as well, which nsnam/ns-3-dev!3101's rules allow (the source is
+// another host) and IcmpNoRouteMode::VetoAll stops.
+struct RelayRun {
+    uint32_t delivered = 0;
+    uint32_t unreach = 0;  // ICMP Destination Unreachable at node 0
+    IcmpErrorGuardCounters counters;
+};
+
+RelayRun RunRelayDrop(IcmpNoRouteMode mode) {
+    NodeContainer nodes;
+    nodes.Create(3);
+    SimpleNetDeviceHelper link;
+    NetDeviceContainer a = link.Install(NodeContainer(nodes.Get(0), nodes.Get(1)));
+    NetDeviceContainer b = link.Install(NodeContainer(nodes.Get(1), nodes.Get(2)));
+    IcmpErrorGuardHelper guard{AodvHelper(), mode};
+    InternetStackHelper internet;
+    internet.SetRoutingHelper(guard);
+    internet.Install(nodes);
+    Ipv4AddressHelper addresses("10.1.1.0", "255.255.255.0");
+    addresses.Assign(a);
+    addresses.SetBase("10.1.2.0", "255.255.255.0");
+    Ipv4InterfaceContainer ifB = addresses.Assign(b);
+    for (uint32_t i = 0; i < nodes.GetN(); ++i) {
+        nodes.Get(i)->GetObject<aodv::RoutingProtocol>()->AssignStreams(10 * i);
+    }
+
+    RelayRun out;
+    IcmpSink sink;
+    Ptr<Socket> icmp = nodes.Get(0)->GetObject<Ipv4RawSocketFactory>()->CreateSocket();
+    icmp->SetAttribute("Protocol", UintegerValue(1));
+    icmp->Bind(InetSocketAddress(Ipv4Address::GetAny(), 0));
+    icmp->SetRecvCallback(MakeCallback(&IcmpSink::Receive, &sink));
+    Ptr<Socket> rx = Socket::CreateSocket(nodes.Get(2), UdpSocketFactory::GetTypeId());
+    rx->Bind(InetSocketAddress(Ipv4Address::GetAny(), 9));
+    rx->SetRecvCallback(MakeBoundCallback(&CountRx, &out.delivered));
+    Ptr<Socket> tx = Socket::CreateSocket(nodes.Get(0), UdpSocketFactory::GetTypeId());
+    tx->Bind();
+    Simulator::ScheduleWithContext(nodes.Get(0)->GetId(), Seconds(1), &SendUdp, tx,
+                                   ifB.GetAddress(1), 500u);
+    Ptr<Ipv4> relay = nodes.Get(1)->GetObject<Ipv4>();
+    const uint32_t toTwo = relay->GetInterfaceForDevice(b.Get(0));
+    Simulator::Schedule(Seconds(3), &Ipv4::SetDown, relay, toTwo);
+    Simulator::Stop(Seconds(8));
+    Simulator::Run();
+    out.unreach = sink.unreach;
+    out.counters = guard.Counters();
+    Simulator::Destroy();
+    return out;
+}
+
+}  // namespace
+
+class AodvRelayIcmpVetoTest : public TestCase {
+public:
+    AodvRelayIcmpVetoTest()
+        : TestCase("icmp guard: AODV relay drops send no ICMP error under veto-all (NS3-008)") {}
+
+private:
+    void DoRun() override {
+        const RelayRun rules = RunRelayDrop(IcmpNoRouteMode::Nsnam3101);
+        const RelayRun all = RunRelayDrop(IcmpNoRouteMode::VetoAll);
+        std::clog << "NS3-008 relay: nsnam-3101 unreach " << rules.unreach << " allowed "
+                  << rules.counters.allowed << " delivered " << rules.delivered
+                  << "; veto-all unreach " << all.unreach << " vetoed " << all.counters.Vetoed()
+                  << " delivered " << all.delivered << '\n';
+        NS_TEST_ASSERT_MSG_GT(rules.delivered, 150u, "the chain delivers before the break");
+        NS_TEST_ASSERT_MSG_GT(rules.counters.allowed, 0u, "the relay drops another host's data");
+        NS_TEST_ASSERT_MSG_EQ(all.counters.allowed, rules.counters.allowed,
+                              "the same relay drops in both modes");
+        NS_TEST_ASSERT_MSG_EQ(all.unreach, 0u, "veto-all: the source gets no ICMP error");
+        if (kIcmpNoRoute) {
+            NS_TEST_ASSERT_MSG_GT(rules.unreach, 0u, "nsnam-3101: the source gets ICMP errors");
+            NS_TEST_ASSERT_MSG_EQ(all.counters.Vetoed(), all.counters.noRoute,
+                                  "veto-all: every no-route error stopped");
+            NS_TEST_ASSERT_MSG_EQ(all.counters.unmatched, 0u, "veto-all: every veto met its error");
+        } else {
+            // No error to stop: every veto goes unmet (the last may still be
+            // armed when the run ends).
+            NS_TEST_ASSERT_MSG_EQ(all.counters.Vetoed(), 0u, "nothing to stop before ns-3.49");
+            NS_TEST_ASSERT_MSG_EQ(rules.unreach, 0u, "no SendIcmpNoRoute before ns-3.49");
+            NS_TEST_ASSERT_MSG_EQ(all.delivered, rules.delivered,
+                                  "before ns-3.49 the modes run the same simulation");
+        }
+    }
+};
+
+// NS3-008: the aodv arm names its mode on ##CONFIG## where ns-3 sends a
+// no-route error (3.49 on), and only when it is listed; before 3.49 nothing
+// is added, so every line is as before.
+class AodvIcmpModeConfigTest : public TestCase {
+public:
+    AodvIcmpModeConfigTest()
+        : TestCase("icmp guard: the aodv arm's mode on ##CONFIG## (NS3-008)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        const std::vector<std::vector<std::string>> runs{
+            {"--nNodes=8", "--time=4", "--runs=1", "--perf=0", "--protocols=aodv"},
+            {"--nNodes=8", "--time=4", "--runs=1", "--perf=0", "--protocols=dsdv"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        const std::string line = "##CONFIG## attr routing-bench::aodv::IcmpNoRoute=veto-all";
+        for (std::size_t i = 0; i < res.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0, "run " << i << ": " << res[i].errors);
+        }
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[0].output, line), kIcmpNoRoute ? line + "\n" : "",
+                              "aodv listed: the mode where ns-3 sends the error");
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[1].output, "##CONFIG## attr routing-bench::aodv"),
+                              "", "aodv not listed: no line");
     }
 };
 
@@ -2341,6 +2470,8 @@ public:
         AddTestCase(new ArmIsolationTest, BENCH_TEST_QUICK);
         AddTestCase(new IcmpNoRouteGuardTest, BENCH_TEST_QUICK);
         AddTestCase(new AodvPartitionGuardTest, BENCH_TEST_QUICK);
+        AddTestCase(new AodvRelayIcmpVetoTest, BENCH_TEST_QUICK);
+        AddTestCase(new AodvIcmpModeConfigTest, BENCH_TEST_QUICK);
         AddTestCase(new DeviceStreamLayoutTest, BENCH_TEST_QUICK);
         AddTestCase(new PlacementStreamTest, BENCH_TEST_QUICK);
         AddTestCase(new LivelockWatchTest, BENCH_TEST_QUICK);
