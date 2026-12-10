@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Daniel Joppi (https://github.com/swarm-routing)
 # SPDX-License-Identifier: MIT OR GPL-2.0-only
-"""check-refs.py's self-test and additional RCAPA regressions.
+"""check-refs.py's self-test as a test script, so the coverage run that
+SonarQube Cloud imports (ns3.yml, python-quality) measures tools/checks/,
+and RCAPA ID regressions (#487) beside it.
 Exits non-zero on any failure, like python/tests/."""
 
 import contextlib
@@ -61,7 +63,9 @@ expect(
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
-    (root / "ns3-bugs.md").write_text("| NS3-001 | ns-3 bug |\n| PROC-002 | process bug |\n", encoding="utf-8")
+    (root / "ns3-bugs.md").write_text(
+        "| NS3-001 | ns-3 bug |\n| PROC-002 | process bug |\n", encoding="utf-8"
+    )
     (root / "omnet-bugs.md").write_text("| OMNET-1234 | INET bug |\n", encoding="utf-8")
     (root / "notes.md").write_text(
         "[NS3-001](ns3-bugs.md#known-bugs) and PROC-002\n"
