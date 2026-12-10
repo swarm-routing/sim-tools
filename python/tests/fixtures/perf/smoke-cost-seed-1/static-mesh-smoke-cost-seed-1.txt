@@ -1,0 +1,44 @@
+# excerpt (##CONFIG##, ##RUN##, ##PERF##, ##ARGS##, ##PROV## lines) of swarm-routing/BeeAdHoc results/cells/smoke-cost-seed-1/static-mesh-smoke-cost-seed-1.txt at 5a1ecdb277506f8b4b671c9d28af03d959cc4923 (sim-tools#504)
+##CONFIG## scenario=paper nNodes=50 time=300 runs=20 firstRun=1 areaX=1500 areaY=300 speed=20 pause=300 range=300 propagation=range mobility=rwp transport=udp flows=20 cbrBps=512 offTime=0 rateManager=constant2 protocols=beeadhoc isolateArms=1
+##RUN## 1 beeadhoc 99.9 122.3 1154.5 9.83 16.34 214.69 5.5 536.5 12.2483
+##PERF## paper beeadhoc 1 18.524 18.530 17940622 47416
+##RUN## 2 beeadhoc 100.0 99.2 1080.5 10.28 15.88 177.85 5.5 532.5 11.7105
+##PERF## paper beeadhoc 2 21.102 21.104 19874589 49720
+##RUN## 3 beeadhoc 99.6 84.5 1092.5 11.52 13.55 147.40 4.5 133.5 10.0049
+##PERF## paper beeadhoc 3 18.561 18.563 17351416 49720
+##RUN## 4 beeadhoc 99.6 103.5 1094.5 10.62 14.09 182.53 4.5 534.5 10.4847
+##PERF## paper beeadhoc 4 18.167 18.168 17173375 49720
+##RUN## 5 beeadhoc 100.0 68.8 1078.5 11.44 11.69 121.05 3.5 64.5 8.7553
+##PERF## paper beeadhoc 5 16.300 16.301 15351847 49720
+##RUN## 6 beeadhoc 99.8 109.4 1114.5 10.91 15.71 190.81 5.5 528.5 11.7933
+##PERF## paper beeadhoc 6 21.072 21.074 19390199 50744
+##RUN## 7 beeadhoc 99.8 110.1 1105.5 11.37 16.37 192.32 5.5 531.5 12.6233
+##PERF## paper beeadhoc 7 22.205 22.206 20895912 50872
+##RUN## 8 beeadhoc 100.0 59.9 1049.5 10.80 12.11 109.14 3.5 31.5 8.6300
+##PERF## paper beeadhoc 8 16.073 16.074 14726522 50872
+##RUN## 9 beeadhoc 99.9 110.2 1075.5 11.82 16.18 202.64 4.5 538.5 11.9663
+##PERF## paper beeadhoc 9 23.365 23.367 21246286 52920
+##RUN## 10 beeadhoc 100.0 43.2 1065.5 9.94 11.00 71.08 2.5 24.5 7.7318
+##PERF## paper beeadhoc 10 15.778 15.779 14116855 52920
+##RUN## 11 beeadhoc 100.0 45.2 1056.5 10.84 10.97 79.50 2.5 22.5 7.8322
+##PERF## paper beeadhoc 11 16.143 16.145 14727945 53432
+##RUN## 12 beeadhoc 99.8 131.1 1099.5 11.49 17.44 236.68 5.5 540.5 13.0712
+##PERF## paper beeadhoc 12 24.593 24.595 22228590 54968
+##RUN## 13 beeadhoc 100.0 76.6 1082.5 10.21 13.42 137.14 4.5 93.5 10.0821
+##PERF## paper beeadhoc 13 17.250 17.251 15903102 54968
+##RUN## 14 beeadhoc 99.9 112.0 1085.5 10.82 15.36 202.04 5.5 535.5 11.7361
+##PERF## paper beeadhoc 14 20.724 20.725 19095946 55992
+##RUN## 15 beeadhoc 99.9 57.5 1058.5 10.64 11.81 103.51 3.5 32.5 8.3903
+##PERF## paper beeadhoc 15 15.983 15.984 14964981 56120
+##RUN## 16 beeadhoc 100.0 53.6 1070.5 10.63 11.50 93.46 3.5 34.5 8.0965
+##PERF## paper beeadhoc 16 15.359 15.360 14380829 56120
+##RUN## 17 beeadhoc 99.9 70.5 1076.5 11.37 12.84 122.79 3.5 65.5 9.3745
+##PERF## paper beeadhoc 17 18.431 18.433 17531443 57784
+##RUN## 18 beeadhoc 99.9 93.7 1083.5 10.96 13.93 167.10 4.5 529.5 10.3894
+##PERF## paper beeadhoc 18 18.284 18.284 16895007 57784
+##RUN## 19 beeadhoc 99.9 95.6 1085.5 10.84 13.80 169.31 4.5 530.5 10.2488
+##PERF## paper beeadhoc 19 18.860 18.861 17702614 58168
+##RUN## 20 beeadhoc 99.9 40.9 1034.5 10.24 9.53 71.84 2.5 22.5 6.7272
+##PERF## paper beeadhoc 20 12.779 12.780 11737062 58168
+##ARGS## routing-compare --scenario=paper --nNodes=50 --time=300 --areaX=1500 --areaY=300 --speed=20 --pause=300 --range=300 --propagation=range --mobility=rwp --transport=udp --diag --firstRun=1 --runs=20 --protocols=beeadhoc
+##PROV## commit=2d79d13bf349c936cf717e12915f1292bc8c2a55 ref=main run_id=48460638688 attempt=1 image=ghcr.io/swarm-routing/ns3-dev@sha256:63dd729d70e570d4a6f39a5a0a5b415f47f048088925e8bf523a3a902c4a214d profile=release harness=routing-compare base=ghcr.io/swarm-routing/ns3-dev:3.49-optimized-31db631@sha256:63dd729d70e570d4a6f39a5a0a5b415f47f048088925e8bf523a3a902c4a214d base_tag=ghcr.io/swarm-routing/ns3-dev:3.49-optimized-31db631 build_profile=optimized modules=swarm-core@8181a491cff4dbde8b0fdd7b11278fc022b0a172,routing-bench@5c2e6b93e85863f29c948f7aff0eeae46e32a251,beeadhoc@2d79d13bf349c936cf717e12915f1292bc8c2a55 key=c1d46cc1b6f6cbeb4b93f29d643d3d746425f1441fde99cefbee7a88650c0357
