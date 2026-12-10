@@ -73,7 +73,21 @@ Seed 2's `##RUN##` row of `aodv-noicmp` on ns-3.49 is byte-identical to
 `aodv` on ns-3.48. v270a's in-tree harness assigns its streams differently,
 so 3.42 compares in level only.
 
-- Minimal program: `AodvRelayIcmpVetoTest` in
+- Standalone program on stock ns-3 (no routing-bench), for the upstream
+  report: [`aodv-icmp-flood.cc`](aodv-icmp-flood.cc), a 100-node near-static
+  field (random waypoint, U(0, 10) m/s, 1000 s pause, two-ray ground),
+  stock `AodvHelper`, 20 CBR flows for 300 s. Stock ns-3.49 livelocks
+  (NS3-001), so it runs on ns-3.49 with
+  [nsnam/ns-3-dev!3101](https://gitlab.com/nsnam/ns-3-dev/-/merge_requests/3101) applied
+  (`ns3/patches/apply.sh <tree> NS3-001`) against stock ns-3.48
+  (`--RngRun=1` and `2`, `ns3-dev:3.4x-optimized`):
+
+  | ns-3 | seed 1: PDR / no-route drops / ICMP errors sent | seed 2 |
+  |------|-------------------------------------------------|--------|
+  | 3.48, stock | 88.9 / 996 / 0 | 91.6 / 881 / 0 |
+  | 3.49 with the merge request | 75.8 / 3702 / 2999 | 89.0 / 1429 / 1231 |
+
+- Minimal test: `AodvRelayIcmpVetoTest` in
   `ns3/routing-bench/test/routing-bench-test-suite.cc` (a chain 0 - 1 - 2
   whose relay loses its link mid-flow: under the merge request's rules node 0 receives
   ICMP errors on ns-3.49, none under `veto-all`).
@@ -236,13 +250,12 @@ still sends.
 
 | Date | Event |
 |------|-------|
-| 2026-12-10 | AntHocNet's `v270a-c349` confirmation shows AODV 26 pp lower on ns-3.49; the ticket is opened ([swarm-routing/sim-tools#510](https://github.com/swarm-routing/sim-tools/issues/510)) |
-| 2026-12-10 | Investigation plan logged ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7589694696)) |
+| 2026-12-10 | AntHocNet's `v270a-c349` confirmation shows AODV 26 pp lower on ns-3.49; the ticket is opened ([swarm-routing/sim-tools#510](https://github.com/swarm-routing/sim-tools/issues/510)) and the investigation plan logged ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7589694696)) |
 | 2026-12-10 | Source comparison: AODV unchanged 3.48 → 3.49, the harness arm = AntHocNet's plus the guard, `SendIcmpNoRoute` new ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7589764245)) |
 | 2026-12-10 | Hypotheses H1–H3 logged ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7589771045)) |
 | 2026-12-10 | Unguarded AODV livelocks on ns-3.49 (NS3-001), so "guard off" is no baseline ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7590674675)) |
 | 2026-12-10 | Root cause isolated: vetoing every no-route error gives ns-3.48's rows on ns-3.49 ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7591362400)) |
-| 2026-12-10 | Maintainer decision: veto every error in the `aodv` arm, and report upstream |
+| 2026-12-10 | Maintainer decision: veto every error in the `aodv` arm, and report upstream; corrective action logged, swarm-routing/sim-tools#511 ([comment](https://github.com/swarm-routing/sim-tools/issues/510#issuecomment-7595036988)) |
 
 ## Links
 
