@@ -16,7 +16,9 @@ one exception: a bug already fixed in the release ns-3 supports is only
 recorded, under ["Fixed upstream before we recorded them"](#fixed-upstream-before-we-recorded-them).
 
 A regression in a published release of ns3-tools' own code is not an ns-3
-bug: it is an `NST-NNN` RCAPA, in [`rcapa/README.md`](rcapa/README.md).
+bug: it is an `NST-NNN` RCAPA, in [`rcapa/README.md`](rcapa/README.md). An
+upstream OMNeT++ or INET bug is an `OMNET-NNN`, in its own register,
+[`omnet-bugs.md`](omnet-bugs.md), of the same shape.
 
 Upstream reports are filed on the [nsnam GitLab](https://gitlab.com/nsnam/ns-3-dev/-/issues)
 by the maintainer, under their own account: a report speaks for the project.

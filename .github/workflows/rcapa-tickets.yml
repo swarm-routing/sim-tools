@@ -3,7 +3,7 @@
 name: RCAPA tickets
 
 # swarm-routing/.github#952: an RCAPA document, register row or ns3/patches/NS3-NNN/
-# change needs its [rcapa] ticket first, labelled, with the timeline linking its comments.
+# (or omnetpp/patches/OMNET-NNN/, the OMNeT++ register, #487) change needs its [rcapa] ticket first, labelled, with the timeline linking its comments.
 # No paths filter (org rule "Settings are code"): the job skips its work inside when no
 # RCAPA path changed. A required check (#409): `[settings] required_checks` in .github/org-sync.toml.
 on:
@@ -43,7 +43,7 @@ jobs:
         run: |
           base="origin/${BASE_REF#refs/heads/}"
           git fetch --quiet origin "${base#origin/}"
-          if git diff --name-only "$(git merge-base "$base" HEAD)" HEAD -- docs/ns3-rcapa docs/ns3-bugs.md ns3/patches | grep -q .; then
+          if git diff --name-only "$(git merge-base "$base" HEAD)" HEAD -- docs/ns3-rcapa docs/ns3-bugs.md ns3/patches docs/omnet-rcapa docs/omnet-bugs.md omnetpp/patches | grep -q .; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else
             echo "touched=false" >> "$GITHUB_OUTPUT"
