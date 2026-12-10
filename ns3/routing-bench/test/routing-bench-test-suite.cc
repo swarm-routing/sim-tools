@@ -344,6 +344,15 @@ public:
         return tid;
     }
     Ptr<Ipv4StaticRouting> Inner() const { return m_inner; }
+    /// sim-tools#501: drop a relayed packet whose hop count would exceed
+    /// `maxHops` (0: no limit), reporting it to `report` before the error
+    /// callback, or after it with `after`.
+    void SetHopLimit(uint32_t maxHops, bool after,
+                     Callback<void, const Ipv4Header&, Ptr<const Packet>> report) {
+        m_maxHops = maxHops;
+        m_reportAfterEcb = after;
+        m_hopLimitDrop = report;
+    }
 
     Ptr<Ipv4Route> RouteOutput(Ptr<Packet> p, const Ipv4Header& header, Ptr<NetDevice> oif,
                                Socket::SocketErrno& err) override {
@@ -386,6 +395,16 @@ public:
         } else {
             q->RemoveHeader(h);
             ++h.m_hop;
+            // sim-tools#501: the hop limit on the arm's own header, dropped
+            // through the error callback as Termite drops on its own TTL
+            // (ERROR_NOROUTETOHOST: the L3 "Drop" trace reads DROP_ROUTE_ERROR).
+            if (m_maxHops != 0 && h.m_hop > m_maxHops) {
+                const bool report = !m_hopLimitDrop.IsNull();
+                if (report && !m_reportAfterEcb) m_hopLimitDrop(header, p);
+                ecb(p, header, Socket::ERROR_NOROUTETOHOST);
+                if (report && m_reportAfterEcb) m_hopLimitDrop(header, p);
+                return true;
+            }
         }
         q->AddHeader(h);
         q->AddHeader(udp);
@@ -420,6 +439,10 @@ private:
     }
     Ptr<Ipv4> m_ipv4;
     Ptr<Ipv4StaticRouting> m_inner = CreateObject<Ipv4StaticRouting>();
+    uint32_t m_maxHops = 0;
+    bool m_reportAfterEcb = false;
+    Callback<void, const Ipv4Header&, Ptr<const Packet>> m_hopLimitDrop =
+        MakeNullCallback<void, const Ipv4Header&, Ptr<const Packet>>();
 };
 
 class OwnHeaderRoutingHelper : public Ipv4RoutingHelper {
@@ -503,7 +526,41 @@ public:
     void ConnectTraces(RunContext&, Measurement& m) override { m.TrackPacketFate(); }
 };
 
+// sim-tools#501: the own-header chain with a hop limit of one on its own
+// header, so every packet that reaches the third node is dropped there
+// through the error callback (termRoute by the L3 reason). `own-ttl` leaves
+// it at that; `own-ttl-book` books each drop as TTL (Measurement::
+// BookPacketFate) before the error callback, `own-ttl-book-after` after it.
+enum class HopLimitBooking { None, Before, After };
+template <HopLimitBooking B>
+class HopLimitArm : public OwnHeaderArm {
+public:
+    std::string Name() const override {
+        return B == HopLimitBooking::None     ? "own-ttl"
+               : B == HopLimitBooking::Before ? "own-ttl-book"
+                                              : "own-ttl-book-after";
+    }
+    void ConnectTraces(RunContext& run, Measurement& m) override {
+        Measurement* mp = &m;
+        Callback<void, const Ipv4Header&, Ptr<const Packet>> book =
+            MakeNullCallback<void, const Ipv4Header&, Ptr<const Packet>>();
+        if (B != HopLimitBooking::None) {
+            book = Callback<void, const Ipv4Header&, Ptr<const Packet>>(
+                [mp](const Ipv4Header& ip, Ptr<const Packet> p) {
+                    mp->BookPacketFate(ip, p, PacketFate::Ttl);
+                });
+        }
+        for (uint32_t i = 0; i < run.nodes.GetN(); ++i) {
+            DynamicCast<OwnHeaderRouting>(run.nodes.Get(i)->GetObject<Ipv4>()->GetRoutingProtocol())
+                ->SetHopLimit(1, B == HopLimitBooking::After, book);
+        }
+    }
+};
+
 Ptr<Arm> MakeOwnHeaderArm() { return Create<OwnHeaderArm>(); }
+Ptr<Arm> MakeOwnTtlArm() { return Create<HopLimitArm<HopLimitBooking::None>>(); }
+Ptr<Arm> MakeOwnTtlBookArm() { return Create<HopLimitArm<HopLimitBooking::Before>>(); }
+Ptr<Arm> MakeOwnTtlBookAfterArm() { return Create<HopLimitArm<HopLimitBooking::After>>(); }
 Ptr<Arm> MakeFateOptInArm() { return Create<FateOptInArm>(); }
 Ptr<Arm> MakeEnergyProbeArm() { return Create<EnergyProbeArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
@@ -2072,6 +2129,120 @@ private:
     }
 };
 
+// sim-tools#501: an arm books a packet's terminal fate itself
+// (Measurement::BookPacketFate). On the own-header chain with a hop limit of
+// one, every packet reaching the third node is dropped there through the
+// error callback: unbooked (`own-ttl`) the partition reads it termRoute;
+// booked as TTL, before or after the error callback, it reads termTtl,
+// counted once (unseen=0, termRoute 0). Booking writes the book only: every
+// other line of the three arms is byte-identical, and every other
+// ##DROPID## field too.
+class ArmBookedFateTest : public TestCase {
+public:
+    ArmBookedFateTest()
+        : TestCase("fate: an arm books a packet's terminal fate with a reason "
+                   "(sim-tools#501)") {}
+
+private:
+    // Every output line naming `arm` as a token but `skip`, with the arm's
+    // name replaced, in order.
+    static std::string ArmRows(const std::string& out, const std::string& arm,
+                               const std::string& skip) {
+        std::istringstream in(out);
+        std::string rows;
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind(skip, 0) == 0) continue;
+            std::istringstream f(line);
+            std::string row;
+            bool named = false;
+            for (std::string t; f >> t;) {
+                if (t == arm) {
+                    named = true;
+                    t = "ARM";
+                }
+                row += t + " ";
+            }
+            if (named) rows += row + "\n";
+        }
+        return rows;
+    }
+
+    void DoRun() override {
+        const std::vector<std::pair<std::string, ArmFactory>> arms{
+            {"own-ttl", &MakeOwnTtlArm},
+            {"own-ttl-book", &MakeOwnTtlBookArm},
+            {"own-ttl-book-after", &MakeOwnTtlBookAfterArm}};
+        for (const auto& a : arms) {
+            if (!Registry().Has(a.first)) {
+                RegisterArm(a.first, "test: own-header chain with a hop limit (sim-tools#501)",
+                            a.second);
+            }
+        }
+        const std::string stem = "/tmp/routing-bench-armfate-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 4; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 3 1 19 2048\n");
+        const std::vector<std::vector<std::string>> runs{
+            {"--mobility=trace", "--traceFile=" + trace, "--flowsFile=" + flows, "--range=150",
+             "--time=20", "--runs=2", "--perf=0",
+             "--protocols=own-ttl,own-ttl-book,own-ttl-book-after"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        NS_TEST_ASSERT_MSG_EQ(res[0].status, 0, "the run exits cleanly; stderr:\n" << res[0].errors);
+        const std::string& out = res[0].output;
+
+        const std::string base = ArmRows(out, "own-ttl", "##DROPID##");
+        NS_TEST_ASSERT_MSG_NE(base, "", "own-ttl prints its rows");
+        for (const std::string arm : {"own-ttl-book", "own-ttl-book-after"}) {
+            NS_TEST_ASSERT_MSG_EQ(ArmRows(out, arm, "##DROPID##"), base,
+                                  arm << ": every line but ##DROPID## as own-ttl's");
+        }
+        for (uint32_t s = 1; s <= 2; ++s) {
+            const std::string plain = MarkerValue(out, "##DROPID##", s, "own-ttl", "termRoute");
+            NS_TEST_ASSERT_MSG_NE(plain, "", "seed " << s << ": own-ttl has the partition");
+            if (plain.empty()) continue;
+            NS_TEST_ASSERT_MSG_GT(std::stoll(plain), 0,
+                                  "seed " << s << ": the hop-limit drops read termRoute unbooked");
+            NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, "own-ttl", "termTtl"), "0",
+                                  "seed " << s << ": no termTtl unbooked");
+            for (const std::string arm : {"own-ttl-book", "own-ttl-book-after"}) {
+                const std::string line =
+                    MarkerLines(out, "##DROPID## " + std::to_string(s) + " " + arm + " ");
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "termTtl"), plain,
+                                      arm << " seed " << s << ": booked TTL drops: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "termRoute"), "0",
+                                      arm << " seed " << s << ": none left termRoute: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "unseen"), "0",
+                                      arm << " seed " << s << ": counted once: " << line);
+                // Every other field, the event books included, as own-ttl's.
+                std::vector<std::string> ta, tb;
+                std::istringstream a(line);
+                std::istringstream b(
+                    MarkerLines(out, "##DROPID## " + std::to_string(s) + " own-ttl "));
+                for (std::string t; a >> t;) ta.push_back(t);
+                for (std::string t; b >> t;) tb.push_back(t);
+                NS_TEST_ASSERT_MSG_EQ(ta.size(), tb.size(),
+                                      arm << " seed " << s << ": the same fields: " << line);
+                for (std::size_t i = 3; i < std::min(ta.size(), tb.size()); ++i) {
+                    if (ta[i].rfind("termTtl=", 0) == 0 || ta[i].rfind("termRoute=", 0) == 0) {
+                        continue;
+                    }
+                    NS_TEST_ASSERT_MSG_EQ(ta[i], tb[i], arm << " seed " << s << ": " << line);
+                }
+            }
+        }
+    }
+};
+
 namespace {
 
 // The `key` field of every `# energy-probe <seed>` line, in node order.
@@ -2349,6 +2520,7 @@ public:
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
         AddTestCase(new FateEveryArmTest, BENCH_TEST_QUICK);
+        AddTestCase(new ArmBookedFateTest, BENCH_TEST_QUICK);
         AddTestCase(new EnergySourceTest, BENCH_TEST_QUICK);
         AddTestCase(new WsnConvergecastTest, BENCH_TEST_QUICK);
     }
