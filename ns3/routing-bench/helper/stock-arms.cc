@@ -32,13 +32,34 @@ namespace ns3 {
 namespace bench {
 namespace {
 
-// NS3-001 (#238): stock AODV behind the ICMP no-route guard, which applies
-// nsnam/ns-3-dev!3101's suppression rules, so ns-3.49's SendIcmpNoRoute cannot
-// livelock it (nsnam/ns-3-dev#1408); on 3.48 and earlier the guard has nothing
-// to stop and the rows are byte-identical to unguarded AODV.
+// Does this ns-3 send a no-route ICMP error (Ipv4L3Protocol::SendIcmpNoRoute,
+// new in 3.49)? A non-numeric NS3_VER (3-dev) does.
+#if defined(ROUTING_BENCH_NS3_MINOR) && ROUTING_BENCH_NS3_MINOR < 49
+constexpr bool kSendsIcmpNoRoute = false;
+#else
+constexpr bool kSendsIcmpNoRoute = true;
+#endif
+
+// NS3-001 (#238): stock AODV behind the ICMP no-route guard, so ns-3.49's
+// SendIcmpNoRoute cannot livelock it (nsnam/ns-3-dev#1408). NS3-008 (#510):
+// in IcmpNoRouteMode::VetoAll, the guard stops every no-route error, not only
+// those nsnam/ns-3-dev!3101 stops: AODV reports a broken route with its own
+// RERR (RFC 3561 section 6.11), and an ICMP error on top of it costs a route
+// discovery back to the source for each dropped packet (on the v270a pause-1000
+// cell, 26 pp of PDR and 3.4x the NRL). AODV then behaves as on ns-3.48 and
+// earlier, where the guard has nothing to stop and the rows are byte-identical
+// to unguarded AODV. Maintainer decision on #510 (2026-12-10).
 class AodvArm : public Arm {
 public:
     std::string Name() const override { return "aodv"; }
+    // NS3-008: the mode, where ns-3 has an error to stop (so 3.48 and earlier
+    // print the same bytes as before).
+    void EmitConfig(std::ostream& out) const override {
+        if (kSendsIcmpNoRoute) {
+            out << "##CONFIG## attr routing-bench::aodv::IcmpNoRoute="
+                << IcmpNoRouteModeName(m_guard.Mode()) << '\n';
+        }
+    }
     void InstallRouting(InternetStackHelper& internet, RunContext&) override {
         internet.SetRoutingHelper(m_guard);
     }
@@ -61,7 +82,7 @@ public:
     }
 
 private:
-    IcmpErrorGuardHelper m_guard{AodvHelper()};
+    IcmpErrorGuardHelper m_guard{AodvHelper(), IcmpNoRouteMode::VetoAll};
 };
 
 // #510: OLSR behind a list router whose fallback counts the origin's refused
@@ -228,7 +249,7 @@ Ptr<Arm> MakeHwmpArm() { return Create<HwmpArm>(); }
 
 void RegisterStockArms() {
     RegisterArm("aodv",
-                "AODV (stock ns-3; ICMP no-route guard per nsnam/ns-3-dev!3101, NS3-001)",
+                "AODV (stock ns-3; no-route ICMP errors vetoed, NS3-001, NS3-008)",
                 &MakeAodvArm);
     RegisterArm("olsr", "OLSR (stock ns-3), source refusals counted (#510)", &MakeOlsrArm);
     RegisterArm("dsdv", "DSDV (stock ns-3)", &MakeDsdvArm);

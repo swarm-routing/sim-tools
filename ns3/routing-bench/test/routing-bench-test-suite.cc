@@ -344,6 +344,15 @@ public:
         return tid;
     }
     Ptr<Ipv4StaticRouting> Inner() const { return m_inner; }
+    /// sim-tools#501: drop a relayed packet whose hop count would exceed
+    /// `maxHops` (0: no limit), reporting it to `report` before the error
+    /// callback, or after it with `after`.
+    void SetHopLimit(uint32_t maxHops, bool after,
+                     Callback<void, const Ipv4Header&, Ptr<const Packet>> report) {
+        m_maxHops = maxHops;
+        m_reportAfterEcb = after;
+        m_hopLimitDrop = report;
+    }
 
     Ptr<Ipv4Route> RouteOutput(Ptr<Packet> p, const Ipv4Header& header, Ptr<NetDevice> oif,
                                Socket::SocketErrno& err) override {
@@ -386,6 +395,16 @@ public:
         } else {
             q->RemoveHeader(h);
             ++h.m_hop;
+            // sim-tools#501: the hop limit on the arm's own header, dropped
+            // through the error callback as Termite drops on its own TTL
+            // (ERROR_NOROUTETOHOST: the L3 "Drop" trace reads DROP_ROUTE_ERROR).
+            if (m_maxHops != 0 && h.m_hop > m_maxHops) {
+                const bool report = !m_hopLimitDrop.IsNull();
+                if (report && !m_reportAfterEcb) m_hopLimitDrop(header, p);
+                ecb(p, header, Socket::ERROR_NOROUTETOHOST);
+                if (report && m_reportAfterEcb) m_hopLimitDrop(header, p);
+                return true;
+            }
         }
         q->AddHeader(h);
         q->AddHeader(udp);
@@ -420,6 +439,10 @@ private:
     }
     Ptr<Ipv4> m_ipv4;
     Ptr<Ipv4StaticRouting> m_inner = CreateObject<Ipv4StaticRouting>();
+    uint32_t m_maxHops = 0;
+    bool m_reportAfterEcb = false;
+    Callback<void, const Ipv4Header&, Ptr<const Packet>> m_hopLimitDrop =
+        MakeNullCallback<void, const Ipv4Header&, Ptr<const Packet>>();
 };
 
 class OwnHeaderRoutingHelper : public Ipv4RoutingHelper {
@@ -495,7 +518,50 @@ private:
     std::vector<double> m_remainingJ;
 };
 
+// sim-tools#475: the own-header chain, asking for the per-packet fate book
+// the way the adaptive arms do (#761), so its ##DROPID## layout is pinned.
+class FateOptInArm : public OwnHeaderArm {
+public:
+    std::string Name() const override { return "fate-optin"; }
+    void ConnectTraces(RunContext&, Measurement& m) override { m.TrackPacketFate(); }
+};
+
+// sim-tools#501: the own-header chain with a hop limit of one on its own
+// header, so every packet that reaches the third node is dropped there
+// through the error callback (termRoute by the L3 reason). `own-ttl` leaves
+// it at that; `own-ttl-book` books each drop as TTL (Measurement::
+// BookPacketFate) before the error callback, `own-ttl-book-after` after it.
+enum class HopLimitBooking { None, Before, After };
+template <HopLimitBooking B>
+class HopLimitArm : public OwnHeaderArm {
+public:
+    std::string Name() const override {
+        return B == HopLimitBooking::None     ? "own-ttl"
+               : B == HopLimitBooking::Before ? "own-ttl-book"
+                                              : "own-ttl-book-after";
+    }
+    void ConnectTraces(RunContext& run, Measurement& m) override {
+        Measurement* mp = &m;
+        Callback<void, const Ipv4Header&, Ptr<const Packet>> book =
+            MakeNullCallback<void, const Ipv4Header&, Ptr<const Packet>>();
+        if (B != HopLimitBooking::None) {
+            book = Callback<void, const Ipv4Header&, Ptr<const Packet>>(
+                [mp](const Ipv4Header& ip, Ptr<const Packet> p) {
+                    mp->BookPacketFate(ip, p, PacketFate::Ttl);
+                });
+        }
+        for (uint32_t i = 0; i < run.nodes.GetN(); ++i) {
+            DynamicCast<OwnHeaderRouting>(run.nodes.Get(i)->GetObject<Ipv4>()->GetRoutingProtocol())
+                ->SetHopLimit(1, B == HopLimitBooking::After, book);
+        }
+    }
+};
+
 Ptr<Arm> MakeOwnHeaderArm() { return Create<OwnHeaderArm>(); }
+Ptr<Arm> MakeOwnTtlArm() { return Create<HopLimitArm<HopLimitBooking::None>>(); }
+Ptr<Arm> MakeOwnTtlBookArm() { return Create<HopLimitArm<HopLimitBooking::Before>>(); }
+Ptr<Arm> MakeOwnTtlBookAfterArm() { return Create<HopLimitArm<HopLimitBooking::After>>(); }
+Ptr<Arm> MakeFateOptInArm() { return Create<FateOptInArm>(); }
 Ptr<Arm> MakeEnergyProbeArm() { return Create<EnergyProbeArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
@@ -894,18 +960,22 @@ void SendIcmpOfType(Ptr<Socket> s, uint8_t type) {
 // R forwards and has no route to 10.9.9.0/24. A sends one ICMP message of a
 // type to 10.9.9.9: an Echo Request (8) is answered with one net unreachable
 // from R, an ICMP error (3, 4, 5, 11, 12) with none. Before ns-3.49 there is
-// no no-route error at all, so the Echo Request gets none either.
+// no no-route error at all, so the Echo Request gets none either. NS3-008: in
+// IcmpNoRouteMode::VetoAll the Echo Request's error is stopped too.
 class IcmpNoRouteGuardTest : public TestCase {
 public:
     IcmpNoRouteGuardTest()
-        : TestCase("icmp guard: ns-3-dev!3101's no-route test, router guarded (NS3-001)") {}
+        : TestCase("icmp guard: ns-3-dev!3101's no-route test, router guarded, both modes "
+                   "(NS3-001, NS3-008)") {}
 
 private:
     void DoRun() override {
-        for (uint8_t type : {8, 3, 4, 5, 11, 12}) RunType(type);
+        for (IcmpNoRouteMode mode : {IcmpNoRouteMode::Nsnam3101, IcmpNoRouteMode::VetoAll}) {
+            for (uint8_t type : {8, 3, 4, 5, 11, 12}) RunType(type, mode);
+        }
     }
 
-    void RunType(uint8_t type) {
+    void RunType(uint8_t type, IcmpNoRouteMode mode) {
         Ptr<Node> a = CreateObject<Node>();
         Ptr<Node> r = CreateObject<Node>();
         SimpleNetDeviceHelper link;
@@ -915,7 +985,7 @@ private:
 
         InternetStackHelper plain;
         plain.Install(a);
-        IcmpErrorGuardHelper guard{Ipv4StaticRoutingHelper()};
+        IcmpErrorGuardHelper guard{Ipv4StaticRoutingHelper(), mode};
         InternetStackHelper guarded;
         guarded.SetRoutingHelper(guard);
         guarded.Install(r);
@@ -950,19 +1020,24 @@ private:
 
         const IcmpErrorGuardCounters& k = guard.Counters();
         const bool echo = type == 8;
-        NS_TEST_ASSERT_MSG_EQ(sink.unreach, (echo && kIcmpNoRoute) ? 1u : 0u,
-                              "type " << +type << ": net unreachable messages A received");
+        const bool all = mode == IcmpNoRouteMode::VetoAll;
+        const std::string what =
+            std::string(IcmpNoRouteModeName(mode)) + " type " + std::to_string(type);
+        NS_TEST_ASSERT_MSG_EQ(sink.unreach, (echo && !all && kIcmpNoRoute) ? 1u : 0u,
+                              what << ": net unreachable messages A received");
         if (sink.unreach) {
             NS_TEST_ASSERT_MSG_EQ(sink.from, Ipv4Address("10.0.0.2"), "the error is R's");
         }
         // The guard sees the failure on every release; it has an error to stop
         // only where ns-3 builds one.
-        NS_TEST_ASSERT_MSG_EQ(k.noRoute, 1u, "type " << +type << ": one no-route failure");
-        NS_TEST_ASSERT_MSG_EQ(k.allowed, echo ? 1u : 0u, "type " << +type << ": allowed");
+        NS_TEST_ASSERT_MSG_EQ(k.noRoute, 1u, what << ": one no-route failure");
+        NS_TEST_ASSERT_MSG_EQ(k.allowed, echo ? 1u : 0u, what << ": what !3101 sends");
         NS_TEST_ASSERT_MSG_EQ(k.armed[IcmpErrorGuardCounters::ICMP_ERROR], echo ? 0u : 1u,
-                              "type " << +type << ": classified as an ICMP error");
-        NS_TEST_ASSERT_MSG_EQ(k.Vetoed(), (!echo && kIcmpNoRoute) ? 1u : 0u,
-                              "type " << +type << ": errors the guard stopped");
+                              what << ": classified as an ICMP error");
+        NS_TEST_ASSERT_MSG_EQ(k.armed[IcmpErrorGuardCounters::VETO_ALL], (echo && all) ? 1u : 0u,
+                              what << ": vetoed by the mode alone");
+        NS_TEST_ASSERT_MSG_EQ(k.Vetoed(), ((!echo || all) && kIcmpNoRoute) ? 1u : 0u,
+                              what << ": errors the guard stopped");
     }
 };
 
@@ -1097,6 +1172,126 @@ private:
         } else {
             NS_TEST_ASSERT_MSG_EQ(k.Vetoed(), 0u, "no error to stop before ns-3.49");
         }
+    }
+};
+
+namespace {
+
+// NS3-008: AODV's relay drop, the error that floods. A chain 0 - 1 - 2 on two
+// links (10.1.1.0/24, 10.1.2.0/24); node 0 sends 100 packets/s of UDP to node
+// 2 from t = 1 s to 6 s, and node 1's link to node 2 goes down at t = 3 s. A
+// packet node 1 can no longer forward makes AODV send its RERR to node 0 and
+// return no route (RFC 3561 6.11); ns-3.49 then sends node 0 an ICMP net
+// unreachable as well, which nsnam/ns-3-dev!3101's rules allow (the source is
+// another host) and IcmpNoRouteMode::VetoAll stops.
+struct RelayRun {
+    uint32_t delivered = 0;
+    uint32_t unreach = 0;  // ICMP Destination Unreachable at node 0
+    IcmpErrorGuardCounters counters;
+};
+
+RelayRun RunRelayDrop(IcmpNoRouteMode mode) {
+    NodeContainer nodes;
+    nodes.Create(3);
+    SimpleNetDeviceHelper link;
+    NetDeviceContainer a = link.Install(NodeContainer(nodes.Get(0), nodes.Get(1)));
+    NetDeviceContainer b = link.Install(NodeContainer(nodes.Get(1), nodes.Get(2)));
+    IcmpErrorGuardHelper guard{AodvHelper(), mode};
+    InternetStackHelper internet;
+    internet.SetRoutingHelper(guard);
+    internet.Install(nodes);
+    Ipv4AddressHelper addresses("10.1.1.0", "255.255.255.0");
+    addresses.Assign(a);
+    addresses.SetBase("10.1.2.0", "255.255.255.0");
+    Ipv4InterfaceContainer ifB = addresses.Assign(b);
+    for (uint32_t i = 0; i < nodes.GetN(); ++i) {
+        nodes.Get(i)->GetObject<aodv::RoutingProtocol>()->AssignStreams(10 * i);
+    }
+
+    RelayRun out;
+    IcmpSink sink;
+    Ptr<Socket> icmp = nodes.Get(0)->GetObject<Ipv4RawSocketFactory>()->CreateSocket();
+    icmp->SetAttribute("Protocol", UintegerValue(1));
+    icmp->Bind(InetSocketAddress(Ipv4Address::GetAny(), 0));
+    icmp->SetRecvCallback(MakeCallback(&IcmpSink::Receive, &sink));
+    Ptr<Socket> rx = Socket::CreateSocket(nodes.Get(2), UdpSocketFactory::GetTypeId());
+    rx->Bind(InetSocketAddress(Ipv4Address::GetAny(), 9));
+    rx->SetRecvCallback(MakeBoundCallback(&CountRx, &out.delivered));
+    Ptr<Socket> tx = Socket::CreateSocket(nodes.Get(0), UdpSocketFactory::GetTypeId());
+    tx->Bind();
+    Simulator::ScheduleWithContext(nodes.Get(0)->GetId(), Seconds(1), &SendUdp, tx,
+                                   ifB.GetAddress(1), 500u);
+    Ptr<Ipv4> relay = nodes.Get(1)->GetObject<Ipv4>();
+    const uint32_t toTwo = relay->GetInterfaceForDevice(b.Get(0));
+    Simulator::Schedule(Seconds(3), &Ipv4::SetDown, relay, toTwo);
+    Simulator::Stop(Seconds(8));
+    Simulator::Run();
+    out.unreach = sink.unreach;
+    out.counters = guard.Counters();
+    Simulator::Destroy();
+    return out;
+}
+
+}  // namespace
+
+class AodvRelayIcmpVetoTest : public TestCase {
+public:
+    AodvRelayIcmpVetoTest()
+        : TestCase("icmp guard: AODV relay drops send no ICMP error under veto-all (NS3-008)") {}
+
+private:
+    void DoRun() override {
+        const RelayRun rules = RunRelayDrop(IcmpNoRouteMode::Nsnam3101);
+        const RelayRun all = RunRelayDrop(IcmpNoRouteMode::VetoAll);
+        std::clog << "NS3-008 relay: nsnam-3101 unreach " << rules.unreach << " allowed "
+                  << rules.counters.allowed << " delivered " << rules.delivered
+                  << "; veto-all unreach " << all.unreach << " vetoed " << all.counters.Vetoed()
+                  << " delivered " << all.delivered << '\n';
+        NS_TEST_ASSERT_MSG_GT(rules.delivered, 150u, "the chain delivers before the break");
+        NS_TEST_ASSERT_MSG_GT(rules.counters.allowed, 0u, "the relay drops another host's data");
+        NS_TEST_ASSERT_MSG_EQ(all.counters.allowed, rules.counters.allowed,
+                              "the same relay drops in both modes");
+        NS_TEST_ASSERT_MSG_EQ(all.unreach, 0u, "veto-all: the source gets no ICMP error");
+        if (kIcmpNoRoute) {
+            NS_TEST_ASSERT_MSG_GT(rules.unreach, 0u, "nsnam-3101: the source gets ICMP errors");
+            NS_TEST_ASSERT_MSG_EQ(all.counters.Vetoed(), all.counters.noRoute,
+                                  "veto-all: every no-route error stopped");
+            NS_TEST_ASSERT_MSG_EQ(all.counters.unmatched, 0u, "veto-all: every veto met its error");
+        } else {
+            // No error to stop: every veto goes unmet (the last may still be
+            // armed when the run ends).
+            NS_TEST_ASSERT_MSG_EQ(all.counters.Vetoed(), 0u, "nothing to stop before ns-3.49");
+            NS_TEST_ASSERT_MSG_EQ(rules.unreach, 0u, "no SendIcmpNoRoute before ns-3.49");
+            NS_TEST_ASSERT_MSG_EQ(all.delivered, rules.delivered,
+                                  "before ns-3.49 the modes run the same simulation");
+        }
+    }
+};
+
+// NS3-008: the aodv arm names its mode on ##CONFIG## where ns-3 sends a
+// no-route error (3.49 on), and only when it is listed; before 3.49 nothing
+// is added, so every line is as before.
+class AodvIcmpModeConfigTest : public TestCase {
+public:
+    AodvIcmpModeConfigTest()
+        : TestCase("icmp guard: the aodv arm's mode on ##CONFIG## (NS3-008)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        const std::vector<std::vector<std::string>> runs{
+            {"--nNodes=8", "--time=4", "--runs=1", "--perf=0", "--protocols=aodv"},
+            {"--nNodes=8", "--time=4", "--runs=1", "--perf=0", "--protocols=dsdv"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        const std::string line = "##CONFIG## attr routing-bench::aodv::IcmpNoRoute=veto-all";
+        for (std::size_t i = 0; i < res.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0, "run " << i << ": " << res[i].errors);
+        }
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[0].output, line), kIcmpNoRoute ? line + "\n" : "",
+                              "aodv listed: the mode where ns-3 sends the error");
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[1].output, "##CONFIG## attr routing-bench::aodv"),
+                              "", "aodv not listed: no line");
     }
 };
 
@@ -1903,6 +2098,280 @@ private:
     }
 };
 
+// sim-tools#475: every UDP arm's ##DROPID## carries the per-packet terminal-
+// fate partition (#761), not only the arms that ask for it: the stock arms
+// and an arm with its own header after UDP get it appended at the end of the
+// line, it closes on the offered packets (delivered + term* + unseen, with
+// unseen 0: every packet booked once), and an arm that asks keeps its layout
+// (recovered=, the partition before hopsMean, written once).
+class FateEveryArmTest : public TestCase {
+public:
+    FateEveryArmTest()
+        : TestCase("fate: ##DROPID## terminal-fate partition for every UDP arm "
+                   "(sim-tools#475)") {}
+
+private:
+    static const std::vector<std::string>& Keys() {
+        static const std::vector<std::string> keys{
+            "delivered", "termMac", "termRoute",  "termTtl",
+            "termOther", "termTx",  "termAtNode", "unseen"};
+        return keys;
+    }
+    // delivered + term* + unseen (+ termAttack when written), -1 if a key is
+    // missing.
+    static long long Partition(const std::string& out, uint32_t seed, const std::string& arm) {
+        long long sum = 0;
+        for (const std::string& k : Keys()) {
+            const std::string v = MarkerValue(out, "##DROPID##", seed, arm, k);
+            if (v.empty()) return -1;
+            sum += std::stoll(v);
+        }
+        const std::string a = MarkerValue(out, "##DROPID##", seed, arm, "termAttack");
+        return a.empty() ? sum : sum + std::stoll(a);
+    }
+    static std::string Diag(const std::string& out, uint32_t seed, const std::string& arm,
+                            const std::string& key) {
+        const std::string line =
+            MarkerLines(out, "##DIAG## " + std::to_string(seed) + " " + arm + " attack ");
+        const std::size_t at = line.find(" " + key + "=");
+        if (at == std::string::npos) return "";
+        const std::size_t from = at + key.size() + 2;
+        return line.substr(from, line.find_first_of(" \n", from) - from);
+    }
+
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("own-header")) {
+            RegisterArm("own-header", "test: static routing, its own header after UDP",
+                        &MakeOwnHeaderArm);
+        }
+        if (!Registry().Has("fate-optin")) {
+            RegisterArm("fate-optin", "test: own-header, asking for the fate book",
+                        &MakeFateOptInArm);
+        }
+        const std::string stem = "/tmp/routing-bench-fate-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 4; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 3 1 19 2048\n");
+        const std::vector<std::string> chainArgs{"--mobility=trace", "--traceFile=" + trace,
+                                                 "--flowsFile=" + flows, "--range=150",
+                                                 "--time=20", "--runs=2", "--perf=0"};
+        std::vector<std::string> gray = chainArgs;
+        gray.push_back("--protocols=aodv,own-header");
+        gray.push_back("--grayhole=1,0.5");
+        std::vector<std::string> optin = chainArgs;
+        optin.push_back("--protocols=fate-optin");
+        const std::vector<std::vector<std::string>> runs{
+            {"--nNodes=20", "--time=20", "--runs=2", "--perf=0", "--protocols=aodv,olsr,dsdv"},
+            gray,
+            optin,
+            {"--nNodes=8", "--time=8", "--runs=1", "--perf=0", "--protocols=aodv",
+             "--transport=tcp"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        for (std::size_t i = 0; i < res.size(); ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+
+        // The stock arms: every seed has the partition, at the end of the
+        // line, after hopsMean, without the adaptive arms' recovered=. OLSR's
+        // sends refused at the source (#510) are terminal-route; on the arms
+        // with a pending queue the partition agrees with #229's books (a
+        // queue drop is terminal-route, a silent shed or a packet still
+        // queued sits at its node).
+        const std::string& stock = res[0].output;
+        for (const std::string arm : {"aodv", "olsr", "dsdv"}) {
+            for (uint32_t s = 1; s <= 2; ++s) {
+                if (arm != "olsr") {
+                    NS_TEST_ASSERT_MSG_EQ(MarkerValue(stock, "##DROPID##", s, arm, "termAtNode"),
+                                          MarkerValue(stock, "##DROPID##", s, arm, "pqSilent"),
+                                          arm << " seed " << s << ": termAtNode = pqSilent");
+                    NS_TEST_ASSERT_MSG_EQ(MarkerValue(stock, "##DROPID##", s, arm, "termRoute"),
+                                          MarkerValue(stock, "##DROPID##", s, arm, "pqEcb"),
+                                          arm << " seed " << s << ": termRoute = pqEcb");
+                }
+                const std::string line =
+                    MarkerLines(stock, "##DROPID## " + std::to_string(s) + " " + arm + " ");
+                NS_TEST_ASSERT_MSG_GT(Partition(stock, s, arm), 0,
+                                      arm << " seed " << s << ": the partition: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(stock, "##DROPID##", s, arm, "unseen"), "0",
+                                      arm << " seed " << s << ": every packet booked: " << line);
+                NS_TEST_ASSERT_MSG_LT(line.find(" hopsMean="), line.find(" delivered="),
+                                      arm << " seed " << s << ": appended after hopsMean");
+                NS_TEST_ASSERT_MSG_EQ(line.find(" recovered="), std::string::npos,
+                                      arm << " seed " << s << ": no recovered=");
+            }
+        }
+
+        // The chain under a grayhole: ##DIAG## names the offered packets, so
+        // the partition closes on them, the attacked ones included.
+        const std::string& g = res[1].output;
+        for (const std::string arm : {"aodv", "own-header"}) {
+            for (uint32_t s = 1; s <= 2; ++s) {
+                const std::string offered = Diag(g, s, arm, "offered");
+                NS_TEST_ASSERT_MSG_NE(offered, "", arm << " seed " << s << ": ##DIAG## offered");
+                if (offered.empty()) continue;
+                const std::string line =
+                    MarkerLines(g, "##DROPID## " + std::to_string(s) + " " + arm + " ");
+                NS_TEST_ASSERT_MSG_EQ(Partition(g, s, arm), std::stoll(offered),
+                                      arm << " seed " << s << ": closes on offered: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(g, "##DROPID##", s, arm, "unseen"), "0",
+                                      arm << " seed " << s << ": every packet booked: " << line);
+                NS_TEST_ASSERT_MSG_GT(std::stoll(MarkerValue(g, "##DROPID##", s, arm, "delivered")),
+                                      0, arm << " seed " << s << ": some delivered: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(g, "##DROPID##", s, arm, "termAttack"),
+                                      Diag(g, s, arm, "dropped"),
+                                      arm << " seed " << s << ": the attacker's drops: " << line);
+            }
+        }
+
+        // An arm that asks keeps the #761 layout: recovered= first, the
+        // partition before hopsMean, written once.
+        const std::string& o = res[2].output;
+        for (uint32_t s = 1; s <= 2; ++s) {
+            const std::string line =
+                MarkerLines(o, "##DROPID## " + std::to_string(s) + " fate-optin ");
+            const std::size_t first = line.find(" delivered=");
+            NS_TEST_ASSERT_MSG_NE(line.find(" recovered="), std::string::npos,
+                                  "seed " << s << ": recovered= " << line);
+            NS_TEST_ASSERT_MSG_LT(first, line.find(" hopsMean="),
+                                  "seed " << s << ": before hopsMean " << line);
+            NS_TEST_ASSERT_MSG_EQ(line.find(" delivered=", first + 1), std::string::npos,
+                                  "seed " << s << ": written once " << line);
+            NS_TEST_ASSERT_MSG_EQ(MarkerValue(o, "##DROPID##", s, "fate-optin", "unseen"), "0",
+                                  "seed " << s << ": every packet booked " << line);
+        }
+
+        // TCP: no ##DROPID## at all, as before.
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[3].output, "##DROPID##"), "",
+                              "no ##DROPID## under TCP");
+    }
+};
+
+// sim-tools#501: an arm books a packet's terminal fate itself
+// (Measurement::BookPacketFate). On the own-header chain with a hop limit of
+// one, every packet reaching the third node is dropped there through the
+// error callback: unbooked (`own-ttl`) the partition reads it termRoute;
+// booked as TTL, before or after the error callback, it reads termTtl,
+// counted once (unseen=0, termRoute 0). Booking writes the book only: every
+// other line of the three arms is byte-identical, and every other
+// ##DROPID## field too.
+class ArmBookedFateTest : public TestCase {
+public:
+    ArmBookedFateTest()
+        : TestCase("fate: an arm books a packet's terminal fate with a reason "
+                   "(sim-tools#501)") {}
+
+private:
+    // Every output line naming `arm` as a token but `skip`, with the arm's
+    // name replaced, in order.
+    static std::string ArmRows(const std::string& out, const std::string& arm,
+                               const std::string& skip) {
+        std::istringstream in(out);
+        std::string rows;
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind(skip, 0) == 0) continue;
+            std::istringstream f(line);
+            std::string row;
+            bool named = false;
+            for (std::string t; f >> t;) {
+                if (t == arm) {
+                    named = true;
+                    t = "ARM";
+                }
+                row += t + " ";
+            }
+            if (named) rows += row + "\n";
+        }
+        return rows;
+    }
+
+    void DoRun() override {
+        const std::vector<std::pair<std::string, ArmFactory>> arms{
+            {"own-ttl", &MakeOwnTtlArm},
+            {"own-ttl-book", &MakeOwnTtlBookArm},
+            {"own-ttl-book-after", &MakeOwnTtlBookAfterArm}};
+        for (const auto& a : arms) {
+            if (!Registry().Has(a.first)) {
+                RegisterArm(a.first, "test: own-header chain with a hop limit (sim-tools#501)",
+                            a.second);
+            }
+        }
+        const std::string stem = "/tmp/routing-bench-armfate-" + std::to_string(getpid());
+        const std::string trace = stem + "-chain.tcl";
+        const std::string flows = stem + "-flows.txt";
+        std::ostringstream chain;
+        for (int i = 0; i < 4; ++i) {
+            chain << "$node_(" << i << ") set X_ " << 100 * i << ".0\n"
+                  << "$node_(" << i << ") set Y_ 0.0\n"
+                  << "$node_(" << i << ") set Z_ 0.0\n";
+        }
+        WriteFile(trace, chain.str());
+        WriteFile(flows, "0 3 1 19 2048\n");
+        const std::vector<std::vector<std::string>> runs{
+            {"--mobility=trace", "--traceFile=" + trace, "--flowsFile=" + flows, "--range=150",
+             "--time=20", "--runs=2", "--perf=0",
+             "--protocols=own-ttl,own-ttl-book,own-ttl-book-after"},
+        };
+        const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
+        std::remove(trace.c_str());
+        std::remove(flows.c_str());
+        NS_TEST_ASSERT_MSG_EQ(res[0].status, 0, "the run exits cleanly; stderr:\n" << res[0].errors);
+        const std::string& out = res[0].output;
+
+        const std::string base = ArmRows(out, "own-ttl", "##DROPID##");
+        NS_TEST_ASSERT_MSG_NE(base, "", "own-ttl prints its rows");
+        for (const std::string arm : {"own-ttl-book", "own-ttl-book-after"}) {
+            NS_TEST_ASSERT_MSG_EQ(ArmRows(out, arm, "##DROPID##"), base,
+                                  arm << ": every line but ##DROPID## as own-ttl's");
+        }
+        for (uint32_t s = 1; s <= 2; ++s) {
+            const std::string plain = MarkerValue(out, "##DROPID##", s, "own-ttl", "termRoute");
+            NS_TEST_ASSERT_MSG_NE(plain, "", "seed " << s << ": own-ttl has the partition");
+            if (plain.empty()) continue;
+            NS_TEST_ASSERT_MSG_GT(std::stoll(plain), 0,
+                                  "seed " << s << ": the hop-limit drops read termRoute unbooked");
+            NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, "own-ttl", "termTtl"), "0",
+                                  "seed " << s << ": no termTtl unbooked");
+            for (const std::string arm : {"own-ttl-book", "own-ttl-book-after"}) {
+                const std::string line =
+                    MarkerLines(out, "##DROPID## " + std::to_string(s) + " " + arm + " ");
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "termTtl"), plain,
+                                      arm << " seed " << s << ": booked TTL drops: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "termRoute"), "0",
+                                      arm << " seed " << s << ": none left termRoute: " << line);
+                NS_TEST_ASSERT_MSG_EQ(MarkerValue(out, "##DROPID##", s, arm, "unseen"), "0",
+                                      arm << " seed " << s << ": counted once: " << line);
+                // Every other field, the event books included, as own-ttl's.
+                std::vector<std::string> ta, tb;
+                std::istringstream a(line);
+                std::istringstream b(
+                    MarkerLines(out, "##DROPID## " + std::to_string(s) + " own-ttl "));
+                for (std::string t; a >> t;) ta.push_back(t);
+                for (std::string t; b >> t;) tb.push_back(t);
+                NS_TEST_ASSERT_MSG_EQ(ta.size(), tb.size(),
+                                      arm << " seed " << s << ": the same fields: " << line);
+                for (std::size_t i = 3; i < std::min(ta.size(), tb.size()); ++i) {
+                    if (ta[i].rfind("termTtl=", 0) == 0 || ta[i].rfind("termRoute=", 0) == 0) {
+                        continue;
+                    }
+                    NS_TEST_ASSERT_MSG_EQ(ta[i], tb[i], arm << " seed " << s << ": " << line);
+                }
+            }
+        }
+    }
+};
+
 namespace {
 
 // The `key` field of every `# energy-probe <seed>` line, in node order.
@@ -2172,6 +2641,8 @@ public:
         AddTestCase(new ArmIsolationTest, BENCH_TEST_QUICK);
         AddTestCase(new IcmpNoRouteGuardTest, BENCH_TEST_QUICK);
         AddTestCase(new AodvPartitionGuardTest, BENCH_TEST_QUICK);
+        AddTestCase(new AodvRelayIcmpVetoTest, BENCH_TEST_QUICK);
+        AddTestCase(new AodvIcmpModeConfigTest, BENCH_TEST_QUICK);
         AddTestCase(new DeviceStreamLayoutTest, BENCH_TEST_QUICK);
         AddTestCase(new PlacementStreamTest, BENCH_TEST_QUICK);
         AddTestCase(new LivelockWatchTest, BENCH_TEST_QUICK);
@@ -2179,6 +2650,8 @@ public:
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
+        AddTestCase(new FateEveryArmTest, BENCH_TEST_QUICK);
+        AddTestCase(new ArmBookedFateTest, BENCH_TEST_QUICK);
         AddTestCase(new EnergySourceTest, BENCH_TEST_QUICK);
         AddTestCase(new WsnConvergecastTest, BENCH_TEST_QUICK);
     }

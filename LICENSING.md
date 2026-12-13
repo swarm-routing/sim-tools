@@ -11,6 +11,7 @@
 | `tools/` | standalone scripts (checks, release, data handling) | `MIT OR GPL-2.0-only` |
 | `ns3/` | the ns-3 contrib module: probes, emitters, arenas | `GPL-2.0-only` |
 | `ns3/patches/` | patches to upstream ns-3's own source, one directory per ns-3 bug (`NS3-NNN/`: the patch, its apply script, reproducer and test), the runner `apply.sh` and the convention `README.md`; a patch is a derived work of ns-3, its provenance in that directory's `README.md` | `GPL-2.0-only` |
+| `omnetpp/patches/` | patches to upstream OMNeT++'s and INET's own source, one directory per OMNeT++ or INET bug (`OMNET-NNN/`: the patch, its apply script, reproducer and test), the runner `apply.sh` and the convention `README.md` (swarm-routing/sim-tools#487) | `GPL-2.0-only` for the files we write (the READMEs, `apply.sh`, `test.sh`, the reproducers); a `.patch` keeps the upstream licence of the files it changes: OMNeT++'s Academic Public License, INET's LGPL, named in its directory's `README.md` before it lands. A build or image with these patches is never distributed as a binary (swarm-routing/swarm-adapter-omnet#38): they ship as source only |
 | `campaigns/` | campaign plans (the pre-registration, copied into each benchmarks run) | `GPL-2.0-only` |
 | `scenarios/` | the network-family catalogue: presets, preflight rules, anchors, fixtures (the disaster scene) (data, adapted from AntHocNet's GPL-2.0-only family pages, anchors and fixtures; ns3-tools#55) | `GPL-2.0-only` |
 | `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md` | docs | `GPL-2.0-only` |

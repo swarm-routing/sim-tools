@@ -126,6 +126,15 @@ public:
     int64_t AssignStreams(bench::RunContext& run, int64_t stream) override {{
         return m_helper.AssignStreams(run.nodes, stream);
     }}
+    // Optional (sim-tools#501): if the protocol drops data for a reason the
+    // IP traces cannot see (its own header's hop limit, say, which reaches
+    // IP as a no-route error), book each such packet's terminal fate so
+    // ##DROPID## files it under termTtl (or termRoute, termMac, termOther):
+    // connect the protocol's drop trace, (const Ipv4Header&, Ptr<const
+    // Packet>) with the packet from its UDP header on, to a sink calling
+    //     m.BookPacketFate(ip, p, bench::PacketFate::Ttl);
+    // routing-bench README "Registering an arm" has the whole hook.
+    // void ConnectTraces(bench::RunContext& run, bench::Measurement& m) override {{}}
 
 private:
     OlsrHelper m_helper;  // the placeholder: this module's helper replaces it

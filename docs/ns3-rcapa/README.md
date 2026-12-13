@@ -10,7 +10,9 @@ This register is for upstream ns-3 bugs (`NS3-NNN`) and for defects in how we
 carry a report upstream (`PROC-NNN`). A regression in a published release of
 ns3-tools' **own** code is an `NST-NNN` RCAPA in
 [`../rcapa/README.md`](../rcapa/README.md), which holds that flow
-(swarm-routing/.github ADR-0003).
+(swarm-routing/.github ADR-0003). An upstream OMNeT++ or INET bug is an
+`OMNET-NNN` in [`../omnet-rcapa/`](../omnet-rcapa/README.md), the same
+format.
 
 | RCAPA | Register row | RCAPA ticket |
 |-------|--------------|--------------|
@@ -21,6 +23,7 @@ ns3-tools' **own** code is an `NST-NNN` RCAPA in
 | [`ns3-rcapa-aodv-lifetime-overflow.md`](ns3-rcapa-aodv-lifetime-overflow.md) | NS3-005: AODV route lifetime overflows int64 when an interface comes up after t=0 | [swarm-routing/sim-tools#374](https://github.com/swarm-routing/sim-tools/issues/374) |
 | [`ns3-rcapa-wifi-energy-early-off.md`](ns3-rcapa-wifi-energy-early-off.md) | NS3-006: WifiRadioEnergyModel switches itself OFF before its BasicEnergySource depletes | [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480) |
 | [`ns3-rcapa-wifi-off-mid-tx.md`](ns3-rcapa-wifi-off-mid-tx.md) | NS3-007: `WifiPhy::SetOffMode` during a no-ack transmission aborts on a null MPDU | [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481) |
+| [`ns3-rcapa-aodv-icmp-flood.md`](ns3-rcapa-aodv-icmp-flood.md) | NS3-008: ns-3.49's no-route ICMP errors flood route discoveries under AODV | [swarm-routing/sim-tools#510](https://github.com/swarm-routing/sim-tools/issues/510) |
 | [`ns3-rcapa-upstream-report-tracking.md`](ns3-rcapa-upstream-report-tracking.md) | PROC-001 (process, ours): upstream reports have no owner after filing | [swarm-routing/ns3-tools#247](https://github.com/swarm-routing/ns3-tools/issues/247) |
 
 ## What an RCAPA answers
@@ -91,7 +94,9 @@ same format. The full procedure is in the register's
 runs it when a `GITHUB_TOKEN` or `GH_TOKEN` is set, CI's `rcapa-tickets.yml`
 on every pull request) reads the GitHub API, from the pull request's merge
 base, for each `NS3-NNN` or `PROC-NNN` whose RCAPA document, register row or
-`ns3/patches/<ID>/` the change adds or changes. It fails when:
+`ns3/patches/<ID>/` the change adds or changes (and each `OMNET-NNN` of the
+OMNeT++ register, [`../omnet-rcapa/README.md`](../omnet-rcapa/README.md)). It
+fails when:
 
 - no issue titled `[rcapa] <ID> ...` exists in this repository;
 - the issue lacks `rcapa` (and `ns3-upstream`, for an `NS3-NNN`);

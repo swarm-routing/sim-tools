@@ -216,6 +216,41 @@ r = scenario(
 code, out, _ = verdict(r, Fake([issue(3, "NS3-012", created="2026-11-21T00:00:00Z")]))
 expect("late ticket for a changed patch passes", code == 0, out)
 
+# 12b. the OMNeT++/INET register: OMNET-NNN documents, rows and omnetpp/patches/ are checked the
+#      same way, and the ticket needs only `rcapa` (no OMNeT++ upstream label exists)
+OMNET_DOC = "docs/omnet-rcapa/omnet-rcapa-x.md"
+r = scenario({OMNET_DOC: doc("OMNET-001", good_rows)})
+code, out, _ = verdict(r, Fake([issue(7, "OMNET-001", labels=("rcapa",))], {100: comment(7)}))
+expect("OMNET doc with an rcapa ticket passes", code == 0 and "ok" in out, out)
+code, out, _ = verdict(r, Fake([]))
+expect("OMNET doc without a ticket fails", code == 1 and "OMNET-001" in out, out)
+code, out, _ = verdict(r, Fake([issue(7, "OMNET-001", labels=())], {100: comment(7)}))
+expect("OMNET ticket without rcapa fails", code == 1 and "rcapa" in out, out)
+r = scenario({OMNET_DOC: doc("OMNET-001", ["bare"])})
+code, out, _ = verdict(r, Fake([issue(7, "OMNET-001", labels=("rcapa",))], {}))
+expect("OMNET timeline needs a ticket comment", code == 1 and "no link" in out, out)
+r = scenario({"omnetpp/patches/OMNET-002/apply.sh": "#!/bin/sh\n"})
+late_omnet = Fake([issue(3, "OMNET-002", labels=("rcapa",), created="2026-11-21T00:00:00Z")])
+code, out, _ = verdict(r, late_omnet)
+expect(
+    "late ticket for an added OMNeT++ patch fails",
+    code == 1 and "first commit" in out and "OMNET-002" in out,
+    out,
+)
+code, out, _ = verdict(r, None, offline=True)
+expect("offline names the omnetpp patch", "omnetpp/patches (added)" in out, out)
+obugs = "| ID | Title |\n|----|-------|\n| OMNET-001 | a |\n"
+r = scenario(
+    {"docs/omnet-bugs.md": obugs.replace("| a |", "| a2 |")}, {"docs/omnet-bugs.md": obugs}
+)
+code, out, _ = verdict(r, Fake([]))
+expect("changed OMNET row without a ticket fails", code == 1 and "OMNET-001" in out, out)
+r = scenario(
+    {"docs/omnet-rcapa/README.md": "x\n", "docs/omnet-rcapa/_template.md": "# OMNET-NNN\n"}
+)
+code, out, _ = verdict(r, lambda path: (_ for _ in ()).throw(AssertionError("API called")))
+expect("OMNET README and template are not RCAPAs", code == 0, out)
+
 # 13. unrelated change: nothing to check, the API is never called
 r = scenario({"python/x.py": "x = 1\n"})
 code, out, _ = verdict(r, lambda path: (_ for _ in ()).throw(AssertionError("API called")))

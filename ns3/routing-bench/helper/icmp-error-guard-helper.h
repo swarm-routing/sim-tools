@@ -29,7 +29,9 @@ namespace bench {
 
 class IcmpErrorGuardHelper : public Ipv4RoutingHelper {
 public:
-    explicit IcmpErrorGuardHelper(const Ipv4RoutingHelper& inner);
+    /// `mode`: which no-route errors the guards let ns-3 send (NS3-008).
+    explicit IcmpErrorGuardHelper(const Ipv4RoutingHelper& inner,
+                                  IcmpNoRouteMode mode = IcmpNoRouteMode::Nsnam3101);
     IcmpErrorGuardHelper(const IcmpErrorGuardHelper& o);
     IcmpErrorGuardHelper& operator=(const IcmpErrorGuardHelper&) = delete;
 
@@ -38,10 +40,12 @@ public:
 
     /// The guards' counters, summed over every node this helper (or a copy) installed.
     const IcmpErrorGuardCounters& Counters() const { return *m_counters; }
+    IcmpNoRouteMode Mode() const { return m_mode; }
 
 private:
     std::unique_ptr<Ipv4RoutingHelper> m_inner;
     std::shared_ptr<IcmpErrorGuardCounters> m_counters;  // shared by every Copy()
+    IcmpNoRouteMode m_mode;
 };
 
 }  // namespace bench

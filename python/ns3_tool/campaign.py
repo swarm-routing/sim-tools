@@ -22,14 +22,14 @@ protocol.
 
 A change-test plan (AntHocNet's format, with a `generation` key; .yaml, .yml
 or .json, or a .toml that has the key) is routed to change_plan.py instead:
-plan, dispatch, status, collect and verdicts of cells x arms in a protocol
+plan, dispatch, recover (#497), status, collect and verdicts of cells x arms in a protocol
 repository, each cell through its caller of swarm-routing/.github's
 reusable-benchmark-cell.yml, pinned to the plan's source_sha and image (#81);
 a change test that is never published may name the image by tag with
 `rolling_image: true`, resolved to one digest per campaign (change_plan.py).
 
 GitHub (#435): `plan`, `build`, `dispatch`, `status` and `collect` (and a
-change-test plan's `dispatch`, `status` and `collect`) reach GitHub through
+change-test plan's `dispatch`, `recover`, `status` and `collect`) reach GitHub through
 one seam, `gh()`. `--dispatcher gh` (the default) runs `gh api`;
 `--dispatcher rest` sends the same calls to the REST API through urllib, for
 an agent session that may not run `gh api` (change_plan.rest_api: the token

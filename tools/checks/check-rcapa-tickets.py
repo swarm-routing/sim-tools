@@ -3,16 +3,20 @@
 # SPDX-License-Identifier: MIT OR GPL-2.0-only
 """Refuse an RCAPA change whose ticket does not come first (swarm-routing/.github#952).
 
-An ns-3 bug (NS3-NNN) or a process defect (PROC-NNN) gets its RCAPA ticket
-*before* the investigation, and the investigation is logged on it (`rcapa.py
-log`, swarm-routing/.github `tools/rcapa/rcapa.py`). This check holds a pull
-request to that. Against a base ref (default `origin/main`, compared from the
-merge base) it finds each ID whose `docs/ns3-rcapa/*.md` (the ID is in the
-first heading), `docs/ns3-bugs.md` row or `ns3/patches/<ID>/` the change adds
-or changes, and fails when
+An ns-3 bug (NS3-NNN), an OMNeT++ or INET bug (OMNET-NNN) or a process defect
+(PROC-NNN) gets its RCAPA ticket *before* the investigation, and the
+investigation is logged on it (`rcapa.py log`, swarm-routing/.github
+`tools/rcapa/rcapa.py`). This check holds a pull request to that. Against a
+base ref (default `origin/main`, compared from the merge base) it finds each ID
+whose RCAPA document (the ID is in the first heading), register row or patch
+directory the change adds or changes, in either register (REGISTERS:
+`docs/ns3-rcapa/*.md`, `docs/ns3-bugs.md`, `ns3/patches/<ID>/`; and
+`docs/omnet-rcapa/*.md`, `docs/omnet-bugs.md`, `omnetpp/patches/<ID>/`), and
+fails when
 
 - no issue titled `[rcapa] <ID> ...` exists in the repository,
-- the issue lacks the `rcapa` label (and `ns3-upstream`, for an NS3-NNN),
+- the issue lacks the `rcapa` label (and `ns3-upstream`, for an NS3-NNN; an
+  OMNET-NNN needs `rcapa` only, since the org has no OMNeT++ upstream label),
 - the issue was created after the change's first commit (author date), for an
   RCAPA document or a patch directory the change *adds*; documents and
   patches already on the base are grandfathered, or
@@ -46,12 +50,17 @@ from pathlib import Path
 from typing import Callable
 
 DEFAULT_REPO = "swarm-routing/sim-tools"
-BUGS = "docs/ns3-bugs.md"
-DOC_DIR = "docs/ns3-rcapa/"
-PATCH_DIR = "ns3/patches/"
-ID_RE = re.compile(r"(?:NS3|PROC)-\d{3,}")
-HEADING_ID = re.compile(r"^#\s+((?:NS3|PROC)-\d{3,})\b")
-ROW_ID = re.compile(r"^\|\s*((?:NS3|PROC)-\d{3,})\s*\|")
+# (register index, RCAPA documents, patch directories): ns-3, then OMNeT++/INET
+REGISTERS = (
+    ("docs/ns3-bugs.md", "docs/ns3-rcapa/", "ns3/patches/"),
+    ("docs/omnet-bugs.md", "docs/omnet-rcapa/", "omnetpp/patches/"),
+)
+PREFIXES = "NS3|OMNET|PROC"
+ID_RE = re.compile(rf"(?:{PREFIXES})-\d{{3,}}")
+HEADING_ID = re.compile(rf"^#\s+((?:{PREFIXES})-\d{{3,}})\b")
+ROW_ID = re.compile(rf"^\|\s*((?:{PREFIXES})-\d{{3,}})\s*\|")
+# labels an RCAPA ticket needs beside `rcapa`, by ID prefix (labels.json in swarm-routing/.github)
+EXTRA_LABELS = {"NS3": {"ns3-upstream"}}
 # sim-tools was ns3-tools until its rename: both spellings link the same issues
 RENAMED = {DEFAULT_REPO: "swarm-routing/ns3-tools"}
 
@@ -92,6 +101,7 @@ class Touch:
         self.rows_changed = False
         self.patch_added = False
         self.patch_changed = False
+        self.patch_dirs: set[str] = set()
 
     @property
     def added(self) -> bool:
@@ -114,33 +124,38 @@ def touched(root: Path, base: str, head: str) -> dict[str, Touch]:
     def of(rcapa_id: str) -> Touch:
         return found.setdefault(rcapa_id, Touch())
 
-    out = git(root, "diff", "--name-status", "-M", base, head, "--", DOC_DIR, PATCH_DIR, BUGS)
+    paths = [p for register in REGISTERS for p in register]
+    out = git(root, "diff", "--name-status", "-M", base, head, "--", *paths)
     for line in out.splitlines():
         parts = line.split("\t")
         status, path = parts[0][0], parts[-1]
         if status == "D":
             continue
-        if path.startswith(DOC_DIR) and path.endswith(".md"):
-            if path.rsplit("/", 1)[1] in ("README.md", "_template.md"):
-                continue
-            first = (show(root, head, path) or "").split("\n", 1)[0]
-            m = HEADING_ID.match(first)
-            if m:
-                (
-                    of(m.group(1)).docs_added if status == "A" else of(m.group(1)).docs_changed
-                ).append(path)
-        elif path.startswith(PATCH_DIR):
-            m = ID_RE.fullmatch(path[len(PATCH_DIR) :].split("/", 1)[0])
-            if m:
-                touch = of(m.group(0))
-                if git(root, "ls-tree", base, "--", f"{PATCH_DIR}{m.group(0)}/").strip():
-                    touch.patch_changed = True
-                else:
-                    touch.patch_added = True
-    old, new = register_rows(show(root, base, BUGS)), register_rows(show(root, head, BUGS))
-    for rcapa_id, row in new.items():
-        if old.get(rcapa_id) != row:
-            of(rcapa_id).rows_changed = True
+        for _, doc_dir, patch_dir in REGISTERS:
+            if path.startswith(doc_dir) and path.endswith(".md"):
+                if path.rsplit("/", 1)[1] in ("README.md", "_template.md"):
+                    break
+                first = (show(root, head, path) or "").split("\n", 1)[0]
+                m = HEADING_ID.match(first)
+                if m:
+                    touch = of(m.group(1))
+                    (touch.docs_added if status == "A" else touch.docs_changed).append(path)
+                break
+            if path.startswith(patch_dir):
+                m = ID_RE.fullmatch(path[len(patch_dir) :].split("/", 1)[0])
+                if m:
+                    touch = of(m.group(0))
+                    touch.patch_dirs.add(patch_dir)
+                    if git(root, "ls-tree", base, "--", f"{patch_dir}{m.group(0)}/").strip():
+                        touch.patch_changed = True
+                    else:
+                        touch.patch_added = True
+                break
+    for bugs, _, _ in REGISTERS:
+        old, new = register_rows(show(root, base, bugs)), register_rows(show(root, head, bugs))
+        for rcapa_id, row in new.items():
+            if old.get(rcapa_id) != row:
+                of(rcapa_id).rows_changed = True
     return found
 
 
@@ -187,8 +202,10 @@ def check(
             [f"{p} (added)" for p in touch.docs_added]
             + [f"{p} (changed)" for p in touch.docs_changed]
             + (["register row"] if touch.rows_changed else [])
-            + (["ns3/patches (added)"] if touch.patch_added else [])
-            + (["ns3/patches (changed)"] if touch.patch_changed else [])
+            + [
+                f"{d.rstrip('/')} ({'added' if touch.patch_added else 'changed'})"
+                for d in sorted(touch.patch_dirs)
+            ]
         )
         if api is None:
             notes.append(f"{rcapa_id}: would check the ticket for {what}")
@@ -202,7 +219,7 @@ def check(
             continue
         number = ticket["number"]
         have = {label["name"] for label in ticket.get("labels", [])}
-        need = {"rcapa"} | ({"ns3-upstream"} if rcapa_id.startswith("NS3-") else set())
+        need = {"rcapa"} | EXTRA_LABELS.get(rcapa_id.split("-", 1)[0], set())
         if need - have:
             fails.append(
                 f"{rcapa_id}: {repo}#{number} lacks label(s) {', '.join(sorted(need - have))}"
