@@ -72,7 +72,7 @@ GL_URL = re.compile(
 RCAPA_ID = re.compile(r"(?<![\w-])(NS3|OMNET|PROC|NST)-(\d{3,})(?![\w-])")
 NEAR_ID = re.compile(
     # a period ends a sentence unless a word goes on after it (6.0, .patch)
-    r"(?<![\w/.-])(ns-?3|omnet(?:pp)?|inet|proc|nst)[-_](\d+)(?![\w-]|\.\w)",
+    r"(?<![\w/.-])(ns-?3|omnet(?:pp)?|inet|proc|nst)[-_](\d+)(?![\w/-]|\.\w)",
     re.IGNORECASE,
 )
 CANONICAL_PREFIX = {
@@ -87,6 +87,8 @@ CANONICAL_PREFIX = {
 REGISTERED = ("NS3", "OMNET", "PROC")  # the prefixes a register row holds
 ROW_ID = re.compile(r"^\|\s*((?:NS3|OMNET|PROC)-\d{3,})\s*\|")
 HEADING_ID = re.compile(r"^#\s+((?:NS3|OMNET|PROC|NST)-\d{3,})\b")
+# A link from an ID may reach any register's row, NST's (docs/rcapa/) included.
+TARGET_ROW_ID = re.compile(r"^\|\s*((?:NS3|OMNET|PROC|NST)-\d{3,})\s*\|")
 REGISTER_FILE = re.compile(r"-bugs\.md$")  # docs/ns3-bugs.md, docs/omnet-bugs.md
 QUALIFIED_TEXT = re.compile(
     r"^(swarm-routing/[\w.-]+#\d+|nsnam/ns-3-dev[#!]\d+|omnetpp/omnetpp#\d+|inet-framework/inet#\d+)$"
@@ -130,7 +132,7 @@ def id_target_ok(target: Path, ident: str) -> bool:
     except OSError:
         return False
     for line in lines:
-        m = ROW_ID.match(line) or HEADING_ID.match(line)
+        m = TARGET_ROW_ID.match(line) or HEADING_ID.match(line)
         if m and m.group(1) == ident:
             return True
     return False
@@ -341,6 +343,7 @@ GOOD_IDS = """\
 NS3-001, OMNET-001, PROC-001, NST-002 and OMNET-1234; omnetpp-6.0.3 and INET-4.5.
 [the patch](../../ns3/patches/NS3-005/ns3-005-aodv.patch) and `ns3/patches/ns3-005-x/`.
 inet6 and ns-3.49, BENCH_NS3_005, ns3-tools#247 is not an ID either (it is a ref).
+A path segment ns3_005/ and omnet-7/apply.sh are paths, not IDs.
 """
 
 
@@ -394,7 +397,13 @@ def self_test_ids(d: Path) -> int:
         "[OMNET-001](omnet-rcapa-frame.md#timeline).\n",
         encoding="utf-8",
     )
-    (reg / "ok.md").write_text("OMNET-001 and NST-004 (no register row needed)\n", encoding="utf-8")
+    (reg / "ok.md").write_text(
+        "OMNET-001 and NST-004 (no register row needed); [NST-004](nst.md) reaches its row\n",
+        encoding="utf-8",
+    )
+    (reg / "nst.md").write_text(
+        "| ID | Regression |\n|----|----|\n| NST-004 | x |\n", encoding="utf-8"
+    )
     (reg / "bad.md").write_text(
         "OMNET-002 has no row; OMNET-009 neither.\n"
         "[OMNET-001](omnet-rcapa/missing.md), [OMNET-001](ok.md)\n",
