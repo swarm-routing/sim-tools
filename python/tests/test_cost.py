@@ -385,6 +385,31 @@ def test_config_fit():
         == {"scenario": "paper", "flows": 10, "pause": 30},
         "config_of: the cost keys the args set, not nNodes, time or a bare flag",
     )
+    check(
+        config_of_args("--flows=1 --pause=1.0 --diag") == {"flows": 1, "pause": 1.0},
+        "config_of: a value of 1 (int or float) is a constraint, not a bare flag",
+    )
+    check(
+        config_of_args("--area=1500") == {"areaX": 1500, "areaY": 1500}
+        and config_of_args("--area=1500 --areaY=300") == {"areaX": 1500, "areaY": 300},
+        "config_of: --area sets areaX and areaY, an explicit one wins",
+    )
+    check(
+        cost._same(30.8, 30.8) and not cost._same(30.8, 30.2) and not cost._same(30.2, 30)
+        and cost._same(30, 30.0) and cost._same("30", 30) and not cost._same("range", "tworay"),
+        "_same: numbers compared as floats, a fraction never truncated",
+    )  # fmt: skip
+    # One size (50 nodes, 300 s) per configuration: the fit predicts its mean there.
+    one = [dict(rows[0], flows=f, id=f"one-{f}-{s}", nNodes=50, time=300, seed=s, wall_s=w)
+           for f, w in ((1, 5.0), (2, 50.0)) for s in (1, 2)]  # fmt: skip
+    w, basis = cost.arm_wall(cost.fits(one), prog, "x", "optimized", 50, 300, {"flows": 1})
+    check(
+        basis == "fit" and close(w, 5.0, 1e-6), f"config fit: --flows=1 prices from flows=1 ({w})"
+    )
+    frac = [dict(rows[0], pause=p, id=f"p-{p}-{s}", nNodes=50, time=300, seed=s, wall_s=w)
+            for p, w in ((30.8, 5.0), (30.2, 50.0)) for s in (1, 2)]  # fmt: skip
+    w, basis = cost.arm_wall(cost.fits(frac), prog, "x", "optimized", 50, 300, {"pause": 30.8})
+    check(basis == "fit" and close(w, 5.0, 1e-6), f"config fit: pause 30.8 is not 30.2 ({w})")
     jobs = [("l", 50, 300, 2, False, light), ("u", 50, 300, 2, False, {"mobility": "gauss"})]
     est = cost.estimate(jobs, ["x"], fitted, None, 1, prog)
     lines = cost.report(est, 1, fitted, prog)

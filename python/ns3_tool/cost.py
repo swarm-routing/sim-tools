@@ -349,14 +349,35 @@ def fits(samples):
 
 
 def config_of(params):
-    """The cost keys a job's parsed args set ({key: value}), for config_fit."""
-    return {k: params[k] for k in COST_KEYS if params.get(k) not in (None, True)}
+    """The cost keys a job's parsed args set ({key: value}), for config_fit.
+    `--area` is the harness's shorthand for areaX = areaY (its ##CONFIG## names
+    those), so it sets either one its args leave out. A bare flag (True) sets
+    nothing; a value of 1 is a value."""
+    params = dict(params)
+    area = params.get("area")
+    if area is not None and area is not True:
+        for k in ("areaX", "areaY"):
+            if params.get(k) is None:
+                params[k] = area
+    return {
+        k: params[k] for k in COST_KEYS if params.get(k) is not None and params.get(k) is not True
+    }
+
+
+def _float(v):
+    """`v` as a float, without truncating a fraction; None if it is not a number."""
+    if isinstance(v, bool):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _same(a, b):
-    na, nb = _num(a), _num(b)
+    na, nb = _float(a), _float(b)
     if na is not None and nb is not None:
-        return float(na) == float(nb)
+        return na == nb
     return str(a) == str(b)
 
 
