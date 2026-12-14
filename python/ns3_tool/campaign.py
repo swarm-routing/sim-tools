@@ -850,7 +850,7 @@ def cost_lines(plan, todo):
     rows = []
     for label, args, reusable in todo:
         p = parameters(args)
-        rows.append((label, p.get("nNodes"), p.get("time"), p["runs"], reusable))
+        rows.append((label, p.get("nNodes"), p.get("time"), p["runs"], reusable, cost.config_of(p)))
     est = cost.estimate(rows, plan["arms"], fitted, over, plan["cap"], plan["program"])
     lines = cost.report(est, plan["cap"], fitted, plan["program"], nover=nover)
     return lines, est["total"]["minutes"]
@@ -862,7 +862,15 @@ def limit_rows(plan, todo):
     for label, args, *_ in todo:
         p = parameters(args)
         rows.append(
-            (label, plan["program"], plan["arms"], p.get("nNodes"), p.get("time"), p["runs"])
+            (
+                label,
+                plan["program"],
+                plan["arms"],
+                p.get("nNodes"),
+                p.get("time"),
+                p["runs"],
+                cost.config_of(p),
+            )
         )
     return rows
 

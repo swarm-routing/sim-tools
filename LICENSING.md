@@ -7,7 +7,7 @@
 | Path | What | Licence |
 |------|------|---------|
 | `python/` | the `ns3-tool` CLI (reads logs and CSVs; imports no ns-3 code) | `MIT OR GPL-2.0-only` |
-| `python/tests/fixtures/` | data copied from AntHocNet: benchmark cells (`results/cells/`), its `ns3/tools/anchors.yml` and replay fixtures, and its `scenario_check.py` output on those cells; `perf/`: an excerpt of swarm-routing/BeeAdHoc's `bee-anchor-2` cells (sim-tools#460); `attack/`: routing-compare's output on an attacked chain (sim-tools#127) | `GPL-2.0-only` |
+| `python/tests/fixtures/` | data copied from AntHocNet: benchmark cells (`results/cells/`), its `ns3/tools/anchors.yml` and replay fixtures, and its `scenario_check.py` output on those cells; `perf/`: an excerpt of swarm-routing/BeeAdHoc's `bee-anchor-2` cells (sim-tools#460) and `smoke-cost-seed-1` cells (sim-tools#504); `attack/`: routing-compare's output on an attacked chain (sim-tools#127) | `GPL-2.0-only` |
 | `tools/` | standalone scripts (checks, release, data handling) | `MIT OR GPL-2.0-only` |
 | `ns3/` | the ns-3 contrib module: probes, emitters, arenas | `GPL-2.0-only` |
 | `ns3/patches/` | patches to upstream ns-3's own source, one directory per ns-3 bug (`NS3-NNN/`: the patch, its apply script, reproducer and test), the runner `apply.sh` and the convention `README.md`; a patch is a derived work of ns-3, its provenance in that directory's `README.md` | `GPL-2.0-only` |

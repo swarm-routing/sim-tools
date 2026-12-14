@@ -1249,7 +1249,9 @@ def limit_lines(plan, mine, a):
         # installed beside it, which this cannot know: the job is unknown.
         protos = str(p["protocols"]).split(",") if p.get("protocols") else None
         runs = p.get("runs") or (20 if p.get("scenario") == "thesis" else 1)  # the harness's
-        rows.append((label, harness, protos, p.get("nNodes"), p.get("time"), runs))
+        rows.append(
+            (label, harness, protos, p.get("nNodes"), p.get("time"), runs, cost.config_of(p))
+        )
     samples = cost.read_samples(cost.store_path(cm.CACHE), cost.SEED_TABLE)
     return cost.step_limit(rows, samples, margin)
 

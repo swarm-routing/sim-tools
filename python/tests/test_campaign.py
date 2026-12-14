@@ -1518,7 +1518,11 @@ def test_step_limit():
             _c, _o, err = run(["plan", plan_path, "--work", none])
             lines = [ln for ln in err.splitlines() if ln.startswith("limit\t")]
             check(
-                lines[0] == "limit\tgrid-rwp\t~1.0 min\tok"
+                # scenario=x is not the cell's: priced from the arm's curve and
+                # said to be an extrapolation (#504)
+                lines[0]
+                == "limit\tgrid-rwp\t~1.0 min\tok\t(extrapolated: no samples of its "
+                "configuration, the arm's curve over all its samples)"
                 and lines[-1].startswith("limit\t0 of 3 job(s) over 238 min"),
                 f"plan: each job's wall time, ok under the margin ({lines})",
             )
