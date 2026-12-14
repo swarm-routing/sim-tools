@@ -1,3 +1,35 @@
+## v1.3.0 (2026-12-14)
+
+### Feat
+
+- **checks**: check-refs checks rcapa ids, omnet-nnn included (#506)
+- **cost**: price each job from the samples of its own configuration (#508)
+- **routing-bench**: let an arm book a packet's terminal fate with a reason (#507)
+- **routing-bench**: terminal-fate partition on ##DROPID## for every udp arm (#490)
+- **campaign**: recover a change-test plan's state from github (#498)
+- **scenarios**: the wsn convergecast family, on a battery (#484)
+- **routing-bench**: --energySource, an ns-3 battery the arms read (#482)
+- **routing-bench**: ##ROUTE## for arms with their own header after UDP (#479)
+- **routing-bench**: per-seed hopsMean, hopsN and hopsDup on ##DROPID## (#477)
+- **routing-bench**: --blackhole and --grayhole packet-dropping attackers for every arm (#465)
+- **campaign**: flag a seed block over the cell step limit before dispatch (#462)
+- **campaign**: recover a campaign's state from github (#461)
+- **campaign**: a plan may pin its ns3-dev base by digest (#458)
+- **campaigns**: ns3-campaign build --inline sends an uncommitted plan (#456)
+- **campaigns**: campaign-image.yml takes a plan's text as plan_toml (#449)
+- **campaigns**: the global suite's first run, ara v0.5.0 against aodv (#443)
+- **campaign**: a --dispatcher seam (gh | rest) for sessions without gh api (#436)
+
+### Fix
+
+- **routing-bench**: the aodv arm vetoes every no-route icmp error (ns3-008) (#511)
+- **routing-bench**: warn that --cbrBps does nothing under --transport=tcp (#486)
+- **stats**: the wilcoxon p no longer follows the platform libm (nst-001) (#447)
+
+### Refactor
+
+- **stats**: erfc drops its x == 0 branch (#455)
+
 ## v1.2.0 (2026-11-29)
 
 ### Feat
