@@ -36,8 +36,10 @@ From the repository root (PyYAML installed; the same plan as
 `python/tests/test_dispatcher.py` `test_change_plan_cli_matches_campaign`):
 
 ```bash
-# P.yaml: a change-test plan (one arm, one cell, one job, a `generation` key)
-cat > P.yaml <<'EOF'
+# P.yaml: a change-test plan (one arm, one cell, one job, a `generation` key),
+# written to a temporary directory so no file in the checkout is touched
+D=$(mktemp -d)
+cat > "$D/P.yaml" <<'EOF'
 generation: nst003
 ref: main
 repo: swarm-routing/AntHocNet
@@ -50,12 +52,12 @@ jobs:
   - {arms: [control], cells: "*"}
 EOF
 export NS3_TOOL_OFFLINE=1
-PYTHONPATH=python/ns3_tool python3 python/ns3_tool/campaign.py plan P.yaml --dispatcher rest; echo $?
+PYTHONPATH=python/ns3_tool python3 python/ns3_tool/campaign.py plan "$D/P.yaml" --dispatcher rest; echo $?
 # dispatch reads the plan's repository through the GitHub API (GH_TOKEN or
 # GITHUB_TOKEN with read access to swarm-routing/AntHocNet); without one it
 # stops on the API call, after the arguments are parsed. The point is exit 2
 # (an argument error) or not.
-PYTHONPATH=python/ns3_tool python3 python/ns3_tool/campaign.py dispatch P.yaml --dispatcher rest --dry-run --work W; echo $?
+PYTHONPATH=python/ns3_tool python3 python/ns3_tool/campaign.py dispatch "$D/P.yaml" --dispatcher rest --dry-run --work "$D/W"; echo $?
 ```
 
 With the fix, `plan` prints `1 job(s), cap 12, ref main, source_sha aaaa…`
