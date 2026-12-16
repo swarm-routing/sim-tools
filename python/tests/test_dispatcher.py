@@ -295,7 +295,71 @@ def test_campaign_through_rest():
         os.makedirs(cp.CACHE, exist_ok=True)
 
 
+def _help(main, cmd):
+    """The --help text one parser prints for `cmd`."""
+    with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.suppress(SystemExit):
+        main([cmd, "--help"])
+    return out.getvalue()
+
+
+def test_change_plan_cli_matches_campaign():
+    """NST-003 (#488): a change-test plan takes --dispatcher wherever a campaign plan does.
+
+    campaign.py hands a plan with a `generation` key to change_plan.main before
+    its own parser exists, so the two parsers must agree: `plan --help` prints
+    campaign.py's, and AGENTS.md documents the flag for both kinds of plan.
+    """
+    for cmd in sorted(set(cp.COMMANDS) & set(chp.COMMANDS)):
+        if "--dispatcher" not in _help(cp.main, cmd):
+            continue
+        check(
+            "--dispatcher" in _help(chp.main, cmd),
+            f"NST-003: change-test `{cmd}` takes --dispatcher, as campaign.py's does",
+        )
+    plan = {
+        "generation": "nst003",
+        "ref": "main",
+        "repo": "swarm-routing/AntHocNet",
+        "source_sha": "a" * 40,
+        "image": "ghcr.io/swarm-routing/anthocnet-ns3-campaign@sha256:" + "b" * 64,
+        "arms": {"control": ""},
+        "cells": {"grid": {"workflow": "paper-benchmark.yml", "inputs": {"runs": 20}}},
+        "jobs": [{"arms": ["control"], "cells": "*"}],
+    }
+    names = ["p.json"]
+    with contextlib.suppress(ImportError):
+        import yaml  # noqa: F401
+
+        names.append("p.yaml")  # the reported form; JSON text is YAML
+    # change_plan imports campaign.py late (cell_key), as test_change_plan.py
+    sys.path.insert(0, os.path.dirname(os.path.abspath(cp.__file__)))
+    with tempfile.TemporaryDirectory() as d:
+        for name in names:
+            path = os.path.join(d, name)
+            with open(path, "w") as f:
+                json.dump(plan, f)
+            for argv in (
+                ["plan", path, "--dispatcher", "rest", "--offline"],
+                ["plan", "--dispatcher", "rest", path, "--offline"],
+            ):
+                code = None
+                try:
+                    with (
+                        contextlib.redirect_stdout(io.StringIO()),
+                        contextlib.redirect_stderr(io.StringIO()) as err,
+                    ):
+                        cp.main(argv)
+                except SystemExit as e:
+                    code = e.code
+                finally:
+                    dispatcher = chp.DISPATCHER
+                    chp.set_dispatcher("gh")
+                check(code is None, f"NST-003: {' '.join(argv)} exits {code}: {err.getvalue()}")
+                check(dispatcher == "rest", f"NST-003: {argv} selects rest ({dispatcher})")
+
+
 if __name__ == "__main__":
+    test_change_plan_cli_matches_campaign()
     test_translation()
     test_default_is_gh()
     test_freeze_through_rest()
