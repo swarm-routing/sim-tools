@@ -51,8 +51,7 @@ cells:
 jobs:
   - {arms: [control], cells: "*"}
 EOF
-export NS3_TOOL_OFFLINE=1
-PYTHONPATH=python/ns3_tool python3 python/ns3_tool/campaign.py plan "$D/P.yaml" --dispatcher rest; echo $?
+NS3_TOOL_OFFLINE=1 PYTHONPATH=python/ns3_tool python3 python/ns3_tool/campaign.py plan "$D/P.yaml" --dispatcher rest; echo $?
 # dispatch reads the plan's repository through the GitHub API (GH_TOKEN or
 # GITHUB_TOKEN with read access to swarm-routing/AntHocNet); without one it
 # stops on the API call, after the arguments are parsed. The point is exit 2
