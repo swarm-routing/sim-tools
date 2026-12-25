@@ -1,7 +1,7 @@
 # The network-family catalogue
 
-One directory per network family. Each holds the routing-compare preset
-the family runs on, the preflight rules a cell must pass, and the anchors
+One directory per network family. Each holds the harness preset the family
+runs on (`routing-compare`'s, or a satellite program's cells), the preflight rules a cell must pass, and the anchors
 that check the family's channel and geometry, with a source for every
 value. Any arm can use these cells, so the catalogue names a protocol only
 where an anchor judges a stock arm. The catalogue lives in this repository
@@ -17,6 +17,9 @@ data and docs, `GPL-2.0-only` ([`LICENSING.md`](../LICENSING.md)).
 | [`disaster`](disaster/) | `--scenario=disaster` (a replayed scene, `fixtures/`) | disaster-main | disaster-arm (regression) | [docs/families/disaster.md](../docs/families/disaster.md) |
 | [`partition-merge`](partition-merge/) | none (a replayed scene, `fixtures/`) | partition-merge | partition-merge-arm (regression) | [docs/families/partition-merge.md](../docs/families/partition-merge.md) |
 | [`wsn-convergecast`](wsn-convergecast/) | none (each cell passes its values; a battery, `--energySource`) | wsn-49, wsn-64, wsn-81, wsn-100, wsn-121, wsn-144 | wsn-single-hop (analytic) | [docs/families/wsn-convergecast.md](../docs/families/wsn-convergecast.md) |
+| [`isl-grid`](isl-grid/) | none (the `isl-grid` program; each cell passes its values) | sat-base, sat-failcell, sat-corridor, sat-seam | isl-single-link (analytic) | [docs/families/isl-grid.md](../docs/families/isl-grid.md) |
+| [`leo-walker`](leo-walker/) | none (the `leo-walker` program, ns-3 >= 3.48) | leo-walker16, leo-starlink1, leo-starlink1-storm | leo-frozen-shell (analytic) | [docs/families/leo-walker.md](../docs/families/leo-walker.md) |
+| [`sagin`](sagin/) | none (`leo-walker --sagin=1`) | sagin-walker16, sagin-starlink1, sagin-starlink1-storm | sagin-frozen-shell (analytic) | [docs/families/sagin.md](../docs/families/sagin.md) |
 | [`legacy`](legacy/) | none (the harness's defaults) | dense-small, heavy-load | single-hop (analytic) | [docs/families/legacy.md](../docs/families/legacy.md) |
 
 The catalogue describes the presets of routing-bench
@@ -61,6 +64,7 @@ TOML, read with Python's `tomllib`. Every file starts with `schema = 1` and
 | key | what |
 |---|---|
 | `title`, `page` | the family's name and its page (`docs/families/<family>.md`) |
+| `program` | (optional) the harness program the cells run on: `routing-compare` (the default), `isl-grid` or `leo-walker`. Below, "routing-compare" then means this program. `ns3-tool sweep` only prints another program's command lines (`--dry-run`): its CSV has routing-compare's columns |
 | `scenario` | routing-compare's `--scenario` value; `""` for cells that pass none and run on the harness's built-in defaults (`legacy`) |
 | `[values.<flag>]` | each routing-compare flag the preset sets, as the value it resolves to: `value`, `kind`, `source`. A cell may set only a flag listed here, so a family whose cells change the radio lists `standard` and `rateManager` (`static-mesh`) |
 | `[fixed.<name>]` | a setting of the preset that no flag changes (the flow start window, the radio): `value`, `kind`, `source` |
@@ -79,7 +83,7 @@ Cell names are unique across the catalogue.
 
 | key | what |
 |---|---|
-| `knobs` | the `ns3-scenario-check preflight` options of the cell; each equals the value the cell resolves to |
+| `knobs` | the `ns3-scenario-check preflight` options of the cell; each equals the value the cell resolves to. A satellite family's name its rules, `harness = "isl-grid"` or `"leo-walker"` |
 | `verdict` | the verdict line they give, e.g. `WARN (0 fail, 2 warn)` |
 | `why` | which WARNs are expected, and why they do not stop the cell |
 
@@ -102,11 +106,13 @@ Cell names are unique across the catalogue.
 2. Add the family to the table above.
 3. Run `python3 tools/checks/check-scenarios.py`; it must print `ok`.
 4. Check the preset against the harness. `--commands` prints one line per
-   cell: the cell name, a TAB, then routing-compare's arguments for a
-   1-second run (a `--flowsFile` cell runs until 2 s past its last flow
-   start, which the harness requires). Run each line's arguments into `DIR/<cell>.txt`. Then
-   `--configs DIR` compares each file's `##CONFIG##` line with the
-   catalogue. `tools/checks/check-scenario-configs.sh NS3DIR` does both
+   cell: the cell name, a TAB, the program's arguments for a short run, a TAB,
+   then the program. The run is 1 second, or as long as the harness requires (a
+   `--flowsFile` cell runs until 2 s past its last flow start, an `isl-grid`
+   cell until 2 s past its last start, break or load). Run each line into
+   `DIR/<cell>.txt`. Then `--configs DIR` compares each file's `##CONFIG##`
+   line with the catalogue. `isl-grid` has no such line: its `+Grid` line gives
+   the grid, the links and the flows, but not the break or the corridor load. `tools/checks/check-scenario-configs.sh NS3DIR` does both
    steps on a built tree, and CI runs it (`ns3.yml`, the stock-arms job).
    From the checkout root:
 
@@ -121,7 +127,8 @@ Cell names are unique across the catalogue.
 The families here were adapted from `swarm-routing/AntHocNet`:
 - `docs/benchmarks/scenarios/{paper-base,fanet,vanet,partition-merge}.md`;
 - `ns3/tools/anchors.yml` and `tools/checks/check-anchors.sh`;
-- `ns3/tools/run-scenarios.py`.
+- `ns3/tools/run-scenarios.py`;
+- `docs/benchmarks/satellite/{isl-grid,leo-walker,sagin}.md`.
 
 These files are GPL-2.0-only, so they could move into this GPL path. Each
 file names its own source.

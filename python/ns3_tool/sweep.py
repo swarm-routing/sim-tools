@@ -368,7 +368,7 @@ def emit_runs(writer, kind, group, x, scenario, run_rows):
 
 def family_cells(family, base=None):
     """ns3-tools#55: a catalogue family's cells as a DISCRETE-shaped table,
-    {cell: (class label, routing-compare flags)}."""
+    {cell: (class label, the program's flags)}, and the program they run on."""
     try:
         from . import catalogue
     except ImportError:
@@ -376,12 +376,14 @@ def family_cells(family, base=None):
     try:
         base = catalogue.root(base)
         fam = catalogue.load(base, family)
+        program = catalogue.program(fam["preset"])
     except catalogue.CatalogueError as e:
         raise SystemExit(f"--family {family}: {e}") from e
-    return {
+    table = {
         name: (c["class"], catalogue.with_fixtures(base, family, c["flags"]))
         for name, c in catalogue.cells(fam).items()
     }
+    return table, program
 
 
 def main(argv=None):
@@ -392,8 +394,8 @@ def main(argv=None):
     ap.add_argument("ns3dir", help="configured ns-3 tree with routing-bench and the arms' modules")
     ap.add_argument(
         "--program",
-        default=PROGRAM,
-        help="the harness program (default routing-compare; "
+        default=None,
+        help="the harness program (default routing-compare, or the --family's; "
         "anthocnet-compare is AntHocNet's alias of it)",
     )
     ap.add_argument("--out", default="scenarios.csv", help="output CSV path")
@@ -462,9 +464,18 @@ def main(argv=None):
     args = ap.parse_args(argv)
     discrete, sweep_table = DISCRETE, SWEEPS
     if args.family:
-        discrete, sweep_table = family_cells(args.family, args.catalogue), {}
+        (discrete, program), sweep_table = family_cells(args.family, args.catalogue), {}
+        # Its CSV and ##RUN## columns are read by routing-compare's names and
+        # positions: another program's rows would be recorded as other metrics.
+        if program != PROGRAM and not args.dry_run:
+            raise SystemExit(
+                f"--family {args.family} runs on {program}, whose columns this sweep does not "
+                "read: use --dry-run and run the printed command lines"
+            )
+        args.program = args.program or program
     elif args.catalogue:
         raise SystemExit("--catalogue needs --family")
+    args.program = args.program or PROGRAM
 
     if args.point is not None and args.only not in sweep_table:
         if args.family:

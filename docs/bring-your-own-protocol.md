@@ -601,8 +601,8 @@ The cell above is a shortened paper field. For a real comparison, run your
 arm on a network family's cells. The
 [family catalogue](https://github.com/swarm-routing/sim-tools/blob/main/scenarios/README.md)
 covers MANET, FANET, VANET, the static Wi-Fi mesh, the disaster area, the
-partition-merge scene and the legacy-default cells. For each family it gives the routing-compare
-preset, the cells, the preflight verdict each cell must give, and the
+partition-merge scene, the satellite families and the legacy-default cells.
+For each family it gives the harness preset, the cells, the preflight verdict each cell must give, and the
 family's anchors, with a source for every value. Each family also has a
 "configure it with ns-3" page:
 [MANET](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/manet.md),
@@ -611,6 +611,9 @@ family's anchors, with a source for every value. Each family also has a
 [static mesh](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/static-mesh.md),
 [disaster area](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/disaster.md),
 [partition and merge](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/partition-merge.md),
+[satellite grid](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/isl-grid.md),
+[moving satellites](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/leo-walker.md),
+[space, air and ground](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/sagin.md),
 [legacy defaults](https://github.com/swarm-routing/sim-tools/blob/main/docs/families/legacy.md).
 
 The catalogue came after v1.1.4, so these links point at `main`. To use it:

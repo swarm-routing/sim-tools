@@ -98,6 +98,14 @@ DEFECTS = [
     ),
     ("legacy/preset.toml", "range = 0 }", 'range = 0, scenario = "paper" }', "on the '' preset"),
     ("fanet/anchors.toml", 'family = "fanet"', 'family = "vanet"', "family = 'vanet'"),
+    ("isl-grid/preset.toml", 'program = "isl-grid"', 'program = "warp"', "program = 'warp' is not"),
+    (
+        "leo-walker/preflight.toml",
+        'harness = "leo-walker"',
+        'harness = "isl-grid"',
+        "harness must be 'leo-walker'",
+    ),
+    ("sagin/preflight.toml", "hapsRing = 150", "hapsRing = 90", "hapsRing = 90, but the cell"),
 ]
 for path, old, new, want in DEFECTS:
     with tempfile.TemporaryDirectory() as tmp:
@@ -192,6 +200,27 @@ GOOD = {
     "range=0 propagation=urban mobility=manhattan blocksX=4 blocksY=4 streetWidth=20 "
     "transport=udp flows=20 cbrBps=2048",
 }
+# #415: the satellite cells, each on its own program's line.
+for cell, grid in (
+    ("sat-base", "4x4 = 16 satellites, 32 ISLs (mean degree 4.00) @ 5.00 ms 10Mbps, 8 flows"),
+    ("sat-failcell", "4x4 = 16 satellites, 32 ISLs (mean degree 4.00) @ 5.00 ms 10Mbps, 8 flows"),
+    ("sat-corridor", "6x6 = 36 satellites, 72 ISLs (mean degree 4.00) @ 5.00 ms 10Mbps, 0 flows"),
+    ("sat-seam", "6x6 = 36 satellites, 67 ISLs (mean degree 3.72) @ 5.00 ms 10Mbps, 8 flows"),
+):
+    GOOD[cell] = f"+Grid torus {grid}, 13.00 s, mean of 1 run(s)"
+for family in ("leo", "sagin"):
+    for cell, shell, fail, every in (
+        ("walker16", "planes=16 sats=16 phasing=1 altitude=1150", -1, 0),
+        ("starlink1", "planes=72 sats=22 phasing=39 altitude=550", -1, 1),
+        ("starlink1-storm", "planes=72 sats=22 phasing=39 altitude=550", 150, 1),
+    ):
+        GOOD[f"{family}-{cell}"] = (
+            f"harness=leo-walker {shell} inclination=53 time=1 runs=1 firstRun=1 flows=4 "
+            "cbrBps=2048 minElevation=25 clock=15 clockOffset=12 islDown=0.01 islMeanDown=2 "
+            f"massFailAt={fail} massFailFrac=0.1 delayUpdate=0.1 oracleInterval={every} "
+            "protocols=geo-greedy"
+            + (" sagin=1 haps=3 hapsAltitude=20 hapsRing=150" if family == "sagin" else "")
+        )
 # #478: the WSN cells, one per size at constant density, with the battery's keys.
 for n, side in ((49, 140), (64, 160), (81, 180), (100, 200), (121, 220), (144, 240)):
     GOOD[f"wsn-{n}"] = (
@@ -202,7 +231,8 @@ for n, side in ((49, 140), (64, 160), (81, 180), (100, 200), (121, 220), (144, 2
     )
 with tempfile.TemporaryDirectory() as tmp:
     for cell, fields in GOOD.items():
-        (Path(tmp) / f"{cell}.txt").write_text(f"noise\n##CONFIG## {fields}\n", encoding="utf-8")
+        line = fields if fields.startswith("+Grid") else f"##CONFIG## {fields}"
+        (Path(tmp) / f"{cell}.txt").write_text(f"noise\n{line}\n", encoding="utf-8")
     code, out = main_out(["--configs", tmp])
     expect(f"--configs on matching lines: {out}", code == 0 and out.endswith(": ok\n"))
     bad = GOOD["vanet-sparse"].replace("nNodes=40", "nNodes=41").replace(" speedMin=10", "")
@@ -216,13 +246,24 @@ with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp) / "wsn-49.txt").write_text(f"##CONFIG## {wsn}\n", encoding="utf-8")
     nobat = GOOD["wsn-64"].split(" energySource=")[0]
     (Path(tmp) / "wsn-64.txt").write_text(f"##CONFIG## {nobat}\n", encoding="utf-8")
+    seam = GOOD["sat-seam"].replace("67 ISLs", "72 ISLs").replace("5.00 ms", "6.00 ms")
+    (Path(tmp) / "sat-seam.txt").write_text(f"{seam}\n", encoding="utf-8")
+    storm = GOOD["leo-starlink1-storm"].replace("massFailAt=150", "massFailAt=-1")
+    (Path(tmp) / "leo-starlink1-storm.txt").write_text(f"##CONFIG## {storm}\n", encoding="utf-8")
+    ground = GOOD["sagin-walker16"].split(" sagin=1")[0]
+    (Path(tmp) / "sagin-walker16.txt").write_text(f"##CONFIG## {ground}\n", encoding="utf-8")
     code, out = main_out(["--configs", tmp])
     for want in (
+        "sat-seam.txt: 72 ISLs, the catalogue's grid has 67",
+        "islDelayMs=6.00, the catalogue says 5.0",
+        "massFailAt=-1, the catalogue says 150",
+        "sagin=0, the catalogue says 1",
+        "sagin-walker16.txt: ##CONFIG## has no haps",
         "idleCurrentA=0.273, the catalogue says 0.0096",
         "wsn-64.txt: ##CONFIG## has no energySource",
         "nNodes=41, the catalogue says 40",
         "speedMin=1, the catalogue says 10",
-        "no ##CONFIG##",
+        "paper-base.txt: no line with routing-compare's configuration",
         "standard=80211b, the catalogue says 80211a",
         "other.flows, the catalogue says",
     ):

@@ -68,7 +68,8 @@ def test_resolve():
         check(False, "load accepted an unknown family")
     except catalogue.CatalogueError as e:
         check(
-            "disaster, fanet, legacy, manet, partition-merge, static-mesh, vanet" in str(e),
+            "disaster, fanet, isl-grid, legacy, leo-walker, manet, partition-merge, sagin, "
+            "static-mesh, vanet" in str(e),
             f"the error lists the families: {e}",
         )
 
@@ -96,7 +97,7 @@ def test_root():
 def test_discrete_cells_are_sweeps():
     seen = set()
     for family in ("manet", "legacy"):
-        for name, (klass, flags) in sweep.family_cells(family, CATALOGUE).items():
+        for name, (klass, flags) in sweep.family_cells(family, CATALOGUE)[0].items():
             check(name in sweep.DISCRETE, f"{family} cell {name} is not a sweep DISCRETE cell")
             check(
                 sweep.DISCRETE[name] == (klass, flags),
@@ -108,8 +109,14 @@ def test_discrete_cells_are_sweeps():
 
 
 # Floors this catalogue set itself, for a family AntHocNet never had (#478) or
-# gated without a PDR floor (partition-merge, #415).
-OWN_FLOORS = {"wsn_single_hop_pdr_min", "partition_merge_arm_pdr_min"}
+# gated without a PDR floor of this kind (partition-merge, satellite, #415).
+OWN_FLOORS = {
+    "wsn_single_hop_pdr_min",
+    "partition_merge_arm_pdr_min",
+    "isl_single_link_pdr_min",
+    "leo_frozen_shell_pdr_min",
+    "sagin_frozen_shell_pdr_min",
+}
 
 
 def test_floors_are_anthocnets():
@@ -166,6 +173,49 @@ def test_preflight_family():
     # Without --family, preflight's own defaults are untouched.
     rc, out, _err = run(sc, "preflight")
     check(rc == 0 and out.startswith("field 1500x300 m, 50 nodes, range 300 m"), out)
+
+
+def test_program():
+    """sim-tools#415: a family's program, and its preflight rules."""
+    presets = {f: catalogue.load(CATALOGUE, f)["preset"] for f in catalogue.families(CATALOGUE)}
+    got = {f: catalogue.program(p) for f, p in presets.items()}
+    want = {"isl-grid": "isl-grid", "leo-walker": "leo-walker", "sagin": "leo-walker"}
+    check(got == {f: want.get(f, "routing-compare") for f in presets}, f"programs: {got}")
+    try:
+        catalogue.program({"program": "warp"})
+        check(False, "an unknown program was accepted")
+    except catalogue.CatalogueError as e:
+        check("not one of routing-compare, isl-grid, leo-walker" in str(e), str(e))
+
+
+def test_preflight_leo():
+    """--harness leo-walker: what a clean cell prints, and each rule alone."""
+    sc = os.path.join(TOOL, "scenario_check.py")
+    base = ("--harness", "leo-walker", "--planes", "16", "--sats", "16", "--altitude", "1150")
+    rc, out, _err = run(sc, "preflight", *base)
+    check(rc == 0 and out.endswith("verdict: OK (0 fail, 0 warn)\n"), out)
+    # leo-walker prints chordKm=1969.922 for Starlink's shell.
+    starlink = ("--planes", "72", "--sats", "22", "--phasing", "39", "--altitude", "550")
+    _rc, out, _err = run(sc, "preflight", *base[:2], *starlink)
+    check("in-plane ISL 1970 km (6.57 ms)" in out and "20 tick(s)" in out, out)
+    for argv, level, msg in (
+        (("--planes", "1"), "FAIL", "need >= 2 planes"),
+        (("--phasing", "16"), "FAIL", "--phasing=16 must be in [0, 15]"),
+        (("--altitude", "0"), "FAIL", "must be above 0 km"),
+        (("--sats", "4"), "FAIL", "passes through the Earth"),
+        (("--planes", "3", "--sats", "9"), "WARN", "satellites in view on average"),
+        (("--flows", "5"), "WARN", "4 city pairs"),
+        (("--flows", "0"), "FAIL", "not a single data flow"),
+        (("--time", "6"), "FAIL", "ends before every flow"),
+        (("--clock", "0"), "FAIL", "--clock=0 must be above 0"),
+        (("--clock", "1000", "--clockOffset", "1000"), "WARN", "no handover clock tick"),
+        (("--massFailAt", "299"), "FAIL", "not inside the traffic"),
+        (("--islDown", "1"), "FAIL", "fraction of the time"),
+        (("--sagin", "1", "--haps", "0"), "FAIL", "--sagin needs --haps >= 1"),
+    ):
+        rc, out, _err = run(sc, "preflight", *base, *argv)
+        found = [ln for ln in out.splitlines() if ln.startswith(f"{level}: ") and msg in ln]
+        check(len(found) == 1 and rc == (level == "FAIL"), f"{argv}: {rc} {out}")
 
 
 def test_results_toml_anchors():
@@ -233,6 +283,15 @@ def test_sweep_family():
         '--range=250 --runs=20 --protocols=aodv,olsr,dsdv"',
     ]
     check(out.splitlines() == want, f"sweep --family fanet: {out}")
+    # sim-tools#415: a satellite family's lines name its program; the sweep
+    # does not run them (its columns are routing-compare's).
+    out = dry_run(["--family", "leo-walker", "--only", "leo-walker16", "--catalogue", CATALOGUE])
+    check('./ns3 run "leo-walker --csv --planes=16 --sats=16 ' in out, out)
+    try:
+        sweep.main(["/opt/ns-3", "--family", "isl-grid", "--catalogue", CATALOGUE])
+        check(False, "sweep ran a satellite family")
+    except SystemExit as e:
+        check("runs on isl-grid" in str(e) and "--dry-run" in str(e), str(e))
     for argv, msg in (
         (["--family", "vanet", "--only", "paper-base"], "is not one of: all, discrete, vanet-main"),
         (["--family", "vanet", "--point", "1"], "--family runs no sweep"),
@@ -251,7 +310,9 @@ for t in (
     test_root,
     test_discrete_cells_are_sweeps,
     test_floors_are_anthocnets,
+    test_program,
     test_preflight_family,
+    test_preflight_leo,
     test_results_toml_anchors,
     test_results_oracle_hops,
     test_sweep_family,

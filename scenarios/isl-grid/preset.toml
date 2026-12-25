@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The static satellite grid: a torus of inter-satellite links with one fixed
+# delay, run by the isl-grid program (no --scenario; every cell passes its
+# values). The cells and their values are swarm-routing/AntHocNet's
+# (docs/benchmarks/satellite/isl-grid.md, tools/bench/campaigns/v2.2.0-phase2.yaml,
+# GPL-2.0-only). They are designed cells, not a model of one constellation: the
+# moving shells are the leo-walker family. Format: scenarios/README.md.
+schema = 1
+family = "isl-grid"
+title = "Satellite grid: inter-satellite links with a fixed delay, nothing moving"
+program = "isl-grid"
+scenario = ""
+page = "docs/families/isl-grid.md"
+
+[values.rows]
+value = 4
+kind = "chosen"
+source = "the smallest torus where every satellite has four distinct neighbours and the flows take two hops (swarm-routing/AntHocNet docs/benchmarks/satellite/isl-grid.md, sat-base); the corridor and seam cells use 6"
+
+[values.cols]
+value = 4
+kind = "chosen"
+source = "as rows"
+
+[values.torus]
+value = "true"
+kind = "chosen"
+source = "the +Grid of a Walker shell: every satellite keeps two links in its plane and one to each neighbouring plane, and both axes close on themselves"
+
+[values.islDelayMs]
+value = 5.0
+kind = "chosen"
+source = "one propagation delay for every link, 5 ms = 1500 km; the leo-walker family's links average from 637 km (Starlink's, between planes; 2.1 ms) to 2935 km (the small shell's, in a plane; 9.8 ms)"
+
+[values.islRate]
+value = "10Mbps"
+kind = "assumption"
+source = "no source: a link rate far above the offered load, so only the corridor cell queues. Real optical ISLs are orders of magnitude faster"
+
+[values.time]
+value = 900
+kind = "chosen"
+source = "the length of the MANET family's runs (swarm-routing/AntHocNet docs/benchmarks/satellite/isl-grid.md)"
+
+[values.flows]
+value = 8
+kind = "chosen"
+source = "every satellite of the 4 x 4 torus is one end of a flow: isl-grid pairs satellite i with N - 1 - i"
+
+[values.cbrBps]
+value = 4096
+kind = "harness"
+source = "isl-grid's default: eight 64-byte packets a second"
+
+[values.breakLink]
+value = ""
+kind = "harness"
+source = "isl-grid's default: no scripted break; the sat-failcell cell sets it"
+
+[values.breakAt]
+value = 0
+kind = "harness"
+source = "as breakLink"
+
+[values.corridorLoad]
+value = ""
+kind = "harness"
+source = "isl-grid's default: no background load; the sat-corridor cell sets it"
+
+[values.corridorLoadAt]
+value = 15
+kind = "harness"
+source = "isl-grid's default: after the 1 to 11 s in which the flows start"
+
+[values.removeLinks]
+value = ""
+kind = "harness"
+source = "isl-grid's default: the full +Grid; the sat-seam cell sets it"
+
+[values.runs]
+value = 1
+kind = "harness"
+source = "isl-grid's default; a comparison passes --runs=20 or more (golden rule 6)"
+
+[fixed.startWindow]
+value = "1-11 s"
+kind = "harness"
+source = "each flow starts uniformly within 1 to 11 s and stops 1 s before the end (isl-grid.cc)"
+
+[fixed.packetBytes]
+value = 64
+kind = "harness"
+source = "isl-grid.cc: 64-byte packets, as routing-compare"
+
+# The regular grid with nothing happening: what routing costs when it has
+# nothing to do.
+[cells.sat-base]
+class = "static / satellite"
+flags = { rows = 4, cols = 4, flows = 8, time = 900 }
+
+# One link of a flow's shortest path is cut half-way: how long until the flow
+# delivers again (the # failcell line).
+[cells.sat-failcell]
+class = "one link failure / satellite"
+flags = { rows = 4, cols = 4, flows = 8, time = 900, breakLink = "0,0,3,0", breakAt = 450 }
+
+# Two equal 3-hop paths join the probe's ends, and one of them carries more
+# load than its link does. Hop count cannot tell them apart.
+[cells.sat-corridor]
+class = "congestion / satellite"
+flags = { rows = 6, cols = 6, flows = 0, time = 900, corridorLoad = "12Mbps", corridorLoadAt = 15 }
+
+# Five of the six wrap-around links between two rows are never built, as where
+# the ascending and descending planes of a shell meet. One seam link is left.
+[cells.sat-seam]
+class = "irregular grid / satellite"
+flags = { rows = 6, cols = 6, flows = 8, time = 900, removeLinks = "5,1,0,1;5,2,0,2;5,3,0,3;5,4,0,4;5,5,0,5" }

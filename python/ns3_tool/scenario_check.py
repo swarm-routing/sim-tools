@@ -1333,12 +1333,118 @@ def check_buildings(a, rects, urban, mobility):
             )
 
 
+# sim-tools#415: --harness leo-walker. The Earth's radius and the flow start
+# window (1 to 5 s) are leo-walker.cc's; every flow stops 1 s before --time.
+LEO_EARTH_KM = 6371.0
+LEO_CITY_PAIRS = 4
+LEO_LAST_START_S = 5.0
+
+
+def leo_view(altitude_km, elevation_deg):
+    """(share of the shell's sphere a station sees above ELEVATION, km to a
+    satellite on that horizon)."""
+    radius = LEO_EARTH_KM + altitude_km
+    e = math.radians(elevation_deg)
+    centre = math.acos(LEO_EARTH_KM * math.cos(e) / radius) - e
+    slant = math.sqrt(radius**2 - (LEO_EARTH_KM * math.cos(e)) ** 2) - LEO_EARTH_KM * math.sin(e)
+    return (1 - math.cos(centre)) / 2, slant
+
+
+def cmd_preflight_leo(a):
+    """sim-tools#415: pre-flight a leo-walker cell. The FAILs are what the
+    harness refuses, or what leaves a declared event out of the run."""
+    time = 300.0 if a.time is None else a.time
+    flows = LEO_CITY_PAIRS if a.flows is None else a.flows
+    cbr = 2048.0 if a.cbrBps is None else a.cbrBps
+    if a.planes < 2 or a.sats < 3:
+        report("FAIL", "need >= 2 planes and >= 3 satellites per plane (harness abort)")
+        return verdict()
+    if not 0 <= a.phasing < a.planes:
+        report("FAIL", f"--phasing={a.phasing} must be in [0, {a.planes - 1}] (ns-3 abort)")
+    if a.altitude <= 0:
+        report("FAIL", f"--altitude={a.altitude:g} must be above 0 km (ns-3 abort)")
+        return verdict()
+    n = a.planes * a.sats
+    radius = LEO_EARTH_KM + a.altitude
+    chord = 2 * radius * math.sin(math.pi / a.sats)
+    limb = 2 * math.sqrt(radius**2 - LEO_EARTH_KM**2)
+    print(
+        f"Walker {a.inclination:g}:{n}/{a.planes}/{a.phasing} at {a.altitude:g} km: "
+        f"in-plane ISL {chord:.0f} km ({chord / 299.792458:.2f} ms), {time:g} s, "
+        f"{flows} flow(s) at {cbr:g} bit/s"
+    )
+    if chord > limb:
+        report(
+            "FAIL",
+            f"the in-plane ISL ({chord:.0f} km) passes through the Earth: the line of sight "
+            f"at this altitude ends at {limb:.0f} km; raise --sats or --altitude",
+        )
+    share, slant = leo_view(a.altitude, a.minElevation)
+    in_view = n * share
+    print(
+        f"  a site sees {in_view:.1f} satellite(s) above {a.minElevation:g} deg on average "
+        f"(over the whole sphere), the farthest {slant:.0f} km away"
+    )
+    if in_view < 1:
+        report(
+            "WARN",
+            f"{in_view:.2f} satellites in view on average: a station that never sees one "
+            "aborts the run, and one that sees none for a while is an outage of the shell, "
+            "not of the routing; lower --minElevation or densify the shell",
+        )
+    if flows > LEO_CITY_PAIRS:
+        report(
+            "WARN", f"--flows={flows}: the harness has {LEO_CITY_PAIRS} city pairs and runs those"
+        )
+    if flows < 1:
+        report("FAIL", "--flows=0: not a single data flow, so the run measures nothing")
+    if time <= LEO_LAST_START_S + 1:
+        report(
+            "FAIL", f"--time={time:g}s ends before every flow has started (1 to 5 s) and stopped"
+        )
+    # The clock fires at clockOffset mod clock (or clock, when that is 0).
+    if a.clock <= 0:
+        report("FAIL", f"--clock={a.clock:g} must be above 0")
+    else:
+        first = a.clockOffset % a.clock or a.clock
+        ticks = max(0, math.ceil((time - first) / a.clock))
+        print(f"  handover clock: every {a.clock:g} s from {first:g} s, {ticks} tick(s)")
+        if ticks == 0:
+            report("WARN", "no handover clock tick inside the run: the cell measures no handover")
+    if a.massFailAt >= 0:
+        if a.massFailAt >= time - 1:
+            report(
+                "FAIL",
+                f"--massFailAt={a.massFailAt:g}s is not inside the traffic (--time={time:g}s)",
+            )
+        else:
+            print(
+                f"  mass failure: {100 * a.massFailFrac:g} % of the satellites at {a.massFailAt:g} s"
+            )
+    if not 0 <= a.islDown < 1:
+        report("FAIL", f"--islDown={a.islDown:g} is a fraction of the time, in [0, 1)")
+    if a.sagin:
+        if a.haps < 1 or a.hapsAltitude <= 0 or a.hapsRing <= 0:
+            report(
+                "FAIL",
+                "--sagin needs --haps >= 1, --hapsAltitude > 0 and --hapsRing > 0 (harness abort)",
+            )
+        else:
+            print(
+                f"  air layer: {a.haps} HAPS per city at {a.hapsAltitude:g} km, "
+                f"on a {a.hapsRing:g} km ring"
+            )
+    return verdict()
+
+
 def cmd_preflight(a):
     set_roles(a)
     # #444: the satellite harness has its own geometry; everything below this
     # dispatch is MANET field arithmetic and would be meaningless for it.
     if getattr(a, "harness", "compare") == "isl-grid":
         return cmd_preflight_sat(a)
+    if getattr(a, "harness", "compare") == "leo-walker":
+        return cmd_preflight_leo(a)
     # Knobs whose defaults differ per harness (MANET 300 s / 20 flows vs
     # isl-grid's 60 s / 4 flows): argparse holds None and each branch fills
     # its own harness's default.
@@ -3760,7 +3866,7 @@ def build_parser():
     # --- #444 satellite mode: --harness isl-grid switches preflight to the
     # ISL rules; the knobs and their defaults mirror AntHocNet's
     # ns3/anthocnet/examples/isl-grid.cc.
-    p.add_argument("--harness", choices=("compare", "isl-grid"), default="compare")
+    p.add_argument("--harness", choices=("compare", "isl-grid", "leo-walker"), default="compare")
     p.add_argument("--rows", type=int, default=6)
     p.add_argument("--cols", type=int, default=6)
     p.add_argument("--torus", choices=("true", "false"), default="true")
@@ -3777,6 +3883,23 @@ def build_parser():
     # #432 item 3: static ISL removals (semicolon-separated r1,c1,r2,c2
     # quadruples), the irregular-constellation knob.
     p.add_argument("--removeLinks", default="")
+    # --- sim-tools#415: --harness leo-walker, its flags and defaults
+    # (ns3/routing-bench/model/leo-walker.cc, struct Params).
+    p.add_argument("--planes", type=int, default=12)
+    p.add_argument("--sats", type=int, default=12)
+    p.add_argument("--phasing", type=int, default=1)
+    p.add_argument("--altitude", type=float, default=550.0)
+    p.add_argument("--inclination", type=float, default=53.0)
+    p.add_argument("--minElevation", type=float, default=25.0)
+    p.add_argument("--clock", type=float, default=15.0)
+    p.add_argument("--clockOffset", type=float, default=12.0)
+    p.add_argument("--islDown", type=float, default=0.0)
+    p.add_argument("--massFailAt", type=float, default=-1.0)
+    p.add_argument("--massFailFrac", type=float, default=0.1)
+    p.add_argument("--sagin", type=int, choices=(0, 1), default=0)
+    p.add_argument("--haps", type=int, default=3)
+    p.add_argument("--hapsAltitude", type=float, default=20.0)
+    p.add_argument("--hapsRing", type=float, default=150.0)
     r = sub.add_parser("results")
     r.add_argument("files", nargs="+")
     r.add_argument(

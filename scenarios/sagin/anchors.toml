@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The air layer's anchor: the shell with its motion frozen, through the HAPS.
+# Format: scenarios/README.md.
+schema = 1
+family = "sagin"
+
+[anchors.sagin-frozen-shell]
+kind = "analytic"
+flags = { planes = 8, sats = 8, phasing = 1, altitude = 2000, inclination = 53, minElevation = 10, delayUpdate = 1000, clock = 1000, clockOffset = 1000, islDown = 0, flows = 1, time = 200, cbrBps = 4096, runs = 2, sagin = 1, haps = 3, hapsAltitude = 20, hapsRing = 150 }
+arms = ["geo-greedy"]
+expected = "PDR 100 %: with the shell standing still and no link failing, the path from New York to London through the platforms holds for the whole run"
+source = "derivation: as leo-frozen-shell (scenarios/leo-walker/anchors.toml); the air links are fixed point-to-point links. geo-greedy, the harness's own control, knows every position and sends no control traffic, so it waits for nothing"
+measured = "100.00 % for geo-greedy, seeds 1 and 2, ns-3.49. aodv is left out: on this harness its PDR can read below its own # account books (swarm-routing/sim-tools#534)"
+floors = { sagin_frozen_shell_pdr_min = 100.0 }
+margin = "none: nothing in the cell can lose a packet, so one lost packet is a defect"

@@ -33,7 +33,7 @@ comparison of a new arm against AODV, OLSR and DSDV, with a worked example:
 [docs/bring-your-own-protocol.md](docs/bring-your-own-protocol.md).
 
 The network families any arm runs in are catalogued in
-[scenarios/](scenarios/README.md). Each family has its routing-compare
+[scenarios/](scenarios/README.md). Each family has its harness
 preset, its preflight rules and its anchors, every value sourced, and a
 "configure it with ns-3" page:
 - [MANET](docs/families/manet.md): the Broch/CMU field;
@@ -45,6 +45,12 @@ preset, its preflight rules and its anchors, every value sourced, and a
   walled incident site;
 - [partition and merge](docs/families/partition-merge.md): two teams joined by
   a bridge that withdraws and comes back;
+- [satellite grid](docs/families/isl-grid.md): inter-satellite links with a
+  fixed delay;
+- [moving satellites](docs/families/leo-walker.md): a Walker shell with
+  handovers, up to Starlink's first shell;
+- [space, air and ground](docs/families/sagin.md): the same shells reached
+  through high-altitude platforms;
 - [legacy defaults](docs/families/legacy.md): the preset-free cells
   (dense-small, heavy-load).
 

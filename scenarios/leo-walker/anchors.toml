@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The moving shell's anchor: the shell with its motion frozen.
+# Format: scenarios/README.md.
+schema = 1
+family = "leo-walker"
+
+[anchors.leo-frozen-shell]
+kind = "analytic"
+flags = { planes = 8, sats = 8, phasing = 1, altitude = 2000, inclination = 53, minElevation = 10, delayUpdate = 1000, clock = 1000, clockOffset = 1000, islDown = 0, flows = 1, time = 200, cbrBps = 4096, runs = 2 }
+arms = ["aodv", "geo-greedy"]
+expected = "PDR 100 %: with the shell standing still and no link failing, New York and London are one inter-satellite hop apart for the whole run"
+source = "derivation: --delayUpdate, --clock and --clockOffset longer than the run keep the links and the serving satellites of t = 0; the links are point-to-point, the ground segments carry one station each, and 4096 bit/s cannot fill 10 Mbit/s. The delay of this path is S6 of docs/satellite-anchors.md, which tools/checks/check-sat-anchors.py enforces (swarm-routing/sim-tools#25)"
+measured = "100.00 % for aodv and geo-greedy, seeds 1 and 2, ns-3.49"
+floors = { leo_frozen_shell_pdr_min = 100.0 }
+margin = "none: nothing in the cell can lose a packet, so one lost packet is a defect"

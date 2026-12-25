@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The satellite grid's preflight: per cell, the ns3-scenario-check preflight
+# knobs (equal to the values the cell resolves to; check-scenarios.py checks it)
+# and the verdict line they give. Run one with
+#   ns3-scenario-check preflight --family isl-grid --cell sat-failcell
+# Format: scenarios/README.md.
+schema = 1
+family = "isl-grid"
+
+[cells.sat-base]
+knobs = { harness = "isl-grid", rows = 4, cols = 4, torus = "true", islDelayMs = 5.0, islRate = "10Mbps", time = 900, flows = 8, cbrBps = 4096, breakLink = "", breakAt = 0, corridorLoad = "", corridorLoadAt = 15, removeLinks = "" }
+verdict = "OK (0 fail, 0 warn)"
+why = "nothing moves or fails, and the flows' paths are known"
+
+[cells.sat-failcell]
+knobs = { harness = "isl-grid", rows = 4, cols = 4, torus = "true", islDelayMs = 5.0, islRate = "10Mbps", time = 900, flows = 8, cbrBps = 4096, breakLink = "0,0,3,0", breakAt = 450, corridorLoad = "", corridorLoadAt = 15, removeLinks = "" }
+verdict = "OK (0 fail, 0 warn)"
+why = "the cut link is on a flow's shortest path and an alternate path survives it, so the cell exercises reconvergence"
+
+[cells.sat-corridor]
+knobs = { harness = "isl-grid", rows = 6, cols = 6, torus = "true", islDelayMs = 5.0, islRate = "10Mbps", time = 900, flows = 0, cbrBps = 4096, breakLink = "", breakAt = 0, corridorLoad = "12Mbps", corridorLoadAt = 15, removeLinks = "" }
+verdict = "OK (0 fail, 0 warn)"
+why = "the 12 Mbit/s background load is more than the 10 Mbit/s link carries, on purpose, and flows = 0 leaves the corridor probe as the only measured flow"
+
+[cells.sat-seam]
+knobs = { harness = "isl-grid", rows = 6, cols = 6, torus = "true", islDelayMs = 5.0, islRate = "10Mbps", time = 900, flows = 8, cbrBps = 4096, breakLink = "", breakAt = 0, corridorLoad = "", corridorLoadAt = 15, removeLinks = "5,1,0,1;5,2,0,2;5,3,0,3;5,4,0,4;5,5,0,5" }
+verdict = "OK (0 fail, 0 warn)"
+why = "the grid stays connected with five of the six links of one wrap-around seam removed"
