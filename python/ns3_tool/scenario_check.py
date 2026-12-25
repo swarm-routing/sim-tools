@@ -3163,7 +3163,26 @@ def cmd_results(a):
             if pdr is None or not (0.0 <= pdr <= 100.0):
                 report("FAIL", f"{tag}: PDR {r.get('pdr')} outside [0,100]")
             if delay is not None and d99 is not None and d99 < delay:
-                report("FAIL", f"{tag}: delay99 {d99} < mean delay {delay}")
+                # Legitimate (AntHocNet #1081, #913): when under 1 % of the
+                # packets carry long delays they lift the mean but not the 99th
+                # percentile. Static-mesh seed 4: 15802 of 15857 packets under
+                # 2 ms, 20 at 100 ms or more, mean 2.6, delay99 1.5 (a 1 ms
+                # bin's midpoint).
+                report(
+                    "WARN",
+                    f"{tag}: delay99 {d99} < mean delay {delay}: "
+                    "fewer than 1 % of the packets lift the "
+                    "mean (heavy tail, #1081); quote both",
+                )
+            # The bound that does hold: 1 % of the packets are at or above
+            # delay99's bin, so the mean is at least delay99 / 100. 6 ms covers
+            # the bin and the printed mean's rounding (100 x 0.05).
+            if delay is not None and d99 is not None and d99 > 100 * delay + 6:
+                report(
+                    "FAIL",
+                    f"{tag}: delay99 {d99} > 100 x mean delay "
+                    f"{delay}: no delay distribution gives both",
+                )
             for k, v in (("delay", delay), ("nrl", nrl), ("jitter", jit)):
                 if v is not None and v < 0:
                     report("FAIL", f"{tag}: negative {k} ({v})")
