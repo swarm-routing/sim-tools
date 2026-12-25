@@ -42,9 +42,9 @@
       "required": ["ref", "digest", "ns3_version", "profile"],
       "properties": {
         "ref": {
-          "description": "ghcr.io/swarm-routing/ns3:<ver>[-<base>]-optimized-<sha7> (ns3-dev: before swarm-routing/.github#370), never a rolling tag.",
+          "description": "ghcr.io/swarm-routing/ns3:<ver>[-<base>]-optimized-<sha7> (ns3-dev: before swarm-routing/.github#370), or that tag with -r<run id>-<attempt> for a later image of the same commit (swarm-routing/sim-containers#356); never a rolling tag.",
           "type": "string",
-          "pattern": "^ghcr\\.io/swarm-routing/ns3(-dev)?:[0-9]+\\.[0-9]+(\\.[0-9]+)?(-(debian|slim|alpine))?-optimized-[0-9a-f]{7}$"
+          "pattern": "^ghcr\\.io/swarm-routing/ns3(-dev)?:[0-9]+\\.[0-9]+(\\.[0-9]+)?(-(debian|slim|alpine))?-optimized-[0-9a-f]{7}(-r[0-9]+-[0-9]+)?$"
         },
         "digest": {"$ref": "#/$defs/digest"},
         "ns3_version": {
@@ -129,7 +129,7 @@
       }
     },
     "preregistration": {
-      "description": "The plan written before the run: a file in the run directory (listed in files) or a pinned URL (a blob at a commit, or an issue).",
+      "description": "The plan written before the run: a file in the run directory (listed in files) or a pinned URL (a blob at a commit, or an issue). This schema alone accepts both, so a manifest checked on its own (validate_run.py manifest, the example) may point to an issue; a run is stricter (validate_run.py check, #89): its plan file must be TOML with a `reference` among every scenario's arms, or its URL a suite pinned at a commit, so its verdict can name the reference arm.",
       "anyOf": [
         {
           "type": "object",
