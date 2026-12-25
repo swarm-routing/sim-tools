@@ -201,6 +201,10 @@ jobs:
         if: needs.changes.outputs.docs-only != 'true' && (matrix.version == 'latest')
         timeout-minutes: 10
         run: bash tools/checks/check-tcp-rate-warning.sh /opt/ns-3 dsdv
+      - name: "The satellite anchors: isl-grid gives the values its geometry fixes (#25)"
+        if: needs.changes.outputs.docs-only != 'true' && (matrix.version == 'latest')
+        timeout-minutes: 10
+        run: python3 tools/checks/check-sat-anchors.py /opt/ns-3
       - name: "The family catalogue's presets are what routing-compare prints in ##CONFIG## (#55)"
         if: needs.changes.outputs.docs-only != 'true' && (matrix.version == 'latest')
         timeout-minutes: 10

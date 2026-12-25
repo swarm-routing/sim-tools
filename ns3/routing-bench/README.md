@@ -201,6 +201,9 @@ What an arm needs to run here, beyond `routing-compare`:
 - **`Arm::NextHopScores()`** (optional) gives the `# pher` lines of the corridor
   cell; an arm without it prints none.
 
+[`docs/satellite-anchors.md`](../../docs/satellite-anchors.md) derives the values
+this harness must give on simple grids, and CI checks them.
+
 Each arm runs in its own process here too (`--isolateArms`). An `aodv` row made
 before that, listed after another arm in one process, can differ (NS3-002).
 
