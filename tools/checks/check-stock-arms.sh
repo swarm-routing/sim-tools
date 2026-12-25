@@ -11,7 +11,9 @@
 #     the readers by arm-delivers.sh, not by awk column position, #6);
 #   - an arm that is not installed aborts with "unknown protocol" (#448);
 #   - isl-grid, the satellite harness (sim-tools#5), offers the same arms:
-#     aodv and olsr deliver on a 3x3 torus, dsdv is refused with its reason.
+#     aodv and olsr deliver on a 3x3 torus, dsdv is refused with its reason;
+#   - leo-walker, the other one (ns-3 >= 3.48), offers them and its own
+#     geo-greedy: aodv and olsr deliver on a moving 8x8 shell.
 # Each run has a wall-clock budget, so a hang (ns-3.49's AODV, #843 /
 # swarm-routing/sim-containers#35) fails the check instead of running to the job timeout.
 set -euo pipefail
@@ -79,6 +81,23 @@ elif ! grep -q "dsdv cannot run on this ISL topology" <<<"$out"; then
     echo "FAIL: isl-grid's dsdv refusal does not say why" >&2; tail -5 <<<"$out" >&2; fails=$((fails + 1))
 else
     echo "ok    isl-grid refuses dsdv on several links per node"
+fi
+
+if [ -f src/mobility/model/leo-circular-orbit-mobility-model.h ]; then
+    shell="--planes=8 --sats=8 --altitude=2000 --minElevation=5 --time=30 --islDown=0.02"
+    help=$(./ns3 run "leo-walker --PrintHelp" 2>&1 || true)
+    if ! grep -q 'Comma-separated list (aodv,dsdv,geo-greedy,hwmp,olsr)' <<<"$help"; then
+        echo "FAIL: leo-walker alone should offer the stock arms and geo-greedy" >&2; fails=$((fails + 1))
+    fi
+    for arm in aodv olsr; do
+        rc=0
+        out=$(timeout "$budget" ./ns3 run "leo-walker $shell --protocols=$arm" 2>&1) || rc=$?
+        if [ "$rc" -eq 0 ] && row=$(bash "$delivers" "$arm" <<<"$out"); then
+            echo "ok    leo-walker $arm: $row"
+        else
+            echo "FAIL: leo-walker $arm (exit $rc)" >&2; tail -20 <<<"$out" >&2; fails=$((fails + 1))
+        fi
+    done
 fi
 
 [ "$fails" -eq 0 ] || { echo "check-stock-arms: $fails failure(s)" >&2; exit 1; }

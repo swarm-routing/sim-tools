@@ -9,6 +9,7 @@ import contextlib
 import importlib.util
 import io
 import itertools
+import math
 import re
 import sys
 from pathlib import Path
@@ -26,15 +27,29 @@ def expect(name, ok):
         problems.append(name)
 
 
-def harness(pdr=100.0, torus=True, applied=1.0, extra_ms=0.0, reflood=1.0, jitter=0.0, noise=None):
-    """isl-grid as the derivations say it is, with one thing wrong if asked."""
+def harness(
+    pdr=100.0,
+    torus=True,
+    applied=1.0,
+    extra_ms=0.0,
+    reflood=1.0,
+    jitter=0.0,
+    noise=None,
+    frozen=True,
+):
+    """isl-grid and leo-walker as the derivations say it is, with one thing wrong if asked."""
 
     def run(command):
         flags = dict(re.findall(r"--(\w+)=(\S+)", command))
+        if command.startswith("leo-walker"):
+            hops, ms = sat.s6_path(flags.get("pairs", "default"))
+            delay = sat.delay_ms(hops, applied * ms / hops) + 2 * sat.GROUND_MS + extra_ms
+            delay += 0 if frozen else 1.0
+            return f"##RUN## 1 olsr 88.00 {delay:.2f} {delay:.2f} 2.40 0 0 0.02\n"
         rows, cols, time = int(flags["rows"]), int(flags["cols"]), float(flags["time"])
         arm, flows = flags["protocols"], int(flags["flows"])
         if rows == 1:
-            hops, links = 1, 2
+            hops, links = cols - 1, 2 * (cols - 1)
         else:
             hops = 2 if flows < rows * cols else sat.mean_hops(rows)
             if not torus:
@@ -62,15 +77,21 @@ def verdict(runner, *argv):
 
 expect("mean hops: 4x4, 6x6, 10x10 torus", [sat.mean_hops(n) for n in (4, 10)] == [2.0, 5.2])
 expect("mean hops: an open 4x4 grid", sat.mean_hops(4, False) == 4.0)
+expect("S6: one shortest path each", [sat.s6_path(p)[0] for p in sat.S6_PAIRS] == [1, 3])
+at = sat.shell_positions()
+in_plane = 2 * (sat.EARTH_KM + sat.SHELL["altitude"]) * math.sin(math.pi / sat.SHELL["sats"])
+expect("S6: every satellite at its altitude", all(abs(math.hypot(*x) - 8371) < 1e-6 for x in at))
+expect("S6: the in-plane link is the chord", abs(math.dist(at[0], at[1]) - in_plane) < 1e-6)
 expect("one hop of 94 B at 10 Mbit/s", abs(sat.HOP_MS - 0.0752) < 1e-9)
 
 expect("a right harness passes", verdict(harness()) == (0, set()))
 for name, broken, want in (
     ("a lossy link", harness(pdr=99.0), {"S1"}),
-    ("a delay that is not applied", harness(applied=0.0), {"S1", "S2", "S3", "S4"}),
-    ("a delay applied by half", harness(applied=0.5), {"S1", "S2", "S3", "S4"}),
+    ("a delay that is not applied", harness(applied=0.0), {"S1", "S2", "S3", "S4", "S6"}),
+    ("a delay applied by half", harness(applied=0.5), {"S1", "S2", "S3", "S4", "S6"}),
     ("a torus that does not wrap", harness(torus=False), {"S2", "S3", "S4"}),
-    ("2 ms of queueing", harness(extra_ms=2.0), {"S1", "S2", "S4"}),
+    ("2 ms of queueing", harness(extra_ms=2.0), {"S1", "S2", "S4", "S6"}),
+    ("a shell whose path is not the geometry's", harness(frozen=False), {"S6"}),
     ("a flooding control plane", harness(reflood=3.0), {"S8"}),
     ("missing hellos", harness(reflood=0.5), {"S8"}),
     ("jitter on a fixed path", harness(jitter=1.0), {"S2"}),

@@ -17,6 +17,10 @@ namespace bench {
 /// main(), after the arms are registered, as RunHarness.
 int RunIslGrid(int argc, char* argv[]);
 
+/// leo-walker: a moving Walker constellation serving ground stations. Built
+/// only on ns-3 >= 3.48, the first release with LeoCircularOrbitMobilityModel.
+int RunLeoWalker(int argc, char* argv[]);
+
 }  // namespace bench
 }  // namespace ns3
 
