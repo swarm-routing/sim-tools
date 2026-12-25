@@ -1222,13 +1222,13 @@ Result RunOne(const std::string& proto, const Params& P, const bench::RunContext
             }
             uint64_t e = k;
             while (e < offeredF && lost(e)) ++e;
-            const uint64_t run = e - k;
-            if (run < kOutageRun) {
-                scatteredLost += run;
+            const uint64_t lostRun = e - k;
+            if (lostRun < kOutageRun) {
+                scatteredLost += lostRun;
                 k = e;
                 continue;
             }
-            outageLost += run;
+            outageLost += lostRun;
             const double begin = at[k].t;
             std::string cls = k == 0 ? "startup" : "other";
             // The path the flow was using: that of the latest-sent delivered
@@ -1269,8 +1269,8 @@ Result RunOne(const std::string& proto, const Params& P, const bench::RunContext
                 bestT = et;
                 cls = kind <= 2 ? "scheduled" : kind == 3 ? "unplanned" : "massfail";
             }
-            outages[cls].push_back(static_cast<double>(run) * interval);
-            lostByClass[cls] += run;
+            outages[cls].push_back(static_cast<double>(lostRun) * interval);
+            lostByClass[cls] += lostRun;
             k = e;
         }
         std::cout << "# account " << proto << " seed=" << seed << " flow=" << f
@@ -1303,7 +1303,7 @@ Result RunOne(const std::string& proto, const Params& P, const bench::RunContext
     if (P.series && !g_rxTimes.empty()) {
         const City& a = g_cities[g_pairs[0].first];
         const City& b = g_cities[g_pairs[0].second];
-        const double geo = GreatCircle(a.lat, a.lon, b.lat, b.lon);
+        const double geodesic = GreatCircle(a.lat, a.lon, b.lat, b.lon);
         std::map<int, std::pair<double, int>> perSec;
         for (size_t k = 0; k < g_rxTimes[0].size(); ++k) {
             auto& e = perSec[static_cast<int>(g_rxTimes[0][k])];
@@ -1313,8 +1313,8 @@ Result RunOne(const std::string& proto, const Params& P, const bench::RunContext
         for (const auto& kv : perSec) {
             std::cout << "# series " << proto << " seed=" << seed << " t=" << kv.first
                       << " delayMs=" << 1000.0 * kv.second.first / kv.second.second
-                      << " geodesicMs=" << 1000.0 * geo / kLightSpeed
-                      << " fiberMs=" << 1000.0 * geo / (2.0 / 3.0 * kLightSpeed) << "\n";
+                      << " geodesicMs=" << 1000.0 * geodesic / kLightSpeed
+                      << " fiberMs=" << 1000.0 * geodesic / (2.0 / 3.0 * kLightSpeed) << "\n";
         }
     }
     g_meas.SetDeliveredDataBytes(totalRxBytes);
