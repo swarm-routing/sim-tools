@@ -113,7 +113,7 @@ def gen(out_dir, seed):
         i = 2 * TEAM + k
         place(i, *BRIDGE_MERGED[k])
         for name, t0, _ in phases():
-            if t0 == 0.0:
+            if t0 <= 0.0:
                 continue
             x, y = (BRIDGE_MERGED if name == "merged" else BRIDGE_SPLIT)[k]
             setdest(t0, i, x, y, BRIDGE_SPEED)
@@ -259,7 +259,7 @@ def check(flows_path, results_path, protos, strict):
                 )
         rejoin = []
         for name, t0, t1 in ph:
-            if name != "merged" or t0 == 0.0:
+            if name != "merged" or t0 <= 0.0:
                 continue
             base = next(x for x in s if x[0] >= t0 - 1e-9)[2]
             for j in cross:
