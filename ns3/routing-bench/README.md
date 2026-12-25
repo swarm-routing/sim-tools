@@ -187,7 +187,7 @@ two equal corridors loaded (`--corridorLoad`).
 ```
 
 Its output is AntHocNet's, byte for byte, so the committed `sat-*` cells stay
-comparable: `##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`
+comparable, except the stock `aodv` rows (below): `##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`
 and the `# failcell`, `# corridor`, `# pher` and `# diag` lines. It has no
 `##PROV##`, `##PERF##` or `##DROPID##` line of its own.
 
@@ -204,8 +204,15 @@ What an arm needs to run here, beyond `routing-compare`:
 [`docs/satellite-anchors.md`](../../docs/satellite-anchors.md) derives the values
 this harness must give on simple grids, and CI checks them.
 
-Each arm runs in its own process here too (`--isolateArms`). An `aodv` row made
-before that, listed after another arm in one process, can differ (NS3-002).
+**The committed stock `aodv` rows need not reproduce** (`##RUN## <seed> aodv` and
+the `aodv` averages of AntHocNet's `sat-base-*`, `sat-failcell-*`, `sat-seam-*`
+and `sat-corridor-*` cells). Stock AODV orders its interfaces by heap address
+(NS3-002), so with four of them its row moves with the arms run before it and
+with the build. AntHocNet's own harness gives four different rows for five arm
+orders ([RCAPA](../../docs/ns3-rcapa/ns3-rcapa-socket-map-heap-order.md),
+detection 6). Each arm runs in its own process here (`--isolateArms`), so an
+`aodv` row no longer depends on the other arms; it can still move between
+builds.
 
 ## Scripted failures (`--failures`)
 

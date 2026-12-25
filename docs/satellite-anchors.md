@@ -65,6 +65,7 @@ anchor meant for them.
 - **S6, the substrate against the grid.** The same static topology in
   `isl-grid` and in a Walker shell with its motion frozen. It needs
   `leo-walker` on this harness (sim-tools#5) and a way to freeze it.
-- **S7, with and without the substrate.** It asked that installing a satellite
-  module changes no `isl-grid` byte. Since ns-3.48 the orbit models are part of
-  stock ns-3, so one release has no image without them to compare with.
+- **S7, with and without the substrate.** Not applicable: AntHocNet's
+  [ADR-0022](https://github.com/swarm-routing/AntHocNet/blob/main/docs/adr/0022-satellite-substrate-is-stock-ns3-leo.md)
+  made the substrate stock ns-3.48's own LEO model, so there is no image
+  without it to compare with.
