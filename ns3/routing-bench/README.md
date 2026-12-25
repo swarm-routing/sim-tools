@@ -29,13 +29,15 @@ it depends on none of them.
 | `model/failure-schedule.h/.cc` | scripted node and link failures (`--failures`, ns3-tools#128): the schedule's reader and checks, the channel's `FailureLossModel`, and the events applied to a run |
 | `model/packet-dropper.h/.cc` | packet-dropping attackers (`--blackhole`, `--grayhole`, sim-tools#127): the attacker sets' reader and checks, and the tap on an attacker's wifi devices that drops the data it is asked to forward |
 | `model/isl-grid.cc`, `model/satellite-harness.h` | the ISL torus harness (`isl-grid`, sim-tools#5): the +Grid of point-to-point links, its traffic, its three cells (a scripted break, removed links, a loaded corridor) and its output: `bench::RunIslGrid()` |
+| `model/leo-walker.cc` | the moving constellation (`leo-walker`, sim-tools#5; ns-3 >= 3.48): a Walker shell serving ground stations, its handovers and failures, the space-air-ground layer (`--sagin`) and its output: `bench::RunLeoWalker()` |
+| `model/leo-geo-greedy.h/.cc` | `leo-walker`'s own control arm, `geo-greedy`, and the location service it reads; registered by that harness only |
 | `model/satellite-common.h/.cc` | what the satellite harnesses share: the measurement on wired links, the arm list from the registry and its refusals, the livelock watch around a run; not part of the API |
 | `model/icmp-error-guard-routing.h/.cc` | the ICMP no-route guard (NS3-001): a decorator around any `Ipv4RoutingProtocol` that applies nsnam/ns-3-dev!3101's suppression rules, or vetoes every no-route error (`IcmpNoRouteMode::VetoAll`, NS3-008) |
 | `helper/icmp-error-guard-helper.h/.cc` | `IcmpErrorGuardHelper`: wraps whatever another `Ipv4RoutingHelper` creates in the guard, and sums its counters |
 | `helper/stock-arms.h/.cc` | `RegisterStockArms()`: `aodv` (behind the ICMP no-route guard, every no-route error vetoed, NS3-008), `olsr`, `dsdv` and `hwmp` (with its 802.11s devices) |
 | `examples/routing-compare.cc` | the program |
 | `examples/anthocnet-compare.cc` | the same program under its original name (ADR-0027 §4), kept at least through v3.x |
-| `examples/isl-grid.cc` | the satellite program on the same generated arm list; not built where another module still ships its own `isl-grid` (AntHocNet's releases up to this move) |
+| `examples/isl-grid.cc`, `examples/leo-walker.cc` | the satellite programs on the same generated arm list; one is not built where another module still ships its own of that name (AntHocNet's releases up to this move), nor `leo-walker` before ns-3.48 |
 | `examples/CMakeLists.txt` | finds the arm modules installed beside it and generates `arms-generated.cc` (#768) |
 | `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test in both modes; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded; an AODV relay drop whose source gets ICMP errors under !3101's rules and none under `veto-all`, NS3-008; the `aodv` arm's mode on `##CONFIG##` where ns-3 sends the error), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`), and the WSN convergecast's options (with `--sink`, `--flows` >= nNodes makes every node but the sink a source and a smaller `--flows` keeps nodes 0 to flows-1; `##ENERGY##` ends in the residual mean only with `--energySource`, equal to `# energy`'s), and `isl-grid` (on a 3x3 torus aodv and olsr deliver, the same seed prints the same bytes, an arm's rows are the same alone and beside another; an unknown arm, hwmp and dsdv are refused before any run; the livelock watch ends a storm) (`./test.py -s routing-bench`) |
 
@@ -149,8 +151,8 @@ runs each, 176 to 193 s), within the run-to-run noise, and printed the same
 bytes apart from `##PERF##` in all three pairs.
 
 The watch covers every arm `routing-compare` runs, the vendored AOMDV/GPSR
-family's included, and `isl-grid`'s runs. A harness with its own `main`
-(AntHocNet's `leo-walker`) gets the same by calling `bench::WatchForLivelock(limit)` before
+family's included, and the runs of `isl-grid` and `leo-walker`. A harness with
+its own `main` gets the same by calling `bench::WatchForLivelock(limit)` before
 `Simulator::Run()` and checking `bench::LivelockStatus()` after it.
 
 The default, 1000000, is three orders of magnitude above the most events any
@@ -210,6 +212,52 @@ orders ([RCAPA](../../docs/ns3-rcapa/ns3-rcapa-socket-map-heap-order.md),
 detection 6). Each arm runs in its own process here (`--isolateArms`), so an
 `aodv` row no longer depends on the other arms; it can still move between
 builds.
+
+## A moving constellation (`leo-walker`)
+
+`leo-walker` (sim-tools#5, moved from AntHocNet's
+`ns3/anthocnet/examples/leo-walker.cc`) flies a Walker-delta shell
+(`--planes`, `--sats`, `--altitude`, `--inclination`, `--phasing`, or
+`--shell=starlink1`) on ns-3's `LeoCircularOrbitMobilityModel`, so it needs
+ns-3 >= 3.48; before that the program is not built. Each satellite keeps four
+inter-satellite links whose delay follows the positions (`--delayUpdate`); six
+cities are each served by one satellite at a time and handed over on a clock
+(`--clock`, `--clockOffset`) or when it sets. Links fail at random
+(`--islDown`), a share of the satellites can fail at once (`--massFailAt`), and
+`--sagin` puts high-altitude platforms between the stations and the shell.
+
+```bash
+./ns3 run "leo-walker --planes=16 --sats=16 --altitude=1150 --minElevation=25 --islDown=0.01 --time=300 --runs=20 --protocols=aodv,olsr"
+```
+
+Its output is AntHocNet's, byte for byte, so the committed `leo-*` and
+`sagin-*` cells stay comparable, except the stock `aodv` rows, for the reason
+given under `isl-grid`: a satellite here also holds four or more interfaces.
+
+What an arm may ask for here, each through one optional hook; an arm that
+overrides none runs as an ordinary protocol:
+
+- **`Arm::Links()`**: how it learns that a link changed. `Signalled` (the
+  default): only from its own messages, IP interfaces stay up. `Interface`:
+  every change at once, as `Ipv4::SetDown`/`SetUp`, which makes the arm a
+  global-knowledge bound, not a protocol. `Scheduled`: predicted changes
+  (handovers) that way, and each unpredicted failure by a link-state flood the
+  harness runs over the links that are up: `Arm::LearnLinkState()` is called at
+  each node when the flood reaches it, and every transmission of it counts in
+  the arm's NRL (120 bytes each).
+- **`RunContext::position`**: where a node is, for a protocol that routes on
+  positions. A ground station's mobility model answers in local coordinates and
+  a satellite's in Earth-centred ones, so `GetPosition()` cannot be used. The
+  harness gives every node its direction from the Earth's centre on one common
+  sphere. The field is 3-D (`RunContext::areaZ`), so a planar arm (`gpsr`,
+  `gpcr`) refuses.
+- **`RunContext::linkDelayPeriod`**: how often an arm that routes on the links'
+  propagation delay reads them (`--oracleInterval`, else `--delayUpdate`).
+
+Offered load is every send attempt of the sources, counted by the harness, so
+`Arm::AdjustCounts()` is not called. `geo-greedy` (idealised greedy geographic
+forwarding: perfect positions, no control traffic) is this harness's own
+control arm: it reads the serving satellites, which exist nowhere else.
 
 ## Scripted failures (`--failures`)
 
