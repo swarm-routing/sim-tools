@@ -2155,6 +2155,13 @@ private:
             with({"--protocols=hwmp"}),                                          // 7
             with({"--protocols=aodv,dsdv"}),                                     // 8
             with({"--protocols=zero-time-storm", "--livelockEvents=1000"}),      // 9
+            with({"--breakLink=0,0,1,1", "--breakAt=10", "--protocols=olsr"}),   // 10
+            with({"--removeLinks=0,0,1,1", "--protocols=olsr"}),                 // 11
+            {"--rows=4", "--cols=4", "--flows=8", "--time=60", "--breakLink=0,0,3,0",  // 12
+             "--breakAt=30", "--protocols=olsr"},
+            {"--rows=1", "--cols=2", "--torus=0", "--flows=1", "--time=30",      // 13
+             "--breakLink=0,0,0,1", "--breakAt=15", "--protocols=olsr"},
+            with({"--removeLinks=0,0,0,1", "--protocols=olsr", "--csv"}),        // 14
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunIslGrid, "isl-grid");
@@ -2190,11 +2197,32 @@ private:
         NS_TEST_ASSERT_MSG_EQ(MarkerLines(probe, "# sat-probe "), "# sat-probe kept=1 whole=2\n",
                               "any other line is untouched");
 
-        const std::array<std::pair<std::size_t, const char*>, 4> refused{{
+        // The scripted break: the grid finds another way round, and with no
+        // other way nothing arrives after it.
+        for (std::size_t i = 12; i < 15; ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        const std::string cut = MarkerLines(res[12].output, "# failcell olsr seed=1 breakAt=30.0000 ");
+        NS_TEST_ASSERT_MSG_NE(cut, "", "the break's line; got\n" << res[12].output);
+        NS_TEST_ASSERT_MSG_EQ(cut.find("tReconverge=nan"), std::string::npos,
+                              "the grid delivers again after the break: " << cut);
+        const std::string split =
+            MarkerLines(res[13].output, "# failcell olsr seed=1 breakAt=15.0000 ");
+        NS_TEST_ASSERT_MSG_NE(split.find("tReconverge=nan"), std::string::npos,
+                              "the only link is cut, so nothing arrives: " << split);
+        // --removeLinks builds one link less, and --csv says so.
+        NS_TEST_ASSERT_MSG_NE(res[14].output.find("\nolsr,2,3,3,9,17,5.0,2,"), std::string::npos,
+                              "the CSV row of a 3x3 torus without one link; got\n"
+                                  << res[14].output);
+
+        const std::array<std::pair<std::size_t, const char*>, 6> refused{{
             {6, "unknown protocol 'no-such-arm'"},
             {7, "'hwmp' brings its own wireless devices"},
             {8, "dsdv cannot run on this ISL topology"},
             {9, "livelock: arm 'zero-time-storm'"},
+            {10, "--breakLink names no built ISL"},
+            {11, "--removeLinks names no built ISL"},
         }};
         for (const auto& [i, reason] : refused) {
             NS_TEST_ASSERT_MSG_NE(res[i].status, 0, "run " << i << " fails");
