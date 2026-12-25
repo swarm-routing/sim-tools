@@ -87,6 +87,7 @@ ns-3-bound one and names no ns-3 path or program.
 | `cli` | dispatcher | agnostic (dispatches to ns-3-bound commands too) |
 | `catalogue` | catalogue reader; turns presets into `routing-compare` flags | ns-3 |
 | `disaster_scene` | catalogue (the disaster family's scene generator: an ns-2 trace, `routing-compare` flows and buildings) | ns-3 |
+| `partition_scene` | catalogue (the partition-merge family's scene generator, and the check of a run of it from the `# series` lines) | ns-3 |
 | `sweep` | harness front-end (runs `routing-compare` in an ns-3 tree) | ns-3 |
 | `scaffold` | arm tooling (writes an ns-3 contrib module) | ns-3 |
 | `campaign`, `change_plan` | campaign (plan, cell key and reuse are agnostic; image build and dispatch use `ns3-dev`, `ns3-build-contrib`) | ns-3 |
