@@ -205,6 +205,43 @@ def _rejoin_time():
         expect(rc == 0 and "median 21 s, max 21 s" in out, "rejoin-time", out)
 
 
+@case("a run that stops early, or has a hole, fails instead of passing unjudged")
+def _coverage():
+    with tempfile.TemporaryDirectory() as d:
+        flows = scene(d)
+        res = os.path.join(d, "r.txt")
+        series(res, lambda t: 10, honest_rx)
+        with open(res) as f:
+            lines = f.readlines()
+        for kept, want in (
+            (lines[:650], "samples stop at 650 s of 900 s"),
+            (lines[:200] + lines[400:], "no sample from 200 to 401 s"),
+            (lines[299::300], "too few samples"),
+        ):
+            with open(res, "w") as f:
+                f.writelines(kept)
+            rc, out = run_check(flows, res, strict=True)
+            expect(rc == 1 and want in out, "coverage", (want, out))
+        with open(res, "w") as f:
+            f.writelines(lines[:-1])  # the last interval may be missing
+        rc, out = run_check(flows, res, strict=True)
+        expect(rc == 0, "last-interval", out)
+
+
+@case("an arm named by --proto with no samples fails, beside one that passes")
+def _missing_arm():
+    with tempfile.TemporaryDirectory() as d:
+        flows = scene(d)
+        res = os.path.join(d, "r.txt")
+        series(res, lambda t: 10, honest_rx)
+        for protos, want in ((["olsr"], 0), (["aodv"], 1), (["olsr", "aodv"], 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = ps.check(flows, res, protos, True)
+            expect(rc == want, "missing-arm", (protos, out.getvalue()))
+            expect(("aodv: FAIL" in out.getvalue()) == bool(want), "named", out.getvalue())
+
+
 def main():
     for name, fn in CASES:
         fn()

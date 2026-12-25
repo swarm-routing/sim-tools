@@ -107,7 +107,7 @@ the checkout's `scenarios/partition-merge/fixtures`, absolute), then judge it:
 ```bash
 cd /opt/ns-3 && ./ns3 run "routing-compare --mobility=trace --traceFile=$F/partition.ns2 --flowsFile=$F/partition.flows --areaX=2000 --areaY=300 --range=300 --time=900 --runs=2 --protocols=aodv,olsr" > partition-merge-arm.txt
 ns3-scenario-check results partition-merge-arm.txt \
-  --anchors scenarios/partition-merge/anchors.toml --anchor partition-merge-arm --anchor-arms aodv,olsr
+  --anchors "$F/../anchors.toml" --anchor partition-merge-arm --anchor-arms aodv,olsr
 ```
 
 ## 6. Read the split and the merge
@@ -127,6 +127,9 @@ python3 -m ns3_tool.partition_scene check scenarios/partition-merge/fixtures/par
   bridges have withdrawn: the scene is broken, not the protocol.
 - **The rejoin.** It prints the time from each merge to each crossing flow's
   first delivery. With `--strict` it FAILs when one takes over 60 s.
+
+A run whose samples do not cover the whole 900 s, or an arm named with
+`--proto` that has none, FAILs as well.
 
 Measured on ns-3.49 (900 s, seeds 1 and 2, `ns3-dev:latest-optimized`):
 

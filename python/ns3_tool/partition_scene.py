@@ -36,10 +36,14 @@ off or storms (AntHocNet #20, #45).
   delivery after it. With --strict, FAIL when a crossing flow does not
   deliver within REJOIN_MAX_S of a merge.
 
+A run whose samples do not cover the whole scene, and an arm named by --proto
+with no samples, FAIL too: neither was judged.
+
 Exit status 1 on any FAIL.
 """
 
 import argparse
+import itertools
 import os
 import random
 import re
@@ -196,16 +200,37 @@ def rate(samples, t0, t1):
     return (inside[-1][1] - inside[0][1]) / (inside[-1][0] - inside[0][0])
 
 
+def uncovered(samples, end):
+    """Why the samples do not cover [0, end], or None. The harness samples every
+    --seriesEvery seconds, so one interval may be missing at either edge."""
+    times = [0.0] + [s[0] for s in samples]
+    step = min((b - a for a, b in itertools.pairwise(times[1:])), default=times[-1])
+    if times[-1] < end - step - 1e-6:
+        return f"samples stop at {times[-1]:g} s of {end:g} s"
+    for a, b in itertools.pairwise(times):
+        if b - a > 1.5 * step:
+            return f"no sample from {a:g} to {b:g} s"
+    return None
+
+
 def check(flows_path, results_path, protos, strict):
     ph, cross = read_scene(flows_path)
     runs = read_series(results_path)
     if not runs:
         sys.exit(f"{results_path}: no '# series' lines (run with --diag --seriesEvery=1)")
     fails = 0
+    for proto in sorted(set(protos) - {p for p, _seed in runs}):
+        fails += 1
+        print(f"{proto}: FAIL no '# series' lines for this arm in {results_path}")
     for (proto, seed), s in sorted(runs.items()):
         if protos and proto not in protos:
             continue
         s.sort()
+        gap = uncovered(s, ph[-1][2])
+        if gap:
+            fails += 1
+            print(f"{proto} seed={seed}: FAIL {gap}; no phase is judged")
+            continue
         out = []
         for name, t0, t1 in ph:
             if name != "split":
@@ -214,6 +239,8 @@ def check(flows_path, results_path, protos, strict):
             mid = (a0 + t1) / 2
             r1, r2 = rate(s, a0, mid), rate(s, mid, t1)
             if r1 is None or r2 is None:
+                fails += 1
+                out.append(f"split@{t0:g}: FAIL too few samples to judge (use --seriesEvery=1)")
                 continue
             grow = r2 > RATE_GROWTH_MAX * r1 + 1.0
             fails += grow
