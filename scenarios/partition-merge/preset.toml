@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The partition-merge family: two teams of nodes out of radio range of each
+# other, joined by a chain of bridge nodes that withdraws and comes back, so
+# the field alternates merged and split phases. No routing-compare preset: the
+# cell passes every value on the harness's defaults (scenario = ""). Values and
+# sources adapted from swarm-routing/AntHocNet
+# docs/benchmarks/scenarios/partition-merge.md and
+# tools/bench/partition_scene.py (GPL-2.0-only docs, MIT OR GPL-2.0-only
+# script; AntHocNet #62). The scene is fixtures/, written by
+# `python3 -m ns3_tool.partition_scene gen --out scenarios/partition-merge/fixtures --seed 1`
+# (python/tests/test_partition_scene.py holds them equal). Format: scenarios/README.md.
+schema = 1
+family = "partition-merge"
+title = "Partition and merge: two teams joined by a bridge that comes and goes"
+scenario = ""
+page = "docs/families/partition-merge.md"
+fixtures = ["fixtures/partition.ns2", "fixtures/partition.flows"]
+
+[values.traceFile]
+value = "fixtures/partition.ns2"
+kind = "chosen"
+source = "the scene of scene seed 1 (partition_scene gen --seed 1), committed so every cell replays the same motion; one scene seed is a disclosed threat. Two 20-node teams, random waypoint in their own 600 x 300 m boxes at 1 to 5 m/s, pauses 0 to 30 s; three bridges that leave the gap's chain at 20 m/s every 150 s (AntHocNet docs/benchmarks/scenarios/partition-merge.md)"
+
+[values.flowsFile]
+value = "fixtures/partition.flows"
+kind = "chosen"
+source = "the flows of the same scene: 3 inside team A, 2 inside team B, 3 from A to B and 2 from B to A, each to its own destination, so half the flows lose theirs while the field is split"
+
+[values.nNodes]
+value = 43
+kind = "chosen"
+source = "the trace's node count (the harness takes it from --traceFile): two teams of 20 and 3 bridges, the fewest that chain an 800 m gap at 240 m spacing"
+
+[values.areaX]
+value = 2000
+kind = "chosen"
+source = "two 600 m boxes and the 800 m gap between them, more than twice the 300 m range, so no link crosses it without the bridges. The trace places the nodes: --areaX only records the field in ##CONFIG## (OLSR seed 1 prints the same row without it)"
+
+[values.areaY]
+value = 300
+kind = "chosen"
+source = "the boxes' height, one radio range; as areaX, the trace places the nodes"
+
+[values.areaZ]
+value = 0
+kind = "harness"
+source = "routing-compare's default: a planar field"
+
+[values.time]
+value = 900
+kind = "chosen"
+source = "six phases of 150 s, merged first: three merged, three split. The scene's tracks run to 900 s, the corpus's horizon"
+
+[values.range]
+value = 300
+kind = "chosen"
+source = "a hard 300 m disk, so the split is exact: withdrawn, the bridges stand 400 m from either box; merged, they stand 240 m apart and 120 m and 200 m from the boxes"
+
+[values.propagation]
+value = "range"
+kind = "harness"
+source = "routing-compare's default: with range > 0, the disk channel (RangePropagationLossModel)"
+
+[values.mobility]
+value = "trace"
+kind = "chosen"
+source = "replay --traceFile: the partition is scripted, not left to chance as it is under random waypoint"
+
+[values.flows]
+value = 10
+kind = "chosen"
+source = "the flows file's count (the harness takes it from --flowsFile): five stay in a team, five cross the gap; each CBR at 4 x 64 B/s (2048 bit/s), starting in [0, 10] s"
+
+[values.transport]
+value = "udp"
+kind = "harness"
+source = "routing-compare's default: CBR over UDP"
+
+[values.runs]
+value = 1
+kind = "harness"
+source = "routing-compare's default; a comparison passes --runs=20 or more (golden rule 6)"
+
+[fixed.inert]
+value = "speed 5, speedMin 1, pause 1, cbrBps 8000, start window 5 s"
+kind = "harness"
+source = "routing-compare's defaults, printed in ##CONFIG## but inert here: the trace moves the nodes, and the flows file sets each flow's rate and start"
+
+[fixed.radio]
+value = "802.11b DSSS, constant 2 Mbit/s"
+kind = "harness"
+source = "the corpus's radio (--standard=80211b --rateManager=constant2, the defaults): a family changes the scenario, not the stack (AntHocNet ADR-0019)"
+
+[cells.partition-merge]
+class = "stress: a field that splits and re-joins"
+flags = { traceFile = "fixtures/partition.ns2", flowsFile = "fixtures/partition.flows", mobility = "trace", areaX = 2000, areaY = 300, range = 300, time = 900 }

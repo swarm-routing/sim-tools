@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The partition-merge family's preflight: per cell, the ns3-scenario-check
+# preflight knobs (equal to the values the cell resolves to; check-scenarios.py
+# checks it; the fixture paths are relative to this directory) and the verdict
+# line they give. Run it with
+#   ns3-scenario-check preflight --family partition-merge --cell partition-merge
+# Format: scenarios/README.md.
+schema = 1
+family = "partition-merge"
+
+[cells.partition-merge]
+knobs = { nodes = 43, areaX = 2000, areaY = 300, range = 300, time = 900, flows = 10, mobility = "trace", traceFile = "fixtures/partition.ns2", flowsFile = "fixtures/partition.flows" }
+verdict = "WARN (0 fail, 3 warn)"
+why = "the trace WARN (the degree and lifetime rules read --speed/--pause, not the trace), the trace-is-not-rwp WARN (a family of its own, validated by its anchor) and the path-diversity WARN (pathWindowS over the nominal ~7.5 s link lifetime). The mean degree ~12.6 is the whole field's; inside a team's 600 x 300 m box it is higher, and in the gap it is the scripted chain"
