@@ -59,6 +59,15 @@ depending only on what ran or allocated before it in the process.
    `a150de8f`. So on this
    topology DSDV's results do not depend on the heap; that no topology makes
    them depend on it is not shown.
+6. 2026-12-25, while moving `isl-grid` here (swarm-routing/sim-tools#5):
+   AntHocNet's own, unmodified harness, prebuilt in its published ns-3.48
+   image (`anthocnet-dev@sha256:a6d9a00f…`), on one 4×4 torus cell with a link
+   break, seeds 1 and 2. Five orders of `--protocols` gave four different
+   pairs of `aodv` rows, and the same order twice gave identical ones
+   ([rows and command](https://github.com/swarm-routing/sim-tools/issues/239#issuecomment-8069690155)).
+   AntHocNet's committed ns-3.42 files disagree among themselves in the same
+   way. So no harness can be held to a committed stock `aodv` satellite row,
+   and swarm-routing/sim-tools#5's byte-for-byte criterion leaves them out.
 
 ## Reproduction
 
@@ -401,6 +410,7 @@ merge request could fix.
 | 2026-11-16 | registered as NS3-002, RCAPA ticket swarm-routing/ns3-tools#239; `ArmIsolationTest` still reports `DIFFERS` on ns-3-dev `master` `8ec9b4a1` and on 3.49, 3/3 each ([comment](https://github.com/swarm-routing/ns3-tools/issues/206#issuecomment-6904893072)) |
 | 2026-11-19 | reported upstream as [nsnam/ns-3-dev#1409](https://gitlab.com/nsnam/ns-3-dev/-/work_items/1409) |
 | 2026-11-22 | the volunteer's DSDV review on [nsnam/ns-3-dev#1409](https://gitlab.com/nsnam/ns-3-dev/-/work_items/1409): DSDV's `NotifyRemoveAddress()` creates an unbound socket (answered in swarm-routing/ns3-upstream-report#74); swarm-routing/ns3-tools#301: DSDV's send order moves with the heap, its rows do not (`dsdv-ring`, `matches` 3/3 on ns-3.49 and `master` `a150de8f`) |
+| 2026-12-25 | swarm-routing/sim-tools#5: AntHocNet's unmodified `isl-grid` gives four different pairs of `aodv` rows for five arm orders on ns-3.48; the committed stock `aodv` satellite rows leave the byte-for-byte criterion ([comment](https://github.com/swarm-routing/sim-tools/issues/239#issuecomment-8069690155)) |
 
 ## Links
 
