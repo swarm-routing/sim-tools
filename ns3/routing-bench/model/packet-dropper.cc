@@ -58,11 +58,17 @@ private:
     // WifiNetDevice::ForwardUp's PACKET_OTHERHOST. A mesh MAC has discarded
     // such frames itself, and its `to` is the mesh destination, not the
     // receiver of this hop, so it says nothing here.
-    bool Overheard(Mac48Address from, Mac48Address to) const {
+    bool Overheard([[maybe_unused]] Mac48Address from, Mac48Address to) const {
         Ptr<WifiMac> mac = m_dev->GetMac();
-        return mac->GetTypeOfStation() != MESH && !to.IsGroup() &&
-               to != Mac48Address::ConvertFrom(m_dev->GetAddress()) &&
-               to != mac->GetLocalAddress(from);
+        if (mac->GetTypeOfStation() == MESH || to.IsGroup() ||
+            to == Mac48Address::ConvertFrom(m_dev->GetAddress())) {
+            return false;
+        }
+#if defined(ROUTING_BENCH_NS3_MINOR) && ROUTING_BENCH_NS3_MINOR < 38
+        return true;  // one address per device: no link addresses before ns-3.38
+#else
+        return to != mac->GetLocalAddress(from);
+#endif
     }
 
     // The IPv4 packet of a data packet this node is asked to forward, counted;
