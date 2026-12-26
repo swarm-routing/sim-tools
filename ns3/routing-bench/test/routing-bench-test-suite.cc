@@ -2124,6 +2124,13 @@ private:
             {"--rows=1", "--cols=2", "--torus=0", "--flows=1", "--time=30",      // 13
              "--breakLink=0,0,0,1", "--breakAt=15", "--protocols=olsr"},
             with({"--removeLinks=0,0,0,1", "--protocols=olsr", "--csv"}),        // 14
+            // The 1x6 chain cut after its first node: 0->5 and 5->0 end there.
+            {"--rows=1", "--cols=6", "--torus=0", "--flows=6", "--time=60",      // 15
+             "--breakLink=0,0,0,1", "--breakAt=40", "--protocols=olsr"},
+            {"--rows=4", "--cols=4", "--flows=0", "--time=20", "--corridorLoad=1Mbps",  // 16
+             "--corridorLoadAt=15", "--removeLinks=0,0,0,1", "--protocols=sat-probe"},
+            with({"--breakLink=0,0,0,1.5", "--breakAt=10", "--protocols=olsr"}),  // 17
+            with({"--removeLinks=0,0,0,1x", "--protocols=olsr"}),                 // 18
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunIslGrid, "isl-grid");
@@ -2161,7 +2168,7 @@ private:
 
         // The scripted break: the grid finds another way round, and with no
         // other way nothing arrives after it.
-        for (std::size_t i = 12; i < 15; ++i) {
+        for (std::size_t i = 12; i < 16; ++i) {
             NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
                                   "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
         }
@@ -2173,18 +2180,31 @@ private:
             MarkerLines(res[13].output, "# failcell olsr seed=1 breakAt=15.0000 ");
         NS_TEST_ASSERT_MSG_NE(split.find("tReconverge=nan"), std::string::npos,
                               "the only link is cut, so nothing arrives: " << split);
+        // Flows that never recover are counted, not dropped from the line.
+        NS_TEST_ASSERT_MSG_EQ(cut.find("unrecovered"), std::string::npos,
+                              "every flow came back: " << cut);
+        NS_TEST_ASSERT_MSG_NE(split.find(" unrecovered=1\n"), std::string::npos, split);
+        const std::string chain =
+            MarkerLines(res[15].output, "# failcell olsr seed=1 breakAt=40.0000 ");
+        NS_TEST_ASSERT_MSG_EQ(chain.find("tReconverge=nan"), std::string::npos,
+                              "the flows past the cut go on: " << chain);
+        NS_TEST_ASSERT_MSG_NE(chain.find(" unrecovered=2\n"), std::string::npos,
+                              "the first node's two flows end: " << chain);
         // --removeLinks builds one link less, and --csv says so.
         NS_TEST_ASSERT_MSG_NE(res[14].output.find("\nolsr,2,3,3,9,17,5.0,2,"), std::string::npos,
                               "the CSV row of a 3x3 torus without one link; got\n"
                                   << res[14].output);
 
-        const std::array<std::pair<std::size_t, const char*>, 6> refused{{
+        const std::array<std::pair<std::size_t, const char*>, 9> refused{{
             {6, "unknown protocol 'no-such-arm'"},
             {7, "'hwmp' brings its own wireless devices"},
             {8, "dsdv cannot run on this ISL topology"},
             {9, "livelock: arm 'zero-time-storm'"},
             {10, "--breakLink names no built ISL"},
             {11, "--removeLinks names no built ISL"},
+            {16, "--removeLinks cuts a --corridorLoad corridor"},
+            {17, "--breakLink expects r1,c1,r2,c2"},
+            {18, "--removeLinks expects r1,c1,r2,c2"},
         }};
         for (const auto& [i, reason] : refused) {
             NS_TEST_ASSERT_MSG_NE(res[i].status, 0, "run " << i << " fails");

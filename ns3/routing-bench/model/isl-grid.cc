@@ -118,7 +118,9 @@ bool g_diag = false;
 // 64 B / 4096 bps) and the maximum is dominated by the slowest genuinely
 // re-routed flow. If no flow crossed the broken ISL, the number degenerates to
 // about that gap — read it as an upper bound on re-convergence, meaningful
-// only when it clearly exceeds the inter-packet gap.
+// only when it clearly exceeds the inter-packet gap. A flow with no delivery
+// after the break has no such time and is outside the maximum: the line then
+// ends in ` unrecovered=<flows>`, absent when every flow recovered.
 double g_breakAt = 0.0;                  // s; 0 = no scripted break this run
 double g_tDetect = -1.0;                 // s after the break; -1 = never fired
 std::set<uint32_t> g_breakPeerAddrs;     // every Ipv4 address of both endpoints
@@ -255,6 +257,21 @@ struct Result {
 
 /// Grid index -> node index. Row = orbital plane, column = position in plane.
 inline uint32_t Idx(uint32_t r, uint32_t c, const Params& P) { return r * P.cols + c; }
+
+/// The four integers of an ISL written `r1,c1,r2,c2`; empty when `text` is
+/// anything else, a partly numeric field such as `1.5` included.
+std::vector<uint32_t> ParseIsl(const std::string& text) {
+    std::vector<uint32_t> rc;
+    std::stringstream in(text);
+    std::string tok;
+    while (std::getline(in, tok, ',')) {
+        std::stringstream ts(tok);
+        uint32_t v = 0;
+        if (!(ts >> v) || !(ts >> std::ws).eof()) return {};
+        rc.push_back(v);
+    }
+    return rc.size() == 4 ? rc : std::vector<uint32_t>{};
+}
 
 /// Links laid along one axis of length n: none for a single element, a ring
 /// (n links) when the torus wraps it, a path (n-1) otherwise. An axis of
@@ -864,18 +881,8 @@ int ns3::bench::RunIslGrid(int argc, char* argv[]) {
         NS_ABORT_MSG_IF(breakLink.empty() || breakAt <= 0.0,
                         "--breakLink and --breakAt must be given together");
         NS_ABORT_MSG_IF(breakAt >= simTime, "--breakAt is past --time");
-        std::vector<uint32_t> rc;
-        std::stringstream bs(breakLink);
-        std::string tok;
-        while (std::getline(bs, tok, ',')) {
-            std::stringstream ts(tok);
-            uint32_t v = 0;
-            NS_ABORT_MSG_IF(!(ts >> v),
-                            "--breakLink expects r1,c1,r2,c2, got '" << breakLink << "'");
-            rc.push_back(v);
-        }
-        NS_ABORT_MSG_IF(rc.size() != 4,
-                        "--breakLink expects r1,c1,r2,c2, got '" << breakLink << "'");
+        const std::vector<uint32_t> rc = ParseIsl(breakLink);
+        NS_ABORT_MSG_IF(rc.empty(), "--breakLink expects r1,c1,r2,c2, got '" << breakLink << "'");
         NS_ABORT_MSG_IF(rc[0] >= rows || rc[2] >= rows || rc[1] >= cols || rc[3] >= cols,
                         "--breakLink endpoint outside the " << rows << "x" << cols << " grid");
         P.breakA = Idx(rc[0], rc[1], P);
@@ -897,17 +904,8 @@ int ns3::bench::RunIslGrid(int argc, char* argv[]) {
         std::stringstream rs(removeLinks);
         std::string quad;
         while (std::getline(rs, quad, ';')) {
-            std::vector<uint32_t> rc;
-            std::stringstream qs(quad);
-            std::string tok;
-            while (std::getline(qs, tok, ',')) {
-                std::stringstream ts(tok);
-                uint32_t v = 0;
-                NS_ABORT_MSG_IF(!(ts >> v),
-                                "--removeLinks expects r1,c1,r2,c2[;...], got '" << quad << "'");
-                rc.push_back(v);
-            }
-            NS_ABORT_MSG_IF(rc.size() != 4,
+            const std::vector<uint32_t> rc = ParseIsl(quad);
+            NS_ABORT_MSG_IF(rc.empty(),
                             "--removeLinks expects r1,c1,r2,c2[;...], got '" << quad << "'");
             NS_ABORT_MSG_IF(rc[0] >= rows || rc[2] >= rows || rc[1] >= cols || rc[3] >= cols,
                             "--removeLinks endpoint outside the " << rows << "x" << cols
@@ -923,6 +921,9 @@ int ns3::bench::RunIslGrid(int argc, char* argv[]) {
                                                    << ") are not adjacent on this grid");
             NS_ABORT_MSG_IF(std::find(P.removed.begin(), P.removed.end(), key) != P.removed.end(),
                             "--removeLinks removes the ISL '" << quad << "' twice");
+            // Both corridors of --corridorLoad run along row 0, end to end.
+            NS_ABORT_MSG_IF(!corridorLoad.empty() && rc[0] == 0 && rc[2] == 0,
+                            "--removeLinks cuts a --corridorLoad corridor: '" << quad << "'");
             P.removed.push_back(key);
         }
         // Connectivity of the remainder, checked once up front: BFS over the
@@ -1019,8 +1020,12 @@ int ns3::bench::RunIslGrid(int argc, char* argv[]) {
             // no delivery after the break).
             if (P.breakAt > 0.0) {
                 double tReconv = -1.0;
+                uint32_t unrecovered = 0;
                 for (double t : g_flowFirstRxAfter) {
-                    if (t >= 0.0) tReconv = std::max(tReconv, t - P.breakAt);
+                    if (t >= 0.0)
+                        tReconv = std::max(tReconv, t - P.breakAt);
+                    else
+                        ++unrecovered;
                 }
                 std::cout << std::fixed << std::setprecision(4) << "# failcell " << list[i]
                           << " seed=" << s << " breakAt=" << P.breakAt << " tDetect=";
@@ -1033,6 +1038,7 @@ int ns3::bench::RunIslGrid(int argc, char* argv[]) {
                     std::cout << tReconv;
                 else
                     std::cout << "nan";
+                if (unrecovered) std::cout << " unrecovered=" << unrecovered;
                 std::cout << std::endl;
             }
             // #216 cell 1: the corridor split (counted from loadStart onward)

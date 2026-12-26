@@ -16,7 +16,8 @@ description of what the harness prints and which lines are results.
 The satellite harness `isl-grid` (#5) prints a `##RUN##` line of its own shape,
 the one AntHocNet's committed `sat-*` cells have
 (`##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`), and none of
-the other lines below: see
+the other lines below, except the `##CONFIG## attr` line an arm writes for
+itself (`Arm::EmitConfig()`: the stock `aodv` arm's, from ns-3.49): see
 [`ns3/routing-bench/README.md`](../ns3/routing-bench/README.md)
 "Inter-satellite links".
 

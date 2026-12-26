@@ -188,7 +188,9 @@ two equal corridors loaded (`--corridorLoad`).
 
 Its output is AntHocNet's, byte for byte, so the committed `sat-*` cells stay
 comparable, except the stock `aodv` rows (below): `##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`
-and the `# failcell`, `# corridor`, `# pher` and `# diag` lines. It has no
+and the `# failcell`, `# corridor`, `# pher` and `# diag` lines. One field is
+new: a `# failcell` line ends in ` unrecovered=<flows>` when some flows had no
+delivery after the break, which its `tReconverge` leaves out. It has no
 `##PROV##`, `##PERF##` or `##DROPID##` line of its own.
 
 What an arm needs to run here, beyond `routing-compare`:
