@@ -131,8 +131,9 @@ python3 -m ns3_tool.partition_scene check scenarios/partition-merge/fixtures/par
 
 A run whose samples do not cover the 900 s, or an arm named with `--proto`
 that has none, FAILs as well. So does an arm with samples for fewer seeds than
-`--runs`, the count the run was given: an interrupted batch leaves that. One sampling interval may be missing at the end:
-a run sampled every second passes with its last sample at 899 s.
+`--runs`, the count the run was given: an interrupted batch leaves that. One
+sampling interval may be missing at the end: a run sampled every second passes
+with its last sample at 899 s.
 
 Measured on ns-3.49 (900 s, seeds 1 and 2, `ns3-dev:latest-optimized`):
 
