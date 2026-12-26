@@ -1349,7 +1349,7 @@ void SaginAnchor(const Params& P) {
 /// (RunContext::maxInterfaces): a satellite's ISLs and the access segments it
 /// ever joins, a station's HAPS links, a HAPS's station, ring and access links.
 uint32_t MaxInterfaces(const Geometry& geo, const Params& P) {
-    std::vector<uint32_t> sats(P.planes * P.sats, 0);
+    std::vector<uint32_t> sats(std::size_t{P.planes} * P.sats, 0);
     for (const auto& [a, b] : geo.isls.links) {
         ++sats[a];
         ++sats[b];
@@ -1435,7 +1435,10 @@ int ns3::bench::RunLeoWalker(int argc, char* argv[]) {
     cmd.AddValue("hapsAltitude", "AntHocNet#581: HAPS altitude (km, --sagin)", P.hapsAltKm);
     cmd.AddValue("hapsRing", "AntHocNet#581: HAPS ring radius around each city (km, --sagin)",
                  P.hapsRingKm);
-    cmd.AddValue("csv", "machine-readable rows", P.csv);
+    cmd.AddValue("csv",
+                 "Accepted for AntHocNet's committed command lines and ignored: the ##RUN## "
+                 "lines are the machine-readable rows, always printed",
+                 P.csv);
     cmd.AddValue("isolateArms",
                  "Run each arm in its own process, so an arm's rows do not depend on the arms "
                  "listed before it (NS3-002); 0 = all arms in one process",
@@ -1466,6 +1469,16 @@ int ns3::bench::RunLeoWalker(int argc, char* argv[]) {
     } else {
         NS_ABORT_MSG_IF(P.pairs != "default", "--pairs must be 'default' or 'hypatia'");
     }
+    // The addresses RunOne gives out, in 64 bits so that no product wraps. An
+    // access segment is a /16, 10.200 to 10.255; below them each satellite has
+    // two ISLs and each HAPS at most two links, a /30 each.
+    constexpr uint64_t kFirstAccess = 200, kMaxAccess = 256 - kFirstAccess;
+    const uint64_t nAccess = uint64_t{P.sagin ? P.haps : 1} * g_cities.size();
+    NS_ABORT_MSG_IF(nAccess > kMaxAccess, "--haps: " << nAccess << " access segments, but only "
+                                                     << kMaxAccess << " have addresses");
+    constexpr uint64_t kMaxSats = ((kFirstAccess << 16) / 4 - 2 * kMaxAccess) / 2;
+    NS_ABORT_MSG_IF(uint64_t{P.planes} * P.sats > kMaxSats,
+                    "--planes x --sats: at most " << kMaxSats << " satellites have ISL addresses");
 
     const Geometry geo = ProbeShell(P);
     const std::vector<std::string> protos = SplitArms(P.protocols);

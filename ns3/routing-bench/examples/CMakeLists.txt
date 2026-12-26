@@ -55,15 +55,23 @@ configure_file(${rb_generated}.in ${rb_generated} COPYONLY)
 set(rb_programs routing-compare anthocnet-compare)
 # The satellite harnesses (sim-tools#5) came from AntHocNet, whose releases
 # before that still build programs of these names: two targets of one name stop
-# the ns-3 configure, so a module that ships its own keeps it and ours is
-# skipped. leo-walker needs ns-3's LEO mobility model (ns-3.48).
+# the ns-3 configure, so an enabled module that ships its own keeps it and ours
+# is skipped. leo-walker needs ns-3's LEO mobility model (ns-3.48).
 set(rb_satellite isl-grid)
 if(EXISTS ${PROJECT_SOURCE_DIR}/src/mobility/model/leo-circular-orbit-mobility-model.h)
   list(APPEND rb_satellite leo-walker)
 endif()
 foreach(rb_prog ${rb_satellite})
-  file(GLOB rb_own ${PROJECT_SOURCE_DIR}/contrib/*/examples/${rb_prog}.cc)
-  list(FILTER rb_own EXCLUDE REGEX "/contrib/routing-bench/")
+  set(rb_own)
+  file(GLOB rb_files ${PROJECT_SOURCE_DIR}/contrib/*/examples/${rb_prog}.cc)
+  foreach(f ${rb_files})
+    get_filename_component(rb_dir ${f} DIRECTORY)
+    get_filename_component(rb_dir ${rb_dir} DIRECTORY)
+    get_filename_component(rb_mod ${rb_dir} NAME)
+    if(NOT rb_mod STREQUAL "routing-bench" AND rb_mod IN_LIST ns3-all-enabled-modules)
+      list(APPEND rb_own ${f})
+    endif()
+  endforeach()
   if(rb_own)
     message(STATUS "routing-bench: ${rb_prog} skipped, another module builds it: ${rb_own}")
   else()

@@ -120,7 +120,9 @@ the standard library, authenticated by `GH_TOKEN`, else `GITHUB_TOKEN`
 `python/ns3_tool/campaign.py`. Once `collect` has recorded `##PERF##`
 samples, `plan` also prints the estimated runner-minutes and elapsed time per
 arm and in total, and `dispatch --budget-minutes N` refuses a larger estimate
-(`--yes-over-budget` to override; #95). Profiling one cell (perf, heaptrack,
+(`--yes-over-budget` to override; #95). A change-test plan takes the same
+`budget_minutes` key and flags, but its `collect` records no samples: seed the
+store with `cost.py seed DIR --append` first (#543). Profiling one cell (perf, heaptrack,
 massif) is [profiling.md](profiling.md).
 
 ## Docker and dev containers
@@ -178,6 +180,17 @@ Here `release.yml` is dispatched with `dry-run`, then `bump`; merging the
 bot's `chore(release): bump version A to B` PR tags and publishes, with no
 approval step (the `release` environment is ungated). A release ships the
 `routing-bench` tarball and the `ns3-tool` wheel and sdist (`make dist`).
+
+**The GitHub release is out but the version is not on PyPI** (the run failed
+after publishing the release, which is immutable, so "Re-run all jobs" fails
+on it): dispatch `release.yml` on `main` with mode `pypi` and `tag` `vX.Y.Z`
+(v1.1.3 or later: the older ones are on PyPI as `ns3-tools`).
+It downloads the wheel and sdist from that release, checks them against its
+`SHA256SUMS` and their signed provenance, and publishes those same files to
+PyPI; it builds nothing, and a file already on PyPI is skipped. No other
+release job runs in this mode, so the image, the vcpkg port, Zenodo and the
+`tool-release` dispatch, if the failed run missed them too, are recovered
+separately. Like any publish, it is dispatched on the maintainer's request only.
 
 ## Troubleshooting
 

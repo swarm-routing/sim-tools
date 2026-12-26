@@ -26,7 +26,10 @@
  *    IP (aodv, olsr, dsdv, ...) and for one that relays at layer 2 (hwmp's
  *    802.11s mesh points: the HWMP plugin has stripped the mesh header by
  *    then, and the frame is not yet handed to the mesh point);
- *  - an attacker's own flows (source or sink) are not dropped.
+ *  - an attacker's own flows (source or sink) are not dropped;
+ *  - a frame addressed to another node, which an arm that receives
+ *    promiscuously overhears, is not a packet to forward: it is neither
+ *    counted nor dropped, and the arm still hears it (NST-004).
  *
  * Determinism. A blackhole draws nothing. A grayhole draws one uniform per
  * packet it is asked to forward, from one stream pinned at a fixed index of
