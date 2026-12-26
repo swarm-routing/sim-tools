@@ -20,7 +20,7 @@ off or storms (AntHocNet #20, #45).
         DIR/partition.ns2    ns-2 movement trace (routing-compare --mobility=trace)
         DIR/partition.flows  flows (--flowsFile); its '#' header records the
                              phases and which flows cross, for `check`
-    python3 -m ns3_tool.partition_scene check FLOWS RESULTS [--proto ARM] [--strict]
+    python3 -m ns3_tool.partition_scene check FLOWS RESULTS [--proto ARM] [--runs N] [--strict]
 
 `check` reads the `# series` lines of a run made with `--diag
 --seriesEvery=1` and reports, per protocol and seed:
@@ -37,7 +37,8 @@ off or storms (AntHocNet #20, #45).
   deliver within REJOIN_MAX_S of a merge.
 
 A run whose samples do not cover the whole scene, and an arm named by --proto
-with no samples, FAIL too: neither was judged.
+with no samples, FAIL too: neither was judged. So does an arm with fewer than
+--runs seeds, as an interrupted batch leaves; without --runs it is not seen.
 
 Exit status 1 on any FAIL.
 """
@@ -213,7 +214,7 @@ def uncovered(samples, end):
     return None
 
 
-def check(flows_path, results_path, protos, strict):
+def check(flows_path, results_path, protos, strict, n_runs=0):
     ph, cross = read_scene(flows_path)
     runs = read_series(results_path)
     if not runs:
@@ -222,6 +223,11 @@ def check(flows_path, results_path, protos, strict):
     for proto in sorted(set(protos) - {p for p, _seed in runs}):
         fails += 1
         print(f"{proto}: FAIL no '# series' lines for this arm in {results_path}")
+    for proto in sorted({p for p, _seed in runs if not protos or p in protos}):
+        seeds = sum(p == proto for p, _seed in runs)
+        if seeds < n_runs:
+            fails += 1
+            print(f"{proto}: FAIL {seeds} of {n_runs} seeds have '# series' lines")
     for (proto, seed), s in sorted(runs.items()):
         if protos and proto not in protos:
             continue
@@ -307,6 +313,12 @@ def main(argv=None):
     c.add_argument("results")
     c.add_argument("--proto", action="append", default=[])
     c.add_argument(
+        "--runs",
+        type=int,
+        default=0,
+        help="the run's --runs: FAIL an arm with samples for fewer seeds",
+    )
+    c.add_argument(
         "--strict",
         action="store_true",
         help=f"also FAIL a crossing flow silent {REJOIN_MAX_S:g} s after a merge",
@@ -315,7 +327,7 @@ def main(argv=None):
     if a.cmd == "gen":
         gen(a.out, a.seed)
         return 0
-    return check(a.flows, a.results, a.proto, a.strict)
+    return check(a.flows, a.results, a.proto, a.strict, a.runs)
 
 
 if __name__ == "__main__":

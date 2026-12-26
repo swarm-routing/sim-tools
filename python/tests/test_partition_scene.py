@@ -242,6 +242,20 @@ def _missing_arm():
             expect(("aodv: FAIL" in out.getvalue()) == bool(want), "named", out.getvalue())
 
 
+@case("--runs fails an arm with fewer seeds, as an interrupted batch leaves")
+def _missing_seed():
+    with tempfile.TemporaryDirectory() as d:
+        flows = scene(d)
+        res = os.path.join(d, "r.txt")
+        series(res, lambda t: 10, honest_rx)  # one seed
+        for argv, want in (([], 0), (["--runs", "1"], 0), (["--runs", "2"], 1)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = ps.main(["check", flows, res, *argv])
+            expect(rc == want, "missing-seed", (argv, out.getvalue()))
+            expect(("1 of 2 seeds" in out.getvalue()) == bool(want), "seeds", out.getvalue())
+
+
 def main():
     for name, fn in CASES:
         fn()
