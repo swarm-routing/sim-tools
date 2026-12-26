@@ -205,6 +205,9 @@ What an arm needs to run here, beyond `routing-compare`:
 - **`Arm::NextHopScores()`** (optional) gives the `# pher` lines of the corridor
   cell; an arm without it prints none.
 
+[`docs/satellite-anchors.md`](../../docs/satellite-anchors.md) derives the values
+this harness must give on simple grids, and CI checks them.
+
 **The committed stock `aodv` rows need not reproduce** (`##RUN## <seed> aodv` and
 the `aodv` averages of AntHocNet's `sat-base-*`, `sat-failcell-*`, `sat-seam-*`
 and `sat-corridor-*` cells). Stock AODV orders its interfaces by heap address
