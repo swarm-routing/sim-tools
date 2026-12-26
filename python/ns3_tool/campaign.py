@@ -120,9 +120,10 @@ may pin the base, `base = "<version>-optimized@sha256:<64 hex>"` (#457): a
 tag alone can move between plan and build. image-inputs then emits the digest
 as `base-digest`, which campaign-image.yml passes on to reusable-ns3-image.yml
 so the image is built FROM that digest (swarm-routing/.github#1152); it
-still refuses the run when the tag no longer resolves to it (before the
-build) or when the image's io.github.swarm-routing.ns3-dev.digest label, the
-digest it was built FROM, is another (after it); `collect` refuses a cell
+refuses the run when the pin is not a published ns3-dev image of that version
+(before the build; the rolling tag may have moved since, #552) or when the
+image's io.github.swarm-routing.ns3-dev.digest label, the digest it was built
+FROM, is another (after it); `collect` refuses a cell
 whose ##PROV## base names another digest. The
 manifest names that pushed tag (swarm-routing/benchmarks#17 accepts the
 suffix) and its digest, which is what pins it. Because a reused image may hold
