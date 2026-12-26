@@ -101,10 +101,11 @@ The cell passes with three WARNs (`verdict: WARN (0 fail, 3 warn)`):
 No arm that only forwards can pass about 75 %: the crossing flows have a path
 for half the run.
 
-Run the anchor cell into `partition-merge-arm.txt`, in the ns-3 tree (`F` is
-the checkout's `scenarios/partition-merge/fixtures`, absolute), then judge it:
+From the root of the checkout, run the anchor cell in the ns-3 tree into
+`partition-merge-arm.txt`, then judge it:
 
 ```bash
+F="$PWD/scenarios/partition-merge/fixtures"
 cd /opt/ns-3 && ./ns3 run "routing-compare --mobility=trace --traceFile=$F/partition.ns2 --flowsFile=$F/partition.flows --areaX=2000 --areaY=300 --range=300 --time=900 --runs=2 --protocols=aodv,olsr" > partition-merge-arm.txt
 ns3-scenario-check results partition-merge-arm.txt \
   --anchors "$F/../anchors.toml" --anchor partition-merge-arm --anchor-arms aodv,olsr
@@ -128,8 +129,9 @@ python3 -m ns3_tool.partition_scene check scenarios/partition-merge/fixtures/par
 - **The rejoin.** It prints the time from each merge to each crossing flow's
   first delivery. With `--strict` it FAILs when one takes over 60 s.
 
-A run whose samples do not cover the whole 900 s, or an arm named with
-`--proto` that has none, FAILs as well.
+A run whose samples do not cover the 900 s, or an arm named with `--proto`
+that has none, FAILs as well. One sampling interval may be missing at the end:
+a run sampled every second passes with its last sample at 899 s.
 
 Measured on ns-3.49 (900 s, seeds 1 and 2, `ns3-dev:latest-optimized`):
 
