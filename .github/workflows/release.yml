@@ -18,6 +18,10 @@ name: Release
 # with the harness built in (CONTRIBUTING "Images"), and the `pypi` job
 # publishes the Python distribution swarm-sim-tools (ns3-tools until v1.1.2) to PyPI (a dry run: TestPyPI)
 # by trusted publishing (#196).
+# Dispatch `pypi` with `tag` publishes the wheel and sdist of a release that is
+# already out, and nothing else: the recovery of a run that failed between the
+# GitHub release and PyPI (v1.3.0: the release is immutable, so "Re-run all
+# jobs" cannot get past it). It never builds.
 # A dry run also builds and tests AntHocNet, ns3-tools' main consumer, against
 # the commit (routing-bench staged from it, its suites, routing-bench's suite
 # through the bare test runner, #211), report-only (.github/downstream.txt,
@@ -26,9 +30,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run: bump, build, attest and verify on the runner only; bump: open the bump PR (merging it releases); release-notes: re-render the notes of the release `tag` from CHANGELOG.md; publish: release the merged bump commit `sha` that never released"
+        description: "dry-run: bump, build, attest and verify on the runner only; bump: open the bump PR (merging it releases); release-notes: re-render the notes of the release `tag` from CHANGELOG.md; publish: release the merged bump commit `sha` that never released; pypi: publish the wheel and sdist of the existing release `tag` to PyPI, nothing else"
         type: choice
-        options: [dry-run, bump, release-notes, publish]
+        options: [dry-run, bump, release-notes, publish, pypi]
         default: dry-run
       increment:
         description: "auto: Commitizen picks the bump from the commits; PATCH, MINOR or MAJOR force it (cz bump --increment; MAJOR for v1.0.0 and v2.0.0)"
@@ -36,7 +40,7 @@ on:
         options: [auto, PATCH, MINOR, MAJOR]   # a choice cannot be empty: auto is passed as ''
         default: auto
       tag:
-        description: "release-notes only: the existing release whose notes are re-rendered, vX.Y.Z (swarm-routing/.github#524)"
+        description: "release-notes and pypi only: the existing release, vX.Y.Z, whose notes are re-rendered (swarm-routing/.github#524) or whose wheel and sdist go to PyPI"
         type: string
         default: ''
       sha:
@@ -48,12 +52,30 @@ on:
 permissions:
   contents: read
 # One run per commit at a time, never cancelled (a later run must not replace
-# a merged bump's pending release).
+# a merged bump's pending release). Mode `pypi` queues apart from the releases.
 concurrency:
-  group: release-${{ github.sha }}
+  group: release-${{ github.sha }}${{ inputs.mode == 'pypi' && '-pypi' || '' }}
   cancel-in-progress: false
 jobs:
+  # Skipped in mode `pypi`, and with it `release` and every job that needs it:
+  # that job's own `if:` is the org's (release-gate), and the org workflow
+  # refuses a mode it does not know, which would fail the run.
+  # An ordinary push skips it too, so it costs no runner there.
+  not-pypi:
+    if: "${{ inputs.mode != 'pypi' && (github.event_name != 'push' || contains(toJSON(github.event.commits.*.message), 'chore(release): bump version ')) }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        timeout-minutes: 2
+        with:
+          egress-policy: audit
+      - run: echo "the release pipeline runs"
+
   release:
+    needs: not-pypi
 # org-sync:begin release-gate
     # Saves a runner on ordinary pushes; the workflow itself checks the PR.
     # Every commit of the push, never only its head: a merge queue batches the
@@ -62,7 +84,7 @@ jobs:
     if: "${{ github.event_name != 'push' || contains(toJSON(github.event.commits.*.message), 'chore(release): bump version ') }}"
 # org-sync:end release-gate
     permissions: { contents: write, pull-requests: write, id-token: write, attestations: write }
-    uses: swarm-routing/.github/.github/workflows/reusable-release.yml@9edaf97923a408b72e22d7ec658a8e5a7ed604af # main@2026-12-25
+    uses: swarm-routing/.github/.github/workflows/reusable-release.yml@644124bbcccb9dace75ca1d1188a1a603ce00495 # main@2026-12-26
     with:
       mode: ${{ inputs.mode }}   # empty on push: release
       increment: ${{ inputs.increment != 'auto' && inputs.increment || '' }}   # '' for auto and on push
@@ -84,7 +106,7 @@ jobs:
     needs: release
     if: ${{ needs.release.outputs.mode == 'release' }}
     permissions: { contents: read, packages: write, id-token: write, attestations: write }
-    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@9edaf97923a408b72e22d7ec658a8e5a7ed604af # main@2026-12-25
+    uses: swarm-routing/.github/.github/workflows/reusable-ns3-image.yml@644124bbcccb9dace75ca1d1188a1a603ce00495 # main@2026-12-26
     with:
       modules: routing-bench=ns3/routing-bench
       image: ns3-tools
@@ -135,6 +157,59 @@ jobs:
           # uploads the rest ("Re-run all jobs" recovers it)
           skip-existing: true
 
+  # Mode `pypi`: the wheel and sdist of the published release `tag`, as they
+  # are, to PyPI. The same workflow file and environment as `pypi`, which is
+  # what the trusted publisher names. Both files must match the release's
+  # SHA256SUMS and carry the org release workflow's provenance, signed from main.
+  pypi-recover:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'pypi' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read    # gh attestation verify
+      id-token: write   # the trusted-publishing token exchange
+    steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        timeout-minutes: 2
+        with:
+          egress-policy: audit
+      - name: The released wheel and sdist, verified
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          SIGNER: swarm-routing/.github/.github/workflows/reusable-release.yml
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::mode pypi runs on main; this run is on $GITHUB_REF"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::mode pypi needs tag: vX.Y.Z (got '$TAG')"; exit 1; }
+          ver="${TAG#v}"
+          files=("swarm_sim_tools-${ver}-py3-none-any.whl" "swarm_sim_tools-${ver}.tar.gz")
+          bundle="${GITHUB_REPOSITORY#*/}-${ver}.sigstore.json"
+          mkdir -p "$RUNNER_TEMP/rel" "$RUNNER_TEMP/pypi"
+          cd "$RUNNER_TEMP/rel"
+          for f in "${files[@]}" SHA256SUMS "$bundle"; do
+            curl -fsSLO --retry 3 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$f" \
+              || { echo "::error::$f is not an asset of the release $TAG"; exit 1; }
+          done
+          for f in "${files[@]}"; do
+            awk -v f="$f" '$2 == f' SHA256SUMS > one.sum
+            [ -s one.sum ] || { echo "::error::$f is not in the SHA256SUMS of $TAG"; exit 1; }
+            sha256sum --strict -c one.sum
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --bundle "$bundle" \
+              --signer-workflow "$SIGNER" --source-ref refs/heads/main
+            cp "$f" "$RUNNER_TEMP/pypi/"
+            echo "$f of $TAG: checksum and provenance verified" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Publish (PyPI)
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        timeout-minutes: 5
+        with:
+          packages-dir: ${{ runner.temp }}/pypi
+          skip-existing: true   # what is already on PyPI is left as it is
+
   # swarm-routing/benchmarks' release runs (its #24): a release here reruns the
   # global suite for every admitted protocol with routing-bench at the released
   # commit. The trigger is repository_dispatch `tool-release`
@@ -160,7 +235,7 @@ jobs:
         id: bot
         continue-on-error: true
         timeout-minutes: 2
-        uses: swarm-routing/.github/.github/actions/bot-token@9edaf97923a408b72e22d7ec658a8e5a7ed604af # main@2026-12-25
+        uses: swarm-routing/.github/.github/actions/bot-token@644124bbcccb9dace75ca1d1188a1a603ce00495 # main@2026-12-26
         with:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}

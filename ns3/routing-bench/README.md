@@ -190,7 +190,9 @@ two equal corridors loaded (`--corridorLoad`).
 
 Its output is AntHocNet's, byte for byte, so the committed `sat-*` cells stay
 comparable, except the stock `aodv` rows (below): `##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`
-and the `# failcell`, `# corridor`, `# pher` and `# diag` lines. It has no
+and the `# failcell`, `# corridor`, `# pher` and `# diag` lines. One field is
+new: a `# failcell` line ends in ` unrecovered=<flows>` when some flows had no
+delivery after the break, which its `tReconverge` leaves out. It has no
 `##PROV##`, `##PERF##` or `##DROPID##` line of its own.
 
 What an arm needs to run here, beyond `routing-compare`:
@@ -382,6 +384,10 @@ So, for every arm:
   (`hwmp`: the HWMP plugin has stripped the mesh header by then, and the frame
   has not reached the mesh point yet);
 - an attacker's own flows (as source or sink) are never dropped;
+- a frame addressed to another node, which an arm that receives promiscuously
+  overhears, is not a packet to forward: it is neither counted nor dropped, and
+  the arm still hears it (v1.3.0 counted and dropped it:
+  [NST-004](../../docs/rcapa/rcapa-attackers-drop-overheard-frames.md));
 - it acts on the node, not the trace, so it works on any mobility, a replayed
   `--mobility=trace` scene included (swarm-routing/.github#268's RT-7).
 
