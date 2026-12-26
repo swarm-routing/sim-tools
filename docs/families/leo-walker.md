@@ -117,6 +117,8 @@ enforces it on every PR.
   small shell 20 seeds take hours, and the Starlink cells are out of its reach.
 - **Stock `aodv` rows are not reproducible across builds** on nodes with several
   interfaces ([NS3-002](../ns3-bugs.md)).
+- **Leave `beeadhoc` out of a comparison for now.** It runs on these shells and delivers
+  nothing, and the cause is not known ([runs](https://github.com/swarm-routing/sim-tools/issues/5#issuecomment-8095881235)).
 - **`dsdv`, `hwmp` and planar geographic arms are refused**, with the reason.
 
 ## Provenance

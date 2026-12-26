@@ -96,6 +96,8 @@ hop count, delay, the wrap, determinism and control traffic, are derived in
   ([NS3-002](../ns3-bugs.md)). Compare it over seeds, never byte for byte.
 - **`dsdv` and `hwmp` are refused** on the grid, with the reason. `dsdv` runs on
   the single link of the anchor.
+- **Leave `beeadhoc` out of a comparison for now.** It runs on this grid and delivers
+  nothing, and the cause is not known ([runs](https://github.com/swarm-routing/sim-tools/issues/5#issuecomment-8095881235)).
 - **The first seconds count.** A protocol that has no route yet refuses sends,
   and those count as offered.
 
