@@ -13,6 +13,16 @@ The machine-readable contract is `benchmarks`'
 (vendored here under `python/tests/benchmarks/`). This page is the human
 description of what the harness prints and which lines are results.
 
+The satellite harnesses `isl-grid` and `leo-walker` (#5) print a `##RUN##` line
+of their own shape, the one AntHocNet's committed `sat-*`, `leo-*` and `sagin-*`
+cells have (`##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`),
+and none of the other lines below, except two: `leo-walker` opens with one
+`##CONFIG## harness=leo-walker` line of its parameters, and an arm may write a
+`##CONFIG## attr` line for itself (`Arm::EmitConfig()`: the stock `aodv` arm's,
+from ns-3.49): see
+[`ns3/routing-bench/README.md`](../ns3/routing-bench/README.md)
+"Inter-satellite links" and "A moving constellation".
+
 ## Version
 
 Today's output is **contract v1**: there is no `##HARNESS## version=<n>` line

@@ -52,7 +52,34 @@ ${rb_calls}}
 ")
 configure_file(${rb_generated}.in ${rb_generated} COPYONLY)
 
-foreach(rb_prog routing-compare anthocnet-compare)
+set(rb_programs routing-compare anthocnet-compare)
+# The satellite harnesses (sim-tools#5) came from AntHocNet, whose releases
+# before that still build programs of these names: two targets of one name stop
+# the ns-3 configure, so an enabled module that ships its own keeps it and ours
+# is skipped. leo-walker needs ns-3's LEO mobility model (ns-3.48).
+set(rb_satellite isl-grid)
+if(EXISTS ${PROJECT_SOURCE_DIR}/src/mobility/model/leo-circular-orbit-mobility-model.h)
+  list(APPEND rb_satellite leo-walker)
+endif()
+foreach(rb_prog ${rb_satellite})
+  set(rb_own)
+  file(GLOB rb_files ${PROJECT_SOURCE_DIR}/contrib/*/examples/${rb_prog}.cc)
+  foreach(f ${rb_files})
+    get_filename_component(rb_dir ${f} DIRECTORY)
+    get_filename_component(rb_dir ${rb_dir} DIRECTORY)
+    get_filename_component(rb_mod ${rb_dir} NAME)
+    if(NOT rb_mod STREQUAL "routing-bench" AND rb_mod IN_LIST ns3-all-enabled-modules)
+      list(APPEND rb_own ${f})
+    endif()
+  endforeach()
+  if(rb_own)
+    message(STATUS "routing-bench: ${rb_prog} skipped, another module builds it: ${rb_own}")
+  else()
+    list(APPEND rb_programs ${rb_prog})
+  endif()
+endforeach()
+
+foreach(rb_prog ${rb_programs})
   build_lib_example(
     NAME ${rb_prog}
     SOURCE_FILES ${rb_prog}.cc ${rb_generated}
@@ -70,6 +97,8 @@ foreach(rb_prog routing-compare anthocnet-compare)
       ${libolsr}
       ${libdsdv}
       ${libmesh}
+      ${libpoint-to-point}
+      ${libcsma}
       ${rb_libs}
   )
 endforeach()

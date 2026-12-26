@@ -58,6 +58,14 @@ if(SWARM_COVERAGE AND "routing-bench" IN_LIST SWARM_CONTRIB_MODULES)
   add_compile_definitions(ROUTING_BENCH_GCOV_DUMP)
 endif()
 
+# leo-walker (sim-tools#5) flies stock ns-3's LeoCircularOrbitMobilityModel, new
+# in ns-3.48: decided by the header's presence, not by the version.
+set(rb_leo_sources)
+if(EXISTS ${PROJECT_SOURCE_DIR}/src/mobility/model/leo-circular-orbit-mobility-model.h)
+  set(rb_leo_sources model/leo-geo-greedy.cc model/leo-walker.cc)
+  add_compile_definitions(ROUTING_BENCH_LEO)
+endif()
+
 build_lib(
   LIBNAME routing-bench
   SOURCE_FILES
@@ -71,6 +79,9 @@ build_lib(
     model/livelock-watch.cc
     model/failure-schedule.cc
     model/packet-dropper.cc
+    model/satellite-common.cc
+    model/isl-grid.cc
+    ${rb_leo_sources}
     helper/icmp-error-guard-helper.cc
     helper/stock-arms.cc
   HEADER_FILES
@@ -81,6 +92,7 @@ build_lib(
     model/livelock-watch.h
     model/failure-schedule.h
     model/packet-dropper.h
+    model/satellite-harness.h
     helper/icmp-error-guard-helper.h
     helper/stock-arms.h
   LIBRARIES_TO_LINK
@@ -100,6 +112,10 @@ build_lib(
     ${libdsdv}
     # #708: stock 802.11s (MeshHelper, Dot11sStack) for the hwmp arm.
     ${libmesh}
+    # sim-tools#5: the satellite harnesses' inter-satellite links, and
+    # leo-walker's ground-satellite ones.
+    ${libpoint-to-point}
+    ${libcsma}
   TEST_SOURCES
     test/routing-bench-test-suite.cc
 )

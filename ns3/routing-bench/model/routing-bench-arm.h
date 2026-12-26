@@ -28,6 +28,7 @@
 #include "ns3/packet.h"
 #include "ns3/simple-ref-count.h"
 #include "ns3/string.h"
+#include "ns3/vector.h"
 #include "ns3/yans-wifi-helper.h"
 
 #include <cstdint>
@@ -70,6 +71,29 @@ struct RunContext {
     bool qdiag = false;             ///< --qdiag
     std::string scenario;           ///< --scenario (Configure, Validate)
     std::vector<std::string> args;  ///< the command line (Configure)
+    /// The most non-loopback interfaces one node holds (Validate): 1 on a radio
+    /// topology, a satellite's link count on a wired one (sim-tools#5).
+    uint32_t maxInterfaces = 1;
+    /// Where a node is, for a protocol that routes on positions, when its
+    /// mobility model's GetPosition() is not usable for that (sim-tools#5): on
+    /// a satellite topology a ground node answers in local coordinates and a
+    /// satellite in Earth-centred ones. All coordinates are positive. Null:
+    /// read the mobility model.
+    Vector (*position)(Ptr<Node>) = nullptr;
+    /// How often (s) an arm that routes on the links' propagation delay is to
+    /// read them again, on a topology whose links change length; 0: they do not.
+    double linkDelayPeriod = 0.0;
+};
+
+/// How a change of a link (a handover, a failure) reaches an arm on a wired
+/// topology (sim-tools#5). The physical gate is the same for every arm.
+enum class LinkKnowledge : uint8_t {
+    Signalled,  ///< from its own signalling only: IP interfaces stay up
+    Interface,  ///< every change, at once, as Ipv4::SetDown/SetUp: a bound
+    /// Predicted changes as Ipv4::SetDown/SetUp; an unpredicted one by a
+    /// link-state flood the harness runs over the links that are up and counts
+    /// as the arm's routing control (Arm::LearnLinkState).
+    Scheduled,
 };
 
 /// A run's tallies before the marker lines are printed. An arm whose
@@ -111,6 +135,11 @@ struct ReplayRequest {
     std::string header;  ///< the scenario part of the replay header (JSON fields)
     double step = 0.0;   ///< --vizStep
     uint16_t dataPort = 0;
+    /// The program that asks, for the replay header (sim-tools#5); empty:
+    /// routing-compare.
+    std::string harness;
+    /// Metres per unit of the positions written (1000 on a satellite topology).
+    double scale = 1.0;
 };
 
 /// Device installation for an arm that brings its own devices (802.11s).
@@ -209,6 +238,8 @@ public:
     virtual void TypedControlRx(uint8_t type, uint8_t dir) = 0;
     virtual uint64_t TypedControlTxCount(uint8_t type) const = 0;
     virtual uint64_t TypedControlRxCount(uint8_t type) const = 0;
+    /// Link-state floods the harness ran for a LinkKnowledge::Scheduled arm.
+    virtual uint64_t LinkStateFloods() const { return 0; }
 };
 
 class Arm : public SimpleRefCount<Arm> {
@@ -255,7 +286,26 @@ public:
     }
     virtual void FinishReplay(uint64_t /*tx*/, uint64_t /*rx*/, double /*pdr*/) {}
 
+    /// How strongly `node` (an index into run.nodes) prefers `nextHop` towards
+    /// `dst` now, for a protocol that scores next hops (sim-tools#5): the
+    /// learned score, and the diffused one it keeps apart (0 if none). False if
+    /// the protocol keeps no such scores. Read during the run, so it changes
+    /// nothing. isl-grid's `# pher` lines.
+    virtual bool NextHopScores(RunContext& /*run*/, uint32_t /*node*/, Ipv4Address /*dst*/,
+                               Ipv4Address /*nextHop*/, double& /*learned*/,
+                               double& /*diffused*/) {
+        return false;
+    }
+
+    /// How this arm learns that a link changed (leo-walker, sim-tools#5).
+    virtual LinkKnowledge Links() const { return LinkKnowledge::Signalled; }
+    /// LinkKnowledge::Scheduled only: a flood has just told `node` that the
+    /// link on `channel` went down (or came back).
+    virtual void LearnLinkState(RunContext& /*run*/, Ptr<Node> /*node*/, Ptr<Channel> /*channel*/,
+                                bool /*down*/) {}
+
     /// Correct the run's tallies, e.g. for packets refused at the source.
+    /// leo-walker never calls it: it counts every send attempt itself.
     virtual void AdjustCounts(RunContext& /*run*/, RunCounts& /*counts*/) {}
     /// A per-run note printed after the counts (e.g. `# hwmp`).
     virtual void EmitRunNote(RunContext& /*run*/, const Measurement& /*m*/,
