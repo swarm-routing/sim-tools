@@ -45,8 +45,11 @@ What a full check enforces:
   - per scenario, the data's arms are the manifest's, and each arm ran exactly
     the manifest's seeds (>= 20, golden rule 6), once each;
   - per cell, and per seed slice of one (a block opens at each ##CONFIG##
-    scenario line): every key of the scenario's parameters that the ##CONFIG##
-    line carries has the manifest's value there, and its protocols= are the
+    scenario line): the attackers it names are the scenario's --blackhole and
+    --grayhole=<ids>,<p>, which ##CONFIG## prints as grayhole= and
+    grayholeDrop=, and none when it has none; every key of the scenario's
+    parameters that the ##CONFIG## line carries has the manifest's value there,
+    and its protocols= are the
     scenario's arms; each ##ARGS## line starts with harness.program, is one of
     the manifest's commands, carries every parameter ##CONFIG## does not
     (--key=value, or --key for a true flag such as diag), has the manifest's
@@ -54,13 +57,18 @@ What a full check enforces:
     are the arms. ##ARGS## stays
     optional in marker contract v1: a slice without one has its commands and
     those parameters unchecked;
+  - per scenario with attackers, every arm has its attack line for every seed
+    (##DIAG## <seed> <arm> attack relayed= dropped=), the attackers dropped
+    something of it over the seeds, a blackhole everything it was asked to
+    forward, and no seed has them relaying more frames than were sent: otherwise the arm is not measurable (#117);
   - every ##PROV## line names the base digest, the campaign-image digest and
     every module commit, and no other digest or commit;
   - a supersedes entry names an existing run;
   - the base image digest is the IMAGE_OPTIMIZED_DIGEST swarm-routing/.github's
     ns3-image.lock named on the run's date (its history in a clone, --ns3-lock;
     a run before the lock's first version is not checked), unless the notes
-    name the run it confirms on the same digest, `confirms: <run>` (#211);
+    name the run it confirms, `confirms: <run>` (#211): an earlier one on the
+    same digest that passes this check without a `confirms` line (#262);
   - when the preregistration is the URL of suites/<name>.toml at a commit of
     swarm-routing/benchmarks, the run against that version of the suite (read
     with git show): the suite's base image ref and digest, its seeds, one
@@ -72,7 +80,8 @@ keys schema_version (1), name (the file's), reference, first_seed, seeds (>= 20)
 admitted (the
 protocols other than the reference: each its repo, and optionally subdir or
 install; a label needs its evidence URL) and
-families (each exactly its parameters); a suite under suites/ also its
+families (each its parameters, and optionally blocks, the jobs a plan splits
+its seeds over); a suite under suites/ also its
 budget_minutes (runner-minutes per plan, > 0) and triggers (the release
 triggers that run it), which a version a run pinned may lack; optionally stock
 (arms every scenario runs besides the reference, neither it nor admitted). Only
@@ -101,6 +110,7 @@ import datetime
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -114,10 +124,12 @@ SCHEMA_PATH = os.path.join(REPO, "schemas", "manifest.schema.json")
 MARKERS_DIR = os.path.join(REPO, "schemas", "markers")
 EXAMPLE_PATH = os.path.join(REPO, "schemas", "examples", "manifest.example.json")
 VERDICT_SCHEMA_PATH = os.path.join(REPO, "schemas", "verdict.schema.json")
+LOSSES_SCHEMA_PATH = os.path.join(REPO, "schemas", "losses.schema.json")
 INDEX_SCHEMA_PATH = os.path.join(REPO, "schemas", "runs-index.schema.json")
 VERDICTS_DIR = os.path.join(REPO, "verdicts")
 # verdicts/<yyyy-mm-dd>-<campaign>.json is a run's verdict; any other name there
 # is an aggregate its own generator writes and checks (the index, the overview).
+LOSSES = "losses"  # verdicts/losses/<run>.json: attacked against control (#117)
 RUN_VERDICT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9._-]*\.json$")
 MANIFEST = "manifest.json"
 
@@ -357,10 +369,184 @@ def _shown(want):
     return json.dumps(want) if isinstance(want, bool) else str(want)
 
 
+# The harness's packet-dropping attackers (swarm-routing/sim-tools#127): it prints
+# --blackhole=<ids> as blackhole=, and --grayhole=<ids>,<p> as two keys, grayhole=
+# and grayholeDrop=, each only when set.
+ATTACKER_KEYS = ("blackhole", "grayhole", "grayholeDrop")
+
+
+def attacker_params(params):
+    """The ##CONFIG## attacker keys a scenario's parameters mean."""
+    out = {}
+    one = params.get("blackhole", "")
+    if one != "":
+        # a single id may be a number: 24.0 is the harness's 24
+        out["blackhole"] = int(one) if isinstance(one, float) and one.is_integer() else one
+    if params.get("grayhole", "") != "":
+        ids, _, drop = str(params["grayhole"]).rpartition(",")
+        out.update(grayhole=ids, grayholeDrop=drop)
+    return out
+
+
+def controls(m):
+    """({attacked scenario: its control}, [errors]): the control is the run's one
+    scenario with the same parameters and arms, and no attacker (#117)."""
+
+    def rest(scen):
+        return {k: v for k, v in scen["parameters"].items() if k not in ATTACKER_KEYS}
+
+    out, errs = {}, []
+    for scen in m["scenarios"]:
+        if not attacker_params(scen["parameters"]):
+            continue
+        same = [
+            s["name"]
+            for s in m["scenarios"]
+            if not attacker_params(s["parameters"])
+            and _same_params(rest(s), rest(scen))
+            and sorted(s["arms"]) == sorted(scen["arms"])
+        ]
+        if len(same) == 1:
+            out[scen["name"]] = same[0]
+        else:
+            errs.append(
+                f"{scen['name']}: {len(same)} control scenarios (the same parameters and arms, "
+                "no attacker), not 1"
+            )
+    return out, errs
+
+
+# What an attacked cell and its control may differ in: the attackers, and the
+# slice of the seeds a block ran.
+PAIR_FREE = {*ATTACKER_KEYS, "runs", "firstRun"}
+
+
+def cell_settings(texts, numeric=()):
+    """{(arm, seed): its settings} of a scenario's cell files: the ##CONFIG## and
+    ##ARGS## lines of the block that holds its ##RUN## row, without PAIR_FREE.
+    The keys in `numeric` are read by value (900.0 is 900)."""
+    out = {}
+
+    def fields(prefix, pairs):
+        got = {k: v for k, v in pairs if k not in PAIR_FREE}  # the last one wins, as in the harness
+        if "protocols" in got:
+            got["protocols"] = ",".join(sorted(got["protocols"].split(",")))
+        for k in got.keys() & set(numeric):
+            got[k] = f"{float(got[k]):.15g}" if _number(got[k]) else got[k]
+        return {f"{prefix}{k}={v}" for k, v in got.items()}
+
+    for text in texts:
+        block, rows = set(), []
+        for line in [*text.splitlines(), "##CONFIG## scenario=end"]:
+            mk = MARKER.match(line)
+            name, body = (mk[1], (mk[2] or "").strip()) if mk else ("", "")
+            toks = body.split()
+            if name == "CONFIG" and toks[:1] == ["attr"]:
+                block.add(body)
+            elif name == "CONFIG":
+                out.update(dict.fromkeys(rows, frozenset(block)))
+                block, rows = fields("", _kv(body).items()), []
+            elif name == "ARGS":
+                opts = [t[2:].partition("=") for t in toks if t.startswith("--")]
+                block |= fields("--", [(k, v if eq else "true") for k, eq, v in opts])
+            elif name == "RUN" and len(toks) > 1 and toks[0].isdecimal():
+                rows.append((toks[1], int(toks[0])))  # another seed: reported by cell_errors
+    return out
+
+
+def pair_errors(m, texts):
+    """Each attacked cell against its control, as the cells recorded what they ran:
+    only the attackers may differ, else their difference is not the attack's (#265).
+    `texts` maps a scenario to its cell files."""
+    errs, scens = [], {s["name"]: s for s in m["scenarios"]}
+    for name, control in controls(m)[0].items():
+        numeric = [k for k, v in scens[name]["parameters"].items() if TYPES["number"](v)]
+        attacked, base = (cell_settings(texts[s], numeric) for s in (name, control))
+        found = {}  # what differs -> the seeds; a missing seed is reported elsewhere
+        for arm, seed in sorted(set(attacked) & set(base)):
+            a, b = attacked[arm, seed], base[arm, seed]
+            if a != b:
+                what = f"{' '.join(sorted(a - b)) or '-'} against {' '.join(sorted(b - a)) or '-'}"
+                found.setdefault((arm, what), set()).add(seed)
+        for (arm, what), seeds in found.items():
+            errs.append(
+                f"{name} {arm}: its cell and the control {control} differ in more than the "
+                f"attackers: {what} (seeds {_ranges(seeds)})"
+            )
+    return errs
+
+
+ATTACK_LINE = re.compile(r"^##DIAG## (\d+) (\S+) attack (.*)$", re.M)
+HOP_TX = re.compile(r"^##DROPID## (\d+) (\S+) hopTx=([0-9]{1,18})(?!\S)", re.M)
+COUNT = re.compile(r"[0-9]{1,18}")
+
+
+def attack_errors(scen, seeds, texts):
+    """Every arm of an attacked scenario the attack cannot be measured on (#117):
+    its loss would read as unharmed. `texts` are the scenario's cell files. The
+    harness prints one `attack` line per seed and arm when it has attackers."""
+    if not attacker_params(scen["parameters"]):
+        return []
+    errs, books, sent = [], {}, {}
+    for text in texts:
+        for seed, arm, body in ATTACK_LINE.findall(text):
+            kv = _kv(body)
+            relayed, dropped = kv.get("relayed", ""), kv.get("dropped", "")
+            if not (COUNT.fullmatch(relayed) and COUNT.fullmatch(dropped)):
+                errs.append(f"{scen['name']} {arm} seed {seed}: malformed attack line: {body}")
+                continue
+            if int(seed) in books.setdefault(arm, {}):
+                errs.append(f"{scen['name']} {arm} seed {seed}: a second attack line")
+            books[arm][int(seed)] = int(relayed), int(dropped)
+        for seed, arm, hop_tx in HOP_TX.findall(text):
+            if sent.setdefault((arm, int(seed)), int(hop_tx)) != int(hop_tx):
+                errs.append(f"{scen['name']} {arm} seed {seed}: two hopTx counts that differ")
+    for arm in scen["arms"]:
+        got = books.get(arm, {})
+        where = f"{scen['name']} {arm}: not measurable"
+        if set(seeds) - set(got):
+            errs.append(f"{where}: no attack line for seeds {_ranges(set(seeds) - set(got))}")
+        elif not any(got[s][1] for s in seeds):
+            errs.append(f"{where}: the attackers dropped nothing over all seeds")
+        if set(got) - set(seeds):
+            errs.append(
+                f"{where}: attack lines for seeds {_ranges(set(got) - set(seeds))}, "
+                "not the manifest's"
+            )
+        kept = {s for s, (relayed, dropped) in got.items() if dropped != relayed}
+        if kept and "grayhole" not in attacker_params(scen["parameters"]):
+            errs.append(f"{where}: a blackhole forwarded data (seeds {_ranges(kept)})")
+        # An attacker is asked to forward at most every data frame sent.
+        unsent = {s for s in got if (arm, s) not in sent}
+        if unsent:
+            errs.append(
+                f"{where}: no ##DROPID## hopTx count for seeds {_ranges(unsent)}, so the frames "
+                "the attackers relayed cannot be checked against the frames sent"
+            )
+        over = {s for s, (relayed, _) in got.items() if relayed > sent.get((arm, s), relayed)}
+        if over:
+            errs.append(
+                f"{where}: the attackers relayed more frames than were sent, so they count "
+                f"overheard ones (seeds {_ranges(over)})"
+            )
+    return errs
+
+
 def config_errors(where, config, scen):
     """One ##CONFIG## scenario line (its key=value fields) against the manifest's scenario."""
     errs = []
+    attackers = attacker_params(scen["parameters"])
+    for key in ATTACKER_KEYS:
+        # Both ways: attackers nobody named, and named ones the run did not have.
+        want, got = str(attackers.get(key, "")), config.get(key, "")
+        if got != want:
+            errs.append(
+                f"{where}: ##CONFIG## {key}={got or '(none)'}, the manifest's scenario "
+                f"{scen['name']} means {key}={want or '(none)'}"
+            )
     for key, want in scen["parameters"].items():
+        if key in ATTACKER_KEYS:
+            continue
         if key in config and not _agrees(want, config[key]):
             errs.append(
                 f"{where}: ##CONFIG## {key}={config[key]}, the manifest's scenario "
@@ -515,16 +701,20 @@ def run_errors(run_dir, repo=REPO, lock=None):
     if lock is not None:
         errs += lock_errors(run_dir, m, lock)
     errs += reference_errors(run_dir, m, on_disk)
+    errs += controls(m)[1]
     contract = known_marker_versions().get(m["markers"]["schema_version"])
     if contract is None:
         return errs
-    seeds = set(m["seeds"])
+    seeds, all_texts = set(m["seeds"]), {}
     for scen in m["scenarios"]:
-        rows = []
+        rows, texts = [], all_texts.setdefault(scen["name"], [])
         for f in m["files"]:
             if f["kind"] == "cell" and f.get("scenario") == scen["name"] and f["path"] in on_disk:
                 path = os.path.join(run_dir, f["path"])
                 errs += cell_errors(path, f["path"], contract, m, rows, scen)
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    texts.append(fh.read())
+        errs += attack_errors(scen, seeds, texts)
         per_arm = {}
         for seed, arm, where in rows:
             got = per_arm.setdefault(arm, {})
@@ -546,6 +736,7 @@ def run_errors(run_dir, repo=REPO, lock=None):
                 errs.append(
                     f"{scen['name']} {arm}: seeds not in the manifest {_ranges(got - seeds)}"
                 )
+    errs += pair_errors(m, all_texts)
     return errs
 
 
@@ -653,6 +844,66 @@ def verdict_errors(doc, m, run_name, reference=None):
     return errs
 
 
+# A run of the attack grid is invalid unless the attack bites: AODV's delivery
+# loss in the primary family has its whole 95% interval below 0 (#117, #265).
+ATTACK_GRID = "attack-grid"
+ATTACK_GRID_PRIMARY = ("paper-base-blackhole-5", "aodv")
+
+
+def attack_bites_errors(doc, m):
+    hit = SUITE_URL.match(m["preregistration"].get("url", ""))
+    if not hit or hit[2] != ATTACK_GRID:
+        return []
+    family, arm = ATTACK_GRID_PRIMARY
+    for x in doc["losses"]:
+        if (x["scenario"], x["arm"]) == (family, arm) and "pdr" in x["metrics"]:
+            hi = x["metrics"]["pdr"]["ci95_hi"]
+            if hi < 0:
+                return []
+            return [
+                f"losses: invalid run: {arm}'s pdr interval in {family} reaches {hi}, not below 0 "
+                "(the attack does not bite)"
+            ]
+    return [f"losses: invalid run: no pdr loss of {arm} in {family}"]
+
+
+def losses_errors(doc, m, run_name, reader):
+    """verdicts/losses/<run>.json against the run; `reader`: its verdict file's."""
+    schema = load_json(LOSSES_SCHEMA_PATH)
+    errs = schema_errors(doc, schema, schema, "losses")
+    if errs:
+        return errs
+    if doc["run"] != run_name:
+        errs.append(f"losses: run {doc['run']} is not {run_name}")
+    if doc["reader"] != reader:
+        errs.append("losses: its reader is not the verdict file's")
+    pairs = controls(m)[0]
+    want = [
+        (s["name"], pairs[s["name"]], a)
+        for s in m["scenarios"]
+        if s["name"] in pairs
+        for a in s["arms"]
+    ]
+    got = [(x["scenario"], x["control"], x["arm"]) for x in doc["losses"]]
+    if got != want:
+        errs.append(f"losses: rows {got} are not the run's {want}")
+    return errs + attack_bites_errors(doc, m)
+
+
+def losses_check(path, m, run_name, reader):
+    """Reports a run's losses file: there exactly when it has an attacked scenario."""
+    attacked = any(attacker_params(s["parameters"]) for s in m["scenarios"])
+    if not os.path.isfile(path):
+        return report(path, ["missing: a run with attackers has one (#117)"]) if attacked else True
+    if not attacked:
+        return report(path, ["the run has no attacked scenario"])
+    try:
+        doc = load_json(path)
+    except (OSError, ValueError) as e:
+        return report(path, [f"not readable ({e})"])
+    return report(path, losses_errors(doc, m, run_name, reader))
+
+
 def build_index(runs_root):
     """The runs index: every run with its manifest's pins, from the tree alone."""
     runs = []
@@ -737,6 +988,10 @@ def verdicts_check_all(runs_root, verdicts_root):
         ok = report(ipath, ["missing: the runs index (#89)"]) and ok
     for f in sorted(files - {f"{r}.json" for r in runs}):
         ok = report(os.path.join(verdicts_root, f), [f"{f}: no run of that name"]) and ok
+    losses = os.path.join(verdicts_root, LOSSES)
+    for f in sorted(os.listdir(losses)) if os.path.isdir(losses) else []:
+        if f not in {f"{r}.json" for r in runs}:
+            ok = report(os.path.join(losses, f), [f"{f}: no run of that name"]) and ok
     for r in sorted(runs):
         path = os.path.join(verdicts_root, f"{r}.json")
         if f"{r}.json" not in files:
@@ -754,6 +1009,8 @@ def verdicts_check_all(runs_root, verdicts_root):
             continue
         ref = preregistered_reference(os.path.join(runs_root, r), m)
         ok = report(path, verdict_errors(doc, m, r, ref)) and ok
+        reader = doc.get("reader") if isinstance(doc, dict) else None
+        ok = losses_check(os.path.join(losses, f"{r}.json"), m, r, reader) and ok
     return ok
 
 
@@ -898,10 +1155,17 @@ def suite_errors(s, name, planning=True):
         errs.append("families: none")
     else:
         for f, v in fam.items():
-            if not isinstance(v, dict) or set(v) != {"parameters"}:
-                errs.append(f"families.{f}: needs exactly parameters")
+            if not isinstance(v, dict) or set(v) - {"blocks"} != {"parameters"}:
+                errs.append(f"families.{f}: needs parameters, and takes only blocks besides")
             elif not isinstance(v["parameters"], dict):
                 errs.append(f"families.{f}: parameters is not a table")
+            elif "blocks" in v and not (
+                _int(v["blocks"])
+                and v["blocks"] >= 1
+                and _int(s["seeds"])
+                and s["seeds"] % v["blocks"] == 0
+            ):
+                errs.append(f"families.{f}: blocks is not an integer >= 1 that divides the seeds")
     return errs
 
 
@@ -998,8 +1262,8 @@ def run_suite_errors(m, repo=REPO):
 # (the last version committed before it, or any committed on it). A run dated
 # before the lock's first version predates the rule. The one exception is a
 # confirmation run of an older image: a `confirms: <run>` line in its notes
-# names an existing run on the same base digest. Legacy cells are not runs and
-# are never checked.
+# names an earlier run on the same base digest that was on the lock on its own
+# date. Legacy cells are not runs and are never checked.
 NS3_LOCK = "ns3-image.lock"
 NS3_LOCK_KEY = "IMAGE_OPTIMIZED_DIGEST"
 NS3_LOCK_DIR = os.environ.get(
@@ -1077,12 +1341,20 @@ def lock_errors(run_dir, m, history):
             errs.append(f"notes: confirms {run}, which is no other run under runs/")
             continue
         try:
-            other = load_json(path)["base_image"]["digest"]
+            confirmed = load_json(path)
+            other, day = confirmed["base_image"]["digest"], confirmed["date"]
+            on_lock = lock_digests(history, day)
         except (OSError, ValueError, KeyError, TypeError) as e:
             errs.append(f"notes: confirms {run}, whose manifest is unreadable ({e})")
             continue
         if other != digest:
             errs.append(f"notes: confirms {run}, which ran on {other}, not this run's {digest}")
+        # The original, on the lock on its own date: else two runs on an image
+        # the lock never allowed could confirm each other (#262).
+        elif day >= m["date"]:
+            errs.append(f"notes: confirms {run}, which is not earlier than this run")
+        elif on_lock is not None and other not in on_lock:
+            errs.append(f"notes: confirms {run}, which is itself off the lock on {day}")
     return errs
 
 
@@ -1116,8 +1388,80 @@ REASON_460 = (
 )
 
 
+# Schema version 2 adds these defect kinds; version 1 manifests stay valid
+# without them (merged cells are immutable), and cannot declare them.
+LEGACY_VERSION = 2
+LEGACY_V2_KINDS = ("no-config", "sd-check")
+
+
 def _kv(body):
     return dict(t.split("=", 1) for t in body.split() if "=" in t[1:])
+
+
+# The harness's "# stddev <arm> pdr=.. delay=.." line against the sample standard
+# deviation of the arm's ##RUN## rows: ns3-tools v0.1.0 bench_parse's column
+# mapping check (parse_stddev, mapping_check), same rows, same tolerance, so that
+# a cell it rejects is recomputed as an sd-check defect without the reader.
+SD_RUN = re.compile(r"##RUN##\s+(\d+)\s+([A-Za-z][\w-]*)\s+(\S.*)$")
+SD_LINE = re.compile(r"^#\s+stddev\s+([A-Za-z][\w-]*)\s+(\S.*)$")
+# metric -> (its ##RUN## column, the half-ulps bench_parse allows for printing it
+# in the row and in the "# stddev" line)
+SD_METRICS = {
+    "pdr": (0, 0.05 + 0.005),
+    "delay": (1, 0.05 + 0.05),
+    "delay99": (2, 0.05 + 0.05),
+    "nrl": (4, 0.005 + 0.0005),
+    "nrl_bytes": (8, 0.00005 + 0.0005),
+}
+
+
+def _float(tok):
+    try:
+        return float(tok)
+    except ValueError:
+        return None
+
+
+def legacy_sd_check(text):
+    """(values checked, ["<arm> <metric>", ...] of those the rows do not reproduce)."""
+    runs, lines, pending = {}, [], {}
+    for line in text.splitlines():
+        r = SD_RUN.search(line)
+        if r:
+            seed, arm = int(r.group(1)), r.group(2)
+            pending.setdefault(arm, set()).add(seed)
+            row = [_float(t) for t in r.group(3).split()]
+            if row[0] is not None and math.isfinite(row[0]):
+                runs.setdefault(arm, {})[seed] = row
+            continue
+        s = SD_LINE.match(line.strip())
+        if not s:
+            continue
+        # converted token by token: of a metric named twice, a value that is no
+        # number leaves the other one standing, as in bench_parse
+        toks = (t.partition("=") for t in s.group(2).split() if "=" in t)
+        vals = {k: x for k, _, v in toks if (x := _float(v)) is not None}
+        if vals:
+            lines.append((s.group(1), vals, pending.pop(s.group(1), set())))
+    checks, fails = 0, []
+    for arm, vals, block in lines:
+        rows = runs.get(arm, {})
+        # several lines: one per seed slice, each over the rows printed since the last
+        if block and sum(1 for x in lines if x[0] == arm) > 1:
+            rows = {s: r for s, r in rows.items() if s in block}
+        for metric, (col, ulp) in SD_METRICS.items():
+            if metric not in vals:
+                continue
+            xs = [r[col] for r in rows.values() if len(r) > col and r[col] is not None]
+            xs = [x for x in xs if math.isfinite(x)]
+            if len(xs) < 2:
+                continue
+            mean = sum(xs) / len(xs)
+            sd = math.sqrt(sum((x - mean) ** 2 for x in xs) / (len(xs) - 1))
+            checks += 1
+            if abs(sd - vals[metric]) > ulp + 0.01 * max(sd, vals[metric]):
+                fails.append(f"{arm} {metric}")
+    return checks, fails
 
 
 def legacy_scan(text, contract):
@@ -1148,7 +1492,13 @@ def legacy_scan(text, contract):
                 continue
             prov.append(_kv(body))
         present.add(name)
-    return {"garbled": garbled, "present": present, "prov": prov, "rows": rows}
+    return {
+        "garbled": garbled,
+        "present": present,
+        "prov": prov,
+        "rows": rows,
+        "sd": legacy_sd_check(text),
+    }
 
 
 def _split_image(value):
@@ -1183,6 +1533,15 @@ def legacy_derived(scan):
         defects.append({"kind": "garbled-marker", "detail": "lines " + _ranges(scan["garbled"])})
     if not scan["prov"]:
         defects.append({"kind": "no-prov", "detail": "no ##PROV## line"})
+    if "CONFIG" not in scan["present"]:
+        defects.append({"kind": "no-config", "detail": "no ##CONFIG## line"})
+    checks, fails = scan["sd"]
+    if fails:
+        detail = (
+            f"{len(fails)} of {checks} '# stddev' values not reproduced from the ##RUN## rows: "
+            + ", ".join(dict.fromkeys(fails))
+        )
+        defects.append({"kind": "sd-check", "detail": detail})
     if len(measured) > 1:
         defects.append({"kind": "multi-commit", "detail": f"{len(measured)} commits"})
     for a, s in sorted(scan["rows"].items()):
@@ -1196,8 +1555,10 @@ def legacy_derived(scan):
 
 
 def legacy_missing(scan, contract):
-    """Required markers a cell lacks, other than ##PROV## (a declared no-prov defect)."""
-    return [x for x in contract["required"] if x != "PROV" and x not in scan["present"]]
+    """Required markers a cell lacks, other than ##PROV## and ##CONFIG## (declared
+    no-prov and no-config defects)."""
+    declared = ("PROV", "CONFIG")
+    return [x for x in contract["required"] if x not in declared and x not in scan["present"]]
 
 
 def legacy_invalid(scan, measured):
@@ -1283,6 +1644,11 @@ def legacy_cell_errors(cell_dir):
             )
     if m["arms"] != arms:
         errs.append("arms: not the cell's ##RUN## arms and seeds")
+    if m["schema_version"] < 2:
+        # one the manifest declares is already a schema error
+        newer = {d["kind"] for d in defects} & set(LEGACY_V2_KINDS)
+        if newer:
+            errs.append(f"defects: {', '.join(sorted(newer))} needs schema_version 2")
     if _norm(m["defects"]) != _norm(defects):
         errs.append(f"defects: declared {_norm(m['defects'])}, found {_norm(defects)}")
     inv, want_inv = m["invalid"], legacy_invalid(scan, m["measured"])
@@ -1406,7 +1772,7 @@ def legacy_build(cell, family, source, text, ancestry, records):
             }
         )
     return {
-        "schema_version": 1,
+        "schema_version": LEGACY_VERSION,
         "provenance": "pre-org",
         "cell": cell,
         "family": family,
@@ -1507,7 +1873,7 @@ def immutable_errors(repo, base):
         status, path = line.split("\t", 1)
         parts = path.split("/")
         if parts[0] == "verdicts":
-            if len(parts) != 2 or not RUN_VERDICT.match(parts[1]):
+            if parts[1:-1] not in ([], [LOSSES]) or not RUN_VERDICT.match(parts[-1]):
                 continue  # a generated aggregate (index, overview): checked by its generator
             # a merged run's verdict file is immutable like the run (#89); it may be
             # added once, for a run merged before verdicts existed
@@ -1753,6 +2119,82 @@ def _legacy_self_test(expect):
         with open(mp, "w", encoding="utf-8") as f:
             json.dump(m, f)
 
+    # schema_version 2: no-config and sd-check, recomputed like the other defects
+    def sd_text(*lines, seeds=range(1, 21)):
+        rows = [f"##RUN## {s} anthocnet {90 + s % 2}.0 18.4 258.5 12.51 6.06" for s in seeds]
+        text = _legacy_cell_text(post, arms=("aodv",))
+        return text + "\n".join([*rows, *lines]) + "\n"
+
+    def kinds(text):
+        with tempfile.TemporaryDirectory() as root:
+            return [d["kind"] for d in build(root, "fam-x", text)[1]["defects"]]
+
+    def as_v1(m):
+        m.update(schema_version=1)
+
+    no_config = _legacy_cell_text(post).replace("##CONFIG##", "# config")
+    # 20 rows alternating 90/91: sample standard deviation 0.513
+    sd_ok = sd_text("# stddev anthocnet pdr=0.51 delay=0.0 nrl=0.000")
+    sd_bad = sd_text("# stddev anthocnet pdr=0.90 delay=0.0 nrl=0.000")
+    for name, text, want in (
+        ("no ##CONFIG## line", no_config, ["no-config"]),
+        ("a '# stddev' line the rows reproduce", sd_ok, []),
+        ("a '# stddev' line they do not", sd_bad, ["sd-check"]),
+        # a slice's line covers its own rows only: seeds 21-22 alone give 0.71
+        (
+            "one '# stddev' line per seed slice",
+            sd_ok
+            + "##RUN## 21 anthocnet 91.0 18.4 258.5 12.51 6.06\n"
+            + "##RUN## 22 anthocnet 90.0 18.4 258.5 12.51 6.06\n"
+            + "# stddev anthocnet pdr=0.71\n",
+            [],
+        ),
+        # bench_parse skips a token that is no number and keeps the metric's other
+        # value: the first slice's line must not be lost, or the second is
+        # checked over both slices' rows
+        (
+            "a metric named twice, once with no number",
+            sd_text("# stddev anthocnet pdr=0.51 pdr=oops")
+            + "##RUN## 21 anthocnet 10.0 18.4 258.5 12.51 6.06\n"
+            + "##RUN## 22 anthocnet 11.0 18.4 258.5 12.51 6.06\n"
+            + "# stddev anthocnet pdr=0.71\n",
+            [],
+        ),
+        ("an arm with one row is not checked", sd_text("# stddev aodv2 pdr=9.9"), []),
+    ):
+        got = kinds(text)
+        expect(f"legacy: {name}", [] if got == want else [f"{got}, not {want}"], None)
+        case(f"{name} validates", None, text)
+    case("version 1 stays valid", None, _legacy_cell_text(post), as_v1)
+
+    def as_v1_undeclared(m):
+        m.update(schema_version=1, defects=[])
+
+    for name, text in (("no-config", no_config), ("sd-check", sd_bad)):
+        case(f"{name} under version 1", "matches none of its forms", text, as_v1)
+        case(
+            f"{name} undeclared under version 1",
+            f"{name} needs schema_version 2",
+            text,
+            as_v1_undeclared,
+        )
+    case(
+        "version 3", "schema_version", _legacy_cell_text(post), lambda m: m.update(schema_version=3)
+    )
+    for name, text in (("no-config", no_config), ("sd-check", sd_bad)):
+        case(f"{name} undeclared", "defects: declared", text, lambda m: m.update(defects=[]))
+        case(
+            f"{name} stale",
+            "defects: declared",
+            _legacy_cell_text(post),
+            lambda m, k=name: m["defects"].append({"kind": k, "detail": "x"}),
+        )
+    case(
+        "sd-check with another detail",
+        "defects: declared",
+        sd_bad,
+        lambda m: m["defects"][0].update(detail="rounding"),
+    )
     case("no ##RUN## rows", "no ##RUN## line", _legacy_cell_text(post), after=strip_runs)
     case(
         "conflicting PROV digests",
@@ -1791,6 +2233,68 @@ def _legacy_self_test(expect):
     case("stray file", "expected exactly", _legacy_cell_text(post), after=stray)
 
 
+def _losses_self_test(expect, example, reader, metric):
+    """verdicts/losses/: the schema, the pairing with the run, when a run has one."""
+    schema = load_json(LOSSES_SCHEMA_PATH)
+    expect("losses schema uses only enforced keywords", unsupported_keywords(schema), None)
+    name = f"{example['date']}-{example['campaign']}"
+    plain = example["scenarios"][0]
+    hole = {**plain, "name": "hole", "parameters": {**plain["parameters"], "blackhole": "24,25"}}
+    m = {**example, "scenarios": [plain, hole]}
+    row = {"n": 20, "metrics": {"pdr": metric}, "verdict": "PAIRED-WORSE"}
+    pair = {"scenario": "hole", "control": plain["name"]}
+    rows = [{**pair, "arm": a, **row} for a in plain["arms"]]
+    doc = {"schema_version": 1, "run": name, "reader": reader, "losses": rows}
+    for what, changed, needle in (
+        ("losses validate", {}, None),
+        ("losses of another run", {"run": "2026-01-01-x"}, "is not"),
+        ("losses by another reader", {"reader": {**reader, "tag": "v9.0.0"}}, "its reader is not"),
+        ("losses without an arm", {"losses": rows[1:]}, "are not the run's"),
+        ("losses against another control", {"losses": [{**rows[0], "control": "x"}]}, "are not"),
+        ("no losses", {"losses": []}, "at least 1 required"),
+    ):
+        expect(what, losses_errors({**doc, **changed}, m, name, reader), needle)
+    # the attack grid's own rule: AODV's whole pdr interval below 0
+    family, arm = ATTACK_GRID_PRIMARY
+    url = "https://github.com/swarm-routing/benchmarks/blob/{}/suites/{}.toml"
+    grid = {
+        **m,
+        "preregistration": {"url": url.format("a" * 40, ATTACK_GRID)},
+        "scenarios": [plain, {**hole, "name": family}],
+    }
+
+    def lost(hi, metric_name="pdr", **changed):
+        stat = {"delta": -5.0, "ci95_lo": -9.0, "ci95_hi": hi, "p": None}
+        rows_ = [
+            {**x, "scenario": family, "metrics": {metric_name if x["arm"] == arm else "pdr": stat}}
+            for x in rows
+        ]
+        return losses_errors({**doc, "losses": rows_}, {**grid, **changed}, name, reader)
+
+    expect("the attack bites", lost(-0.1), None)
+    expect("the attack does not bite", lost(0.0), "reaches 0.0, not below 0")
+    expect("the interval crosses 0", lost(1.5), "the attack does not bite")
+    expect("no pdr of the primary arm", lost(-0.1, "nrl"), "no pdr loss of aodv")
+    other = {"url": url.format("a" * 40, "other")}
+    expect("another suite has no such rule", lost(1.5, preregistration=other), None)
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "x.json")
+        for what, run, text, needle in (
+            ("no attackers, no file", example, None, None),
+            ("attackers, no file", m, None, "a run with attackers has one"),
+            ("attackers, a file", m, json.dumps(doc), None),
+            ("attackers, not JSON", m, "{", "not readable"),
+            ("no attackers, a file", example, json.dumps(doc), "no attacked scenario"),
+        ):
+            if text is not None:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ok = losses_check(path, run, name, reader)
+            expect(f"losses file: {what}", [] if ok else [buf.getvalue()], needle)
+
+
 def _verdict_self_test(expect, example):
     """verdicts/: the schema, the pairing with runs/, the comparisons."""
     schema = load_json(VERDICT_SCHEMA_PATH)
@@ -1821,6 +2325,7 @@ def _verdict_self_test(expect, example):
         ],
     }
     expect("verdict validates", verdict_errors(doc, example, name), None)
+    _losses_self_test(expect, example, doc["reader"], metric)
     expect("verdict of another run", verdict_errors(doc, example, "2026-01-01-x"), "is not")
     expect("verdict at the registered reference", verdict_errors(doc, example, name, "aodv"), None)
     flipped = {
@@ -1981,6 +2486,10 @@ def _suite_self_test(expect, failures, example, arms, seeds):
         ("reference", [], "reference: not a string"),
         ("base_image", {"ref": 42, "digest": "sha256:0"}, "are strings"),
         ("families", {"f": {"parameters": 7}}, "parameters is not a table"),
+        ("families", {"f": {"parameters": {}, "x": 1}}, "takes only blocks besides"),
+        ("families", {"f": {"parameters": {}, "blocks": 3}}, "blocks is not an integer"),
+        ("families", {"f": {"parameters": {}, "blocks": True}}, "blocks is not an integer"),
+        ("families", {"f": {"parameters": {}, "blocks": 2}}, None),
         ("extra", 1, "not a suite key"),
         ("admitted", {"aodv": {"repo": "a/b"}}, "is the reference arm"),
         ("admitted", {"ara": {"repo": "a/b", "label": "x"}}, "needs its evidence URL"),
@@ -2210,6 +2719,16 @@ def _lock_self_test(expect, failures, example, arms):
                 return kept
 
             lock_only("a run before the lock is not checked", None, "2026-11-10", other)
+            before = "2026-11-10-before-the-lock"
+            lock_only("a run to confirm", None, before[:10], other, campaign=before[11:])
+            lock_only(
+                "a confirmation of a run dated before the lock passes",
+                None,
+                "2026-12-08",
+                other,
+                notes=f"confirms: {before}",
+                campaign="confirm-before",
+            )
             lock_only("a run on the lock's digest passes", None, "2026-11-20", old)
             lock_only(
                 "a run off the lock's digest fails", "is not ns3-image.lock's", "2026-12-01", old
@@ -2241,6 +2760,39 @@ def _lock_self_test(expect, failures, example, arms):
                 other,
                 notes=f"confirms: {older}",
                 campaign="confirm-other",
+            )
+            # two runs on a digest the lock never allowed (#262)
+            pair = ("2026-12-05-never-a", "2026-12-06-never-b")
+            for _ in range(2):  # the second time round both exist
+                for me, confirmed, needle in (
+                    (pair[0], pair[1], "which is no other run"),
+                    (pair[1], pair[0], "which is itself off the lock"),
+                ):
+                    if os.path.isdir(os.path.join(root, pair[1])) and me == pair[0]:
+                        needle = "which is not earlier"
+                    lock_only(
+                        f"{me} confirms {confirmed}",
+                        needle,
+                        me[:10],
+                        other,
+                        notes=f"confirms: {confirmed}",
+                        campaign=me[11:],
+                    )
+            lock_only(
+                "confirms a confirmation run",
+                "which is itself off the lock",
+                "2026-12-07",
+                old,
+                notes="confirms: 2026-12-02-confirm-ok",
+                campaign="confirm-chain",
+            )
+            lock_only(
+                "confirms a run of the same day",
+                "which is not earlier",
+                "2026-12-02",
+                old,
+                notes="confirms: 2026-12-02-confirm-ok",
+                campaign="confirm-same-day",
             )
     with tempfile.TemporaryDirectory() as empty:
         try:
@@ -2537,6 +3089,246 @@ def self_test():
         ),
     )
     case(
+        "attackers the manifest does not name",
+        "##CONFIG## blackhole=24,25, the manifest's scenario paper-50n means blackhole=(none)",
+        cell=lambda m: _cell(m, arms, seeds, extra=["##CONFIG## scenario=paper blackhole=24,25"]),
+    )
+
+    # an attacked scenario needs its control: the same scenario, no attacker
+    control = {"cells/control.txt": _cell(fresh(), arms, seeds)}
+
+    def with_control(edit, **changed):
+        def mutate(m):
+            plain = json.loads(json.dumps(m["scenarios"][0]))
+            edit(m)
+            plain["parameters"].update(changed)
+            m["scenarios"].append({**plain, "name": "control"})
+            entry = {"path": "cells/control.txt", "kind": "cell", "scenario": "control"}
+            m["files"].append({**entry, "sha256": "0" * 64})
+
+        return mutate
+
+    def attacked(key, value, keys):
+        """The manifest names attackers; the cell's scenario line carries `keys`."""
+        return (
+            setp(["scenarios", 0, "parameters", key], value),
+            lambda m: _cell(
+                m,
+                arms,
+                seeds,
+                extra=attack_lines(drop=(lambda a, s: 3) if key == "grayhole" else None),
+            ).replace("firstRun=1\n", f"firstRun=1{keys}\n", 1),
+        )
+
+    def attack_lines(drop=None, relay=lambda arm, seed: 5, skip=(), sent=" hopTx=900"):
+        drop = drop or relay  # a blackhole drops all it is asked to forward
+        return [
+            line
+            for arm in arms
+            for s in seeds
+            if (arm, s) not in skip
+            for line in (
+                f"##DROPID## {s} {arm}{sent} hopRx=800",
+                f"##DIAG## {s} {arm} attack relayed={relay(arm, s)} dropped={drop(arm, s)}",
+            )
+        ]
+
+    for name, needle, key, value, keys in (
+        ("blackholes", None, "blackhole", "24,25", " blackhole=24,25"),
+        ("grayholes", None, "grayhole", "24,25,0.5", " grayhole=24,25 grayholeDrop=0.5"),
+        ("one blackhole", None, "blackhole", 24, " blackhole=24"),
+        ("one blackhole as a float", None, "blackhole", 24.0, " blackhole=24"),
+        ("other ids", "means blackhole=24,25", "blackhole", "24,25", " blackhole=24"),
+        ("no attackers", "blackhole=(none), the manifest", "blackhole", "24,25", ""),
+        (
+            "another drop probability",
+            "##CONFIG## grayholeDrop=0.2, the manifest's scenario paper-50n means grayholeDrop=0.5",
+            "grayhole",
+            "24,25,0.5",
+            " grayhole=24,25 grayholeDrop=0.2",
+        ),
+        (
+            "blackholes for grayholes",
+            "##CONFIG## blackhole=24,25, the manifest's scenario paper-50n means blackhole=(none)",
+            "grayhole",
+            "24,25,0.5",
+            " blackhole=24,25",
+        ),
+    ):
+        edit, cell = attacked(key, value, keys)
+        case(f"attacked cell: {name}", needle, with_control(edit), cell=cell, extra_files=control)
+    first, last = arms[0], arms[-1]
+    stray_seed = [
+        line
+        for a in arms
+        for line in (
+            f"##DROPID## 99 {a} hopTx=900 hopRx=800",
+            f"##DIAG## 99 {a} attack relayed=5 dropped=5",
+        )
+    ]
+    for name, needle, lines in (
+        (
+            "one seed without a drop",
+            None,
+            attack_lines(relay=lambda a, s: 0 if s == seeds[0] else 5),
+        ),
+        (
+            "nothing dropped on one arm",
+            f"{last}: not measurable: the attackers dropped nothing over all seeds",
+            attack_lines(relay=lambda a, s: 0 if a == last else 5),
+        ),
+        (
+            "a blackhole that forwards",
+            f"{last}: not measurable: a blackhole forwarded data (seeds {seeds[0]})",
+            attack_lines(drop=lambda a, s: 4 if (a, s) == (last, seeds[0]) else 5),
+        ),
+        ("no attack lines", f"{first}: not measurable: no attack line for seeds", []),
+        (
+            "an attack line missing for one seed",
+            f"{first}: not measurable: no attack line for seeds {seeds[2]}",
+            attack_lines(skip={(first, seeds[2])}),
+        ),
+        (
+            "overheard frames",
+            f"so they count overheard ones (seeds {seeds[1]})",
+            attack_lines(relay=lambda a, s: 901 if (a, s) == (first, seeds[1]) else 5),
+        ),
+        ("a malformed attack line", "malformed attack line", attack_lines(drop=lambda a, s: "x")),
+        (
+            "a digit int() refuses",
+            "malformed attack line",
+            attack_lines(drop=lambda a, s: "\u00b2"),
+        ),
+        ("a second attack line", "a second attack line", attack_lines() * 2),
+        (
+            "two counts of the frames sent",
+            f"{first} seed {seeds[0]}: two hopTx counts that differ",
+            [*attack_lines(), f"##DROPID## {seeds[0]} {first} hopTx=901 hopRx=800"],
+        ),
+        (
+            "the same count of the frames sent twice",
+            None,
+            [*attack_lines(), f"##DROPID## {seeds[0]} {first} hopTx=900 hopRx=800"],
+        ),
+        (
+            "a drop only in a seed the run does not have",
+            f"{last}: not measurable: the attackers dropped nothing over all seeds",
+            attack_lines(relay=lambda a, s: 0) + stray_seed,
+        ),
+        (
+            "attack lines for a seed the run does not have",
+            f"{first}: not measurable: attack lines for seeds 99, not the manifest's",
+            attack_lines() + stray_seed,
+        ),
+        (
+            "no count of the frames sent",
+            f"{first}: not measurable: no ##DROPID## hopTx count for seeds",
+            attack_lines(sent=""),
+        ),
+        (
+            "a malformed count of the frames sent",
+            f"{first}: not measurable: no ##DROPID## hopTx count for seeds",
+            attack_lines(sent=" hopTx=9x"),
+        ),
+    ):
+        case(
+            f"attacked cell: {name}",
+            needle,
+            with_control(setp(["scenarios", 0, "parameters", "blackhole"], "24,25")),
+            extra_files=control,
+            cell=lambda m, lines=lines: _cell(m, arms, seeds, extra=lines).replace(
+                "firstRun=1\n", "firstRun=1 blackhole=24,25\n", 1
+            ),
+        )
+    hole = setp(["scenarios", 0, "parameters", "blackhole"], "24,25")
+
+    def ran(old, new, text=control["cells/control.txt"]):
+        assert old in text, old
+        return {"cells/control.txt": text.replace(old, new, 1)}
+
+    def attacked_cell(m, old="firstRun=1\n", new="firstRun=1 blackhole=24,25\n"):
+        text = _cell(m, arms, seeds, extra=attack_lines())
+        return text.replace("firstRun=1\n", "firstRun=1 blackhole=24,25\n", 1).replace(old, new, 1)
+
+    half = f"##RUN## {seeds[10]} {first} "
+    slice2 = "##CONFIG## scenario=paper nNodes=50 time=900 runs=10 firstRun=11"
+    for name, needle, files in (
+        ("another speed", "- against speed=1 (seeds", ran("firstRun=1\n", "firstRun=1 speed=1\n")),
+        (
+            "an attribute",
+            "- against attr X=1 (seeds",
+            ran("firstRun=1\n", "firstRun=1\n##CONFIG## attr X=1\n"),
+        ),
+        ("the same time as 900.0", None, ran("firstRun=1\n", "firstRun=1 time=900.0\n")),
+        ("other seed slices", None, ran(half, f"{slice2}\n{half}")),
+        (
+            "another speed in one seed slice",
+            f"- against speed=1 (seeds {_ranges(set(seeds[10:]))})",
+            ran(half, f"{slice2} speed=1\n{half}"),
+        ),
+        ("the attackers only", None, control),
+    ):
+        case(
+            f"attacked cell against its control: {name}",
+            needle,
+            with_control(hole),
+            extra_files=files,
+            cell=attacked_cell,
+        )
+    args_a = "##ARGS## routing-compare --protocols=ara,aodv --runs=20 --firstRun=1 --speed=10"
+    args_b = "##ARGS## routing-compare --speed=10 --protocols=aodv,ara --runs=5 --blackhole=1"
+    one_row = f"##CONFIG## scenario=paper\n##RUN## 1 {first} 9\n"
+    expect(
+        "settings: order, slice and attackers do not count",
+        []
+        if cell_settings([one_row + args_a]) == cell_settings([one_row + args_b])
+        else ["differ"],
+        None,
+    )
+    expect(
+        "settings: the command line counts",
+        []
+        if cell_settings([one_row + args_a]) != cell_settings([one_row + args_a + " --speed=1"])
+        else ["the same"],
+        None,
+    )
+    case(
+        "attacked cell against its control: a seed spelled 01",
+        "- against attr X=1 (seeds 1)",
+        with_control(hole),
+        extra_files=ran(
+            f"##RUN## {seeds[0]} {first} ",
+            f"##CONFIG## scenario=paper nNodes=50 time=900 runs=1 firstRun=1\n"
+            f"##CONFIG## attr X=1\n##RUN## 0{seeds[0]} {first} 95.1 18.4 258.5 12.51 6.06 27.79 "
+            "2.5 120.5 7.7219\n##CONFIG## scenario=paper nNodes=50 time=900 runs=19 firstRun=2\n"
+            "# was: ",
+        ),
+        cell=attacked_cell,
+    )
+    long = f"##CONFIG## x=1\n%s##RUN## {10**18} {first} 1\n"
+    got = cell_settings([long % "##CONFIG## attr X=1\n"])
+    expect("a 19-digit seed is compared", [] if list(got) == [(first, 10**18)] else [got], None)
+    case(
+        "attacked cell: a control with 50.0 nodes for 50",
+        None,
+        with_control(hole, nNodes=50.0),
+        extra_files=control,
+        cell=attacked_cell,
+    )
+    for name, edit, files in (
+        ("no control", hole, None),
+        ("a control with other parameters", with_control(hole, pause=30), control),
+    ):
+        case(
+            f"attacked cell: {name}",
+            "paper-50n: 0 control scenarios",
+            edit,
+            extra_files=files,
+            cell=lambda m: _cell(m, arms, seeds, extra=attack_lines()).replace(
+                "firstRun=1\n", "firstRun=1 blackhole=24,25\n", 1
+            ),
+        )
+    case(
         "##CONFIG## protocols in another order",
         None,
         cell=lambda m: _cell(
@@ -2752,13 +3544,14 @@ def self_test():
             g("init", "-q", "-b", "main")
             os.makedirs(os.path.join(repo, "runs", "2026-11-20-a"))
             os.makedirs(os.path.join(repo, "legacy", "src", "c1"))
-            os.makedirs(os.path.join(repo, "verdicts"))
+            os.makedirs(os.path.join(repo, "verdicts", "losses"))
             for rel, text in (
                 ("runs/2026-11-20-a/c.txt", "1\n"),
                 ("runs/2026-11-20-a/d.txt", "2\n"),
                 ("legacy/src/c1/c1.txt", "1\n"),
                 ("legacy/src/INDEX.md", "i\n"),
                 ("verdicts/2026-11-20-a.json", "{}\n"),
+                ("verdicts/losses/2026-11-20-a.json", "{}\n"),
             ):
                 with open(os.path.join(repo, rel), "w", encoding="utf-8") as f:
                     f.write(text)
@@ -2780,6 +3573,12 @@ def self_test():
 
             scenario("new run", None, lambda: write("runs/2026-11-21-b/c.txt", "x\n"))
             scenario("new verdict", None, lambda: write("verdicts/2026-11-21-b.json", "{}\n"))
+            scenario("new losses", None, lambda: write("verdicts/losses/2026-11-21-b.json", "{}\n"))
+            scenario(
+                "a merged losses file edited",
+                "edits a merged verdict",
+                lambda: write("verdicts/losses/2026-11-20-a.json", "{ }\n"),
+            )
             scenario("an aggregate changes", None, lambda: write("verdicts/index.json", "[]\n"))
             scenario(
                 "edit a merged verdict",
