@@ -148,7 +148,9 @@ reusable cell (its text names `inputs.key`; `dispatch` reads the caller at the
 plan's `ref`), every job has a key, campaign.cell_key over what pins it: the
 image digest, the commits (`<repo>@<source_sha>`, each module the caller's
 `modules:` builds at source_sha, and each `name=owner/repo@<commit>[:subdir]`
-of its `dependencies:`, whole locators), the harness and its flags (sorted; protocols, seeds), and the
+of its `dependencies:`, whole locators; where the caller has a prebuilt job
+beside a build one, only for a job on an ns-3 base image, `ns3-dev` or `ns3`,
+as the others build nothing, #559), the harness and its flags (sorted; protocols, seeds), and the
 marker contract. `dispatch` passes it; the cell writes it into ##PROV## and
 names its artifact `benchmark-cell-<key>`. Before dispatching a job,
 `dispatch` looks in the repository for an unexpired artifact of a successful
@@ -294,6 +296,9 @@ ARTIFACT = "benchmark-cell"  # what reusable-benchmark-cell.yml uploads; -<key> 
 ARTIFACT_RE = re.compile(rf"{ARTIFACT}(-[0-9a-f]{{64}})?")
 RESULTS = ("results.txt", "paper-results.txt", "satellite-results.txt")
 IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
+# An ns-3 base image, which holds no module: a cell on it builds its own.
+BASE_IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/ns3(-dev)?[@:]")
+CELL_CALL = "/reusable-benchmark-cell.yml@"  # a caller's job that runs the cell
 # A rolling image (rolling_image: true): a tag, resolved once per campaign.
 TAG_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -1169,11 +1174,12 @@ def campaign_module():
 
 
 def read_caller(repo, wf, ref):
-    """(own modules, dependencies) the caller workflow builds, or None when it
+    """(own modules, dependencies, prebuilt) of the caller workflow, or None when it
     forwards no `key` input to the reusable cell. own: each `name=path` of its
     `modules:` (built at source_sha); dependencies: (spec, name, commit) of each
     `name=owner/repo@<commit>[:subdir]` it pins. The key covers the whole
-    locators (path, subdir); ##PROV## names only name@commit."""
+    locators (path, subdir); ##PROV## names only name@commit. for_image() says
+    which of it holds for a job. prebuilt: whether a job of it builds nothing."""
     out = gh(f"repos/{repo}/contents/.github/workflows/{wf}?ref={ref}", "--jq", ".content")
     text = base64.b64decode(out).decode()
     if "inputs.key" not in text:
@@ -1181,7 +1187,19 @@ def read_caller(repo, wf, ref):
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     m = MODULES_RE.search(code)  # one line, `modules: a=ns3 b=x`, maybe quoted or commented
     value = re.sub(r"\s+#.*$", "", m.group(1)).strip().strip("\"'") if m else ""
-    return value.split(), DEP_RE.findall(code)
+    # Its jobs that call the reusable cell: does one build nothing (prebuilt)?
+    calls = [j for j in re.split(r"^  (?=[\w-]+:\s*$)", code, flags=re.M) if CELL_CALL in j]
+    prebuilt = any(not re.search(r"^\s*(modules|dependencies|stage):", j, re.M) for j in calls)
+    return value.split(), DEP_RE.findall(code), prebuilt
+
+
+def for_image(caller, image):
+    """(own modules, dependencies) a job on `image` builds. A caller with a
+    prebuilt job beside a build one builds only on an ns-3 base image (#559)."""
+    own, deps, prebuilt = caller
+    if prebuilt and not BASE_IMAGE_RE.match(image):
+        return [], []
+    return own, deps
 
 
 def cell_modules(repo, sha, caller):
@@ -1426,14 +1444,15 @@ def cmd_dispatch(plan, a):
         sha, image = pins[arm]
         key = reused = None
         if caller is not None:
-            key = campaign_module().cell_key(image, cell_modules(repo, sha, caller), harness, args)
+            built = for_image(caller, image)
+            key = campaign_module().cell_key(image, cell_modules(repo, sha, built), harness, args)
             reused = keyed_run(repo, key) if a.reuse else None
         if a.dry_run:
             counts["reuse" if reused else "run"] += 1
             print(f"{label}\t{key or '-'}\t" + (f"reuse run {reused}" if reused else "run"))
             continue
         if reused:
-            own = prov_modules(sha, caller)
+            own = prov_modules(sha, built)
             why = check_reused(repo, work, reused, sha, image, key, own, f"{harness} {args}")
             if why:
                 sys.exit(
@@ -1522,7 +1541,8 @@ def tag_commit(repo, tag):
 def recover_key(plan, repo, caller, job, sha, image):
     """The cell key of one job (label, cell, arm, workflow, inputs) on `image`."""
     harness, args, _version = legacy_command(job[3], job[4], plan["program"])
-    return campaign_module().cell_key(image, cell_modules(repo, sha, caller), harness, args)
+    mods = cell_modules(repo, sha, for_image(caller, image))
+    return campaign_module().cell_key(image, mods, harness, args)
 
 
 def recover_images(plan, repo, caller, titled, state):

@@ -676,7 +676,8 @@ def _dispatch_key():
         (f"swarm-core=swarm-routing/ns3-swarm-core@{DEP1}", "swarm-core", DEP1),
         (f"routing-bench=swarm-routing/ns3-tools@{DEP2}:ns3/routing-bench", "routing-bench", DEP2),
     ]
-    expect(caller == (["ara=ns3"], want_deps), "caller", caller)
+    expect(caller == (["ara=ns3"], want_deps, False), "caller", caller)
+    caller = cp.for_image(caller, IMAGE)  # its one job builds on any image
     expect(cp.prov_modules(SHA, caller) == set(KEY_MODULES.split(",")), "prov-modules", caller)
     # the key covers the locators: another subdir at the same commit is another cell
     other = (caller[0], [(want_deps[0][0] + ":other", *want_deps[0][1:]), want_deps[1]])
@@ -701,6 +702,51 @@ def _dispatch_key():
         expect(
             all("key" not in b["inputs"] for _u, b in plain.dispatched), "no-key", plain.dispatched
         )
+
+
+# AntHocNet's shape (#559): a prebuilt job for campaign images, a build job for bases.
+BOTH_CALLER = f"""
+jobs:
+  cell:
+    uses: swarm-routing/.github/.github/workflows/reusable-benchmark-cell.yml@main
+    with:
+      image: ${{{{ inputs.image }}}}
+      key: ${{{{ inputs.key }}}}
+  cell-build:
+    uses: swarm-routing/.github/.github/workflows/reusable-benchmark-cell.yml@main
+    with:
+      image: ${{{{ inputs.image }}}}
+      key: ${{{{ inputs.key }}}}
+      modules: anthocnet=ns3/anthocnet
+      dependencies: |
+        swarm-core=swarm-routing/swarm-adapter-ns3@{DEP1}
+"""
+
+
+@case("dispatch: a caller with a prebuilt and a build job reuses cells of both (#559)")
+def _dispatch_both_modes():
+    bumped = BOTH_CALLER.replace(DEP1, "e" * 40)
+    base = "ghcr.io/swarm-routing/ns3-dev@sha256:" + "b" * 64
+    built = f"anthocnet@{SHA},swarm-core@{DEP1}"
+    with tempfile.TemporaryDirectory() as d:
+        for name, image, modules, same_key in (
+            ("prebuilt", IMAGE, f"anthocnet@{SHA},swarm-core@{SHA}", True),
+            ("build", base, built, False),
+        ):
+            plan, fake = plan_of(d, image=image), FakeGh(caller=BOTH_CALLER, modules=modules)
+            dispatch(plan, os.path.join(d, name), fake, cap=10)
+            keys = [b["inputs"]["key"] for _u, b in fake.dispatched]
+            err = dispatch(plan, os.path.join(d, name + "2"), fake, cap=10)
+            expect(len(fake.dispatched) == 7 and "(7 reused)" in err, f"{name}-reused", err)
+            other = FakeGh(caller=bumped, modules=modules)
+            dispatch(plan, os.path.join(d, name + "3"), other, cap=10)
+            moved = [b["inputs"]["key"] for _u, b in other.dispatched]
+            expect((moved == keys) == same_key, f"{name}-key-on-bump", (keys, moved))
+        # A build cell whose ##PROV## names another dependency commit is refused.
+        fake = FakeGh(caller=BOTH_CALLER, modules=built.replace(DEP1, "e" * 40))
+        dispatch(plan, os.path.join(d, "stale"), fake, cap=10)
+        err = dispatch(plan, os.path.join(d, "stale2"), fake, cap=10)
+        expect("reuse: control/grid: run 101" in err and "modules" in err, "build-stale", err)
 
 
 @case("dispatch: an unchanged plan re-dispatched reuses every cell; --dry-run shows it (#155)")
