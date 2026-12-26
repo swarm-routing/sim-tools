@@ -1530,6 +1530,13 @@ def _delay99_beyond_mean_fails():
     expect(levels == [], "delay99-at-bound", f"expected no reports, got {levels}\n{out}")
 
 
+@case("#533: a negative delay99 FAILs, not only the heavy-tail WARN")
+def _delay99_negative_fails():
+    levels, out = run_results(delay_ms="2.6", delay99_ms="-1.0")
+    expect(sorted(levels) == ["FAIL", "WARN"], "delay99-negative", f"got {levels}\n{out}")
+    expect("negative delay99" in out, "delay99-negative", f"no reason given\n{out}")
+
+
 @case("#259 mean delay below the one-ISL propagation floor FAILs")
 def _isl_floor_fires():
     levels, out = run_isl(delay_ms="3.2", delay99_ms="3.4")

@@ -3183,7 +3183,7 @@ def cmd_results(a):
                     f"{tag}: delay99 {d99} > 100 x mean delay "
                     f"{delay}: no delay distribution gives both",
                 )
-            for k, v in (("delay", delay), ("nrl", nrl), ("jitter", jit)):
+            for k, v in (("delay", delay), ("delay99", d99), ("nrl", nrl), ("jitter", jit)):
                 if v is not None and v < 0:
                     report("FAIL", f"{tag}: negative {k} ({v})")
             if pdr is not None and pdr == 0.0:
