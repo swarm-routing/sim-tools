@@ -113,12 +113,12 @@ for path, old, new, want in DEFECTS:
         expect(f"{path}: {new!r} not found ({want!r}; got {got})", any(want in g for g in got))
 
 # An anchor that names no scenario resolves on the preset with scenario = "";
-# with no family left on that preset it is a finding. Two families have it
-# (legacy, wsn-convergecast, #478): both are renamed.
+# with no family left on that preset it is a finding. Three families have it
+# (legacy, wsn-convergecast, #478, partition-merge, #415): all are renamed.
 with tempfile.TemporaryDirectory() as tmp:
     base = Path(tmp) / "scenarios"
     shutil.copytree(REPO / "scenarios", base)
-    for fam in ("legacy", "wsn-convergecast"):
+    for fam in ("legacy", "partition-merge", "wsn-convergecast"):
         f = base / fam / "preset.toml"
         f.write_text(
             f.read_text(encoding="utf-8").replace('\nscenario = ""\n', '\nscenario = "none"\n', 1),
@@ -152,12 +152,17 @@ expect(
     and " --time=30 " in lines[0],
 )
 SCENE = REPO / "scenarios" / "disaster" / "fixtures"
+SPLIT = REPO / "scenarios" / "partition-merge" / "fixtures"
 GOOD = {
     "disaster-main": "scenario=disaster nNodes=47 time=1 runs=1 firstRun=1 areaX=1000 areaY=500 "
     "speed=5 pause=1 range=0 propagation=urban mobility=trace "
     "buildings=120,170,320,330;680,170,880,330 "
     f"traceFile={SCENE / 'disaster.ns2'} flowsFile={SCENE / 'disaster.flows'} "
     "transport=udp flows=20 cbrBps=8000 offTime=0 rateManager=constant2",
+    "partition-merge": "scenario= nNodes=43 time=11 runs=1 firstRun=1 areaX=2000 areaY=300 speed=5 "
+    f"pause=1 range=300 propagation=range mobility=trace traceFile={SPLIT / 'partition.ns2'} "
+    f"flowsFile={SPLIT / 'partition.flows'} transport=udp flows=10 cbrBps=8000 offTime=0 "
+    "rateManager=constant2",
     "fanet-main": "scenario=fanet nNodes=30 time=1 runs=1 firstRun=1 areaX=1000 areaY=1000 "
     "areaZ=300 speed=30 speedMin=10 pause=0 range=350 propagation=range mobility=gaussmarkov "
     "transport=udp flows=10 cbrBps=2048",

@@ -1,0 +1,20 @@
+# partition/merge scene (#62), tools/bench/partition_scene.py gen --seed 1
+# nodes 43 (team A 0-19, team B 20-39, bridges 40-42)
+# phase merged 0 150
+# phase split 150 300
+# phase merged 300 450
+# phase split 450 600
+# phase merged 600 750
+# phase split 750 900
+# cross 5 6 7 8 9
+# src dst start stop cbrBps
+16 13 2.198 900 2048
+5 6 9.325 900 2048
+7 1 0.094 900 2048
+23 28 9.817 900 2048
+34 26 0.323 900 2048
+9 21 2.533 900 2048
+2 25 5.520 900 2048
+18 27 0.092 900 2048
+37 8 7.647 900 2048
+29 16 0.847 900 2048

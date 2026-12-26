@@ -43,6 +43,8 @@ preset, its preflight rules and its anchors, every value sourced, and a
   nothing moving, on 802.11a;
 - [disaster area](docs/families/disaster.md): responders by role around a
   walled incident site;
+- [partition and merge](docs/families/partition-merge.md): two teams joined by
+  a bridge that withdraws and comes back;
 - [legacy defaults](docs/families/legacy.md): the preset-free cells
   (dense-small, heavy-load).
 
