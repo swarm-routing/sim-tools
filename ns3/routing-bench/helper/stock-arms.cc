@@ -118,6 +118,20 @@ private:
 class DsdvArm : public Arm {
 public:
     std::string Name() const override { return "dsdv"; }
+    // AntHocNet#420: dsdv::RoutingProtocol advertises GetAddress(1, 0) alone, so
+    // on a node with several interfaces its neighbours learn next hops they
+    // cannot resolve, LookForQueuedPackets ignores the failed lookup, and DSDV
+    // forwards on a null output device: an assertion in a debug build, a bare
+    // SIGSEGV in an optimized one. Refused by the topology, not by the harness:
+    // on one link per node DSDV is correct.
+    void Validate(const RunContext& scenario) const override {
+        NS_ABORT_MSG_IF(scenario.maxInterfaces > 1,
+                        "dsdv cannot run on this ISL topology: ns-3's DSDV assumes one "
+                        "non-loopback interface per node, but a node here holds up to "
+                            << scenario.maxInterfaces
+                            << ", each on its own subnet, and DSDV would forward on a null "
+                               "output device (AntHocNet#420). Drop dsdv from --protocols.");
+    }
     void InstallRouting(InternetStackHelper& internet, RunContext&) override {
         internet.SetRoutingHelper(m_dsdv);
     }

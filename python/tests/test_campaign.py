@@ -1578,6 +1578,30 @@ def test_step_limit():
             os.environ["NS3_CAMPAIGN_PERF"] = old_env
 
 
+@contextlib.contextmanager
+def image_lock():
+    """The validator checks a run's base image against the history of
+    swarm-routing/.github's ns3-image.lock (swarm-routing/benchmarks#211): a
+    repository whose lock names BASE before every run here, so it stays offline."""
+    old = os.environ.get("NS3_IMAGE_LOCK_REPO")
+    with tempfile.TemporaryDirectory() as repo:
+        with open(os.path.join(repo, "ns3-image.lock"), "w", encoding="utf-8") as f:
+            f.write(f"NS3_VERSION=3.48\nIMAGE_OPTIMIZED_DIGEST={BASE}\n")
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"]
+        when = {"GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"}
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run([*git, "add", "ns3-image.lock"], check=True)
+        subprocess.run([*git, "commit", "-qm", "lock"], check=True, env={**os.environ, **when})
+        os.environ["NS3_IMAGE_LOCK_REPO"] = repo
+        try:
+            yield
+        finally:
+            if old is None:
+                del os.environ["NS3_IMAGE_LOCK_REPO"]
+            else:
+                os.environ["NS3_IMAGE_LOCK_REPO"] = old
+
+
 def fails(mod, needle, change):
     plan = example()
     change(plan)
@@ -1586,16 +1610,17 @@ def fails(mod, needle, change):
 
 
 if __name__ == "__main__":
-    test_validate()
-    test_plan_and_inputs()
-    test_stage()
-    test_campaign()
-    test_build_inline()
-    test_recover()
-    test_pinned_base()
-    test_cell_key()
-    test_reuse()
-    test_image_gone()
-    test_cost()
-    test_step_limit()
+    with image_lock():
+        test_validate()
+        test_plan_and_inputs()
+        test_stage()
+        test_campaign()
+        test_build_inline()
+        test_recover()
+        test_pinned_base()
+        test_cell_key()
+        test_reuse()
+        test_image_gone()
+        test_cost()
+        test_step_limit()
     print("test_campaign: all ok")

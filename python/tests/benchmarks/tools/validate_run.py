@@ -9,8 +9,13 @@ the files it lists (cells of raw marker lines, the pre-registration, others).
   validate_run.py check RUN_DIR [...]     one or more runs, fully
   validate_run.py all [RUNS_ROOT]         every entry of runs/ (default: this
                                           repo's runs/); a directory without a
-                                          manifest fails (golden rule 11)
-  validate_run.py manifest FILE           a manifest alone: schema and the checks
+                                          manifest fails (golden rule 11); then
+                                          every suite under suites/ (--suites DIR)
+                                          check and all read ns3-image.lock's
+                                          history from --ns3-lock DIR (default
+                                          $NS3_IMAGE_LOCK_REPO, else the cache
+                                          `make ns3-lock` fills) and fail without it
+  validate_run.py manifest FILE          a manifest alone: schema and the checks
                                           that need no data (e.g. the example)
   validate_run.py legacy all [ROOT]       every legacy cell under legacy/ (default:
                                           this repo's) and each source's generated
@@ -51,7 +56,30 @@ What a full check enforces:
     those parameters unchecked;
   - every ##PROV## line names the base digest, the campaign-image digest and
     every module commit, and no other digest or commit;
-  - a supersedes entry names an existing run.
+  - a supersedes entry names an existing run;
+  - the base image digest is the IMAGE_OPTIMIZED_DIGEST swarm-routing/.github's
+    ns3-image.lock named on the run's date (its history in a clone, --ns3-lock;
+    a run before the lock's first version is not checked), unless the notes
+    name the run it confirms on the same digest, `confirms: <run>` (#211);
+  - when the preregistration is the URL of suites/<name>.toml at a commit of
+    swarm-routing/benchmarks, the run against that version of the suite (read
+    with git show): the suite's base image ref and digest, its seeds, one
+    scenario per family with the family's parameters and no other, the
+    reference arm and every stock arm in each, and every other arm admitted.
+
+What a suite check enforces (suites/<name>.toml, ADR-0002 item 3): exactly the
+keys schema_version (1), name (the file's), reference, first_seed, seeds (>= 20),
+admitted (the
+protocols other than the reference: each its repo, and optionally subdir or
+install; a label needs its evidence URL) and
+families (each exactly its parameters); a suite under suites/ also its
+budget_minutes (runner-minutes per plan, > 0) and triggers (the release
+triggers that run it), which a version a run pinned may lack; optionally stock
+(arms every scenario runs besides the reference, neither it nor admitted). Only
+a version a run pinned may name its base_image (an immutable -optimized-<sha7>
+or -optimized-<sha7>-r<run id>-<attempt> ref and its digest) and harness (the
+routing-bench repo, commit and subdir): since #244 both come from
+ns3-image.lock when a plan is written.
 
 What a legacy check enforces (legacy/<source>/<cell>/, ADR-0003): the manifest
 against schemas/legacy-manifest.schema.json; the directory holds exactly the
@@ -79,11 +107,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA_PATH = os.path.join(REPO, "schemas", "manifest.schema.json")
 MARKERS_DIR = os.path.join(REPO, "schemas", "markers")
 EXAMPLE_PATH = os.path.join(REPO, "schemas", "examples", "manifest.example.json")
+VERDICT_SCHEMA_PATH = os.path.join(REPO, "schemas", "verdict.schema.json")
+INDEX_SCHEMA_PATH = os.path.join(REPO, "schemas", "runs-index.schema.json")
+VERDICTS_DIR = os.path.join(REPO, "verdicts")
+# verdicts/<yyyy-mm-dd>-<campaign>.json is a run's verdict; any other name there
+# is an aggregate its own generator writes and checks (the index, the overview).
+RUN_VERDICT = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9._-]*\.json$")
 MANIFEST = "manifest.json"
 
 MARKER = re.compile(r"^##([A-Z]+)##(?:\s+(.*))?$")
@@ -191,6 +226,8 @@ def schema_errors(inst, schema, root, path="manifest"):
                 errs += schema_errors(val, props[key], root, f"{path}.{key}")
             elif schema.get("additionalProperties") is False:
                 errs.append(f"{path}: unknown field '{key}'")
+            elif isinstance(schema.get("additionalProperties"), dict):
+                errs += schema_errors(val, schema["additionalProperties"], root, f"{path}.{key}")
     if "anyOf" in schema:
         branches = [schema_errors(inst, s, root, path) for s in schema["anyOf"]]
         if all(branches):
@@ -441,8 +478,9 @@ def cell_errors(path, rel, contract, m, rows, scen):
     return errs
 
 
-def run_errors(run_dir):
-    """Every problem of one run directory."""
+def run_errors(run_dir, repo=REPO, lock=None):
+    """Every problem of one run directory; `repo` is the git clone a pinned suite is read from,
+    `lock` the ns3-image.lock history (lock_history) the run's image is checked against."""
     run_dir = os.path.normpath(run_dir)
     name = os.path.basename(run_dir)
     mpath = os.path.join(run_dir, MANIFEST)
@@ -473,6 +511,10 @@ def run_errors(run_dir):
     sup = m.get("supersedes")
     if sup and not os.path.isfile(os.path.join(os.path.dirname(run_dir), sup["run"], MANIFEST)):
         errs.append(f"supersedes: run {sup['run']} does not exist")
+    errs += run_suite_errors(m, repo)
+    if lock is not None:
+        errs += lock_errors(run_dir, m, lock)
+    errs += reference_errors(run_dir, m, on_disk)
     contract = known_marker_versions().get(m["markers"]["schema_version"])
     if contract is None:
         return errs
@@ -507,6 +549,34 @@ def run_errors(run_dir):
     return errs
 
 
+def reference_errors(run_dir, m, on_disk):
+    """The run's reference arm must come from its pre-registration (#89): a TOML
+    plan file with `reference`, or a pinned suite (whose check covers it). An
+    issue URL names none, so tools/verdicts.py could not write the verdict."""
+    pre = m["preregistration"]
+    if "url" in pre:
+        if SUITE_URL.match(pre["url"]):
+            return []
+        return [
+            "preregistration: a URL other than a pinned suite names no reference arm; "
+            "use a TOML plan file with `reference` or a pinned suite (#89)"
+        ]
+    if pre["path"] not in on_disk:
+        return []  # reported as missing above
+    try:
+        with open(os.path.join(run_dir, pre["path"]), "rb") as f:
+            ref = tomllib.load(f).get("reference")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return [f"preregistration: {pre['path']} is not a TOML plan with `reference` (#89)"]
+    if not isinstance(ref, str):
+        return [f"preregistration: {pre['path']} names no `reference` arm (#89)"]
+    return [
+        f"preregistration: reference {ref} is not an arm of {s['name']}"
+        for s in m["scenarios"]
+        if ref not in s["arms"]
+    ]
+
+
 def _ranges(nums):
     return ",".join(str(n) for n in sorted(nums))
 
@@ -521,7 +591,7 @@ def report(label, errs):
     return not errs
 
 
-def check_all(root):
+def check_all(root, lock=None):
     if not os.path.isdir(root):
         print(f"OK   {root}: no runs yet")
         return True
@@ -531,8 +601,499 @@ def check_all(root):
         if not os.path.isdir(path):
             ok = report(path, [f"{entry}: runs/ holds only run directories"]) and ok
         else:
-            ok = report(path, run_errors(path)) and ok
+            ok = report(path, run_errors(path, lock=lock)) and ok
     return ok
+
+
+# --- verdicts (#89) -------------------------------------------------------------
+
+# verdicts/<run>.json is generated by tools/verdicts.py with the pinned reader,
+# which CI runs to fail on drift. This side needs no reader: every run has its
+# verdict file and every verdict file its run, each validates against
+# schemas/verdict.schema.json, and its comparisons are exactly the run's
+# scenarios x non-reference arms.
+
+
+def preregistered_reference(run_dir, m, repo=REPO):
+    """The reference arm the run's pre-registration names (a TOML plan's
+    `reference`, or the pinned suite's), or None when it names none: run_errors
+    reports that."""
+    pre = m["preregistration"]
+    try:
+        if "path" in pre:
+            with open(os.path.join(run_dir, pre["path"]), "rb") as f:
+                ref = tomllib.load(f).get("reference")
+        else:
+            hit = SUITE_URL.match(pre["url"])
+            if not hit:
+                return None
+            shown = _git(repo, "show", f"{hit[1]}:suites/{hit[2]}.toml")
+            if shown.returncode:
+                return None
+            ref = tomllib.loads(shown.stdout).get("reference")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    return ref if isinstance(ref, str) else None
+
+
+def verdict_errors(doc, m, run_name, reference=None):
+    """`reference`: the pre-registered reference arm, when the run names one."""
+    schema = load_json(VERDICT_SCHEMA_PATH)
+    errs = schema_errors(doc, schema, schema, "verdict")
+    if errs:
+        return errs
+    if doc["run"] != run_name:
+        errs.append(f"verdict: run {doc['run']} is not {run_name}")
+    if reference is not None and doc["reference"] != reference:
+        errs.append(f"verdict: reference {doc['reference']} is not the pre-registered {reference}")
+    want = [(s["name"], a) for s in m["scenarios"] for a in s["arms"] if a != doc["reference"]]
+    got = [(c["scenario"], c["arm"]) for c in doc["comparisons"]]
+    if got != want:
+        errs.append(f"verdict: comparisons {got} are not the run's {want}")
+    return errs
+
+
+def build_index(runs_root):
+    """The runs index: every run with its manifest's pins, from the tree alone."""
+    runs = []
+    mschema = load_json(SCHEMA_PATH)
+    for entry in sorted(os.listdir(runs_root) if os.path.isdir(runs_root) else []):
+        mpath = os.path.join(runs_root, entry, MANIFEST)
+        if not os.path.isfile(mpath):
+            continue
+        try:
+            m = load_json(mpath)
+        except (OSError, ValueError):
+            continue  # the run check reports it
+        if schema_errors(m, mschema, mschema):
+            continue  # an invalid manifest: the run check reports it
+        pre = m["preregistration"]
+        hit = SUITE_URL.match(pre.get("url", ""))
+        runs.append(
+            {
+                "run": entry,
+                "date": m["date"],
+                "campaign": m["campaign"],
+                "base_image": {k: m["base_image"][k] for k in ("ref", "digest")},
+                "campaign_image": {k: m["campaign_image"][k] for k in ("ref", "digest")},
+                "modules": [{k: x[k] for k in ("name", "repo", "commit")} for x in m["modules"]],
+                "harness": m["harness"],
+                "scenarios": [
+                    {
+                        "name": s["name"],
+                        "family": s["name"],
+                        "arms": s["arms"],
+                        "parameters": s["parameters"],
+                    }
+                    for s in m["scenarios"]
+                ],
+                "seeds": m["seeds"],
+                "commands": m["commands"],
+                "preregistration": pre.get("url") or f"runs/{entry}/{pre['path']}",
+                "suite": {"name": hit[2], "commit": hit[1]} if hit else None,
+                "supersedes": m.get("supersedes", {}).get("run"),
+                "superseded_by": [],
+                "verdict": f"verdicts/{entry}.json",
+            }
+        )
+    by_name = {r["run"]: r for r in runs}
+    for r in runs:
+        if r["supersedes"] in by_name:
+            by_name[r["supersedes"]]["superseded_by"].append(r["run"])
+    return {"schema_version": 1, "runs": runs}
+
+
+def index_text(runs_root):
+    """verdicts/index.json as tools/verdicts.py writes it."""
+    return json.dumps(build_index(runs_root), indent=2) + "\n"
+
+
+def verdicts_check_all(runs_root, verdicts_root):
+    runs = (
+        {e for e in os.listdir(runs_root) if os.path.isdir(os.path.join(runs_root, e))}
+        if os.path.isdir(runs_root)
+        else set()
+    )
+    files = (
+        {f for f in os.listdir(verdicts_root) if RUN_VERDICT.match(f)}
+        if os.path.isdir(verdicts_root)
+        else set()
+    )
+    ok = True
+    ipath = os.path.join(verdicts_root, "index.json")
+    if os.path.isfile(ipath):
+        try:
+            idx, parsed = load_json(ipath), True
+        except (OSError, ValueError) as e:
+            parsed, errs = False, [f"not JSON ({e})"]
+        if parsed:  # a parsed null is a schema error, not a skip
+            ischema = load_json(INDEX_SCHEMA_PATH)
+            errs = schema_errors(idx, ischema, ischema, "index")
+            with open(ipath, "rb") as f:  # bytes: a CRLF copy is not the generated file
+                if not errs and f.read() != index_text(runs_root).encode("utf-8"):
+                    errs.append("index: not the generated one (tools/verdicts.py write)")
+        ok = report(ipath, errs) and ok
+    elif runs:
+        ok = report(ipath, ["missing: the runs index (#89)"]) and ok
+    for f in sorted(files - {f"{r}.json" for r in runs}):
+        ok = report(os.path.join(verdicts_root, f), [f"{f}: no run of that name"]) and ok
+    for r in sorted(runs):
+        path = os.path.join(verdicts_root, f"{r}.json")
+        if f"{r}.json" not in files:
+            ok = report(path, ["missing: every run carries its verdict file (#89)"]) and ok
+            continue
+        try:
+            doc = load_json(path)
+            m = load_json(os.path.join(runs_root, r, MANIFEST))
+        except (OSError, ValueError) as e:
+            ok = report(path, [f"not readable ({e})"]) and ok
+            continue
+        mschema = load_json(SCHEMA_PATH)
+        if schema_errors(m, mschema, mschema):
+            ok = report(path, ["not checked: the run's manifest is invalid (see the run)"]) and ok
+            continue
+        ref = preregistered_reference(os.path.join(runs_root, r), m)
+        ok = report(path, verdict_errors(doc, m, r, ref)) and ok
+    return ok
+
+
+# --- suites (ADR-0002 item 3, #23) --------------------------------------------
+
+# A suite is suites/<name>.toml. A run is recorded against one by pinning it:
+# its preregistration is the URL of the suite file at a commit, and the run is
+# checked against that version, so a family added later never fails a merged run.
+SUITES_DIR = os.path.join(REPO, "suites")
+SUITE_URL = re.compile(
+    r"^https://github\.com/swarm-routing/benchmarks/blob/([0-9a-f]{40})/"
+    r"suites/([a-z0-9][a-z0-9._-]*)\.toml$"
+)
+ADMITTED_KEYS = {"repo", "subdir", "install", "label", "evidence"}
+SUITE_REPO = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
+# A module spec's subdir, as the campaign driver's `name=owner/repo@commit:subdir`
+# (tools/release_run.py MODULE): it is written into a quoted plan string.
+SUITE_SUBDIR = re.compile(r"^[A-Za-z0-9._/-]+$")
+SUITE_KEYS = {
+    "schema_version",
+    "name",
+    "reference",
+    "first_seed",
+    "seeds",
+    "admitted",
+    "families",
+}
+# Optional: stock arms (ns-3's own protocols, not ours) every scenario runs
+# besides the reference. Required of a suite that plans release runs (suites/
+# today), optional in a version a run pinned before they existed (#23).
+SUITE_OPTIONAL = {"stock"}
+SUITE_PLANNING = {"budget_minutes", "triggers"}
+# Only in a version a run pinned before #244: a suite under suites/ takes both
+# from ns3-image.lock when its plan is written (tools/release_run.py).
+SUITE_PAST = {"base_image", "harness"}
+HARNESS_KEYS = {"repo", "commit", "subdir"}
+SUITE_TRIGGERS = ("protocol-release", "ns3-release", "tool-release")
+
+
+def _int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def suite_errors(s, name, planning=True):
+    """The shape of one suite; `name` is its file's stem. `planning`: the suite
+    plans release runs (suites/ today), so every admitted protocol needs its
+    repo; False checks a version a run pinned, which may predate `repo`."""
+    need = SUITE_KEYS | (SUITE_PLANNING if planning else set())
+    errs = [f"{k}: missing" for k in sorted(need - set(s))]
+    known = SUITE_KEYS | SUITE_OPTIONAL | SUITE_PLANNING | SUITE_PAST
+    errs += [f"{k}: not a suite key" for k in sorted(set(s) - known)]
+    if planning:
+        errs += [f"{k}: comes from ns3-image.lock (#244)" for k in sorted(set(s) & SUITE_PAST)]
+    if errs:
+        return errs
+    if s["schema_version"] != 1:
+        errs.append(f"schema_version: {s['schema_version']} is not 1")
+    for k in ("name", "reference"):
+        if not isinstance(s[k], str):
+            errs.append(f"{k}: not a string")
+    if errs:
+        return errs
+    if s["name"] != name:
+        errs.append(f"name: {s['name']} is not the file's name {name}")
+    if not _int(s["first_seed"]) or s["first_seed"] < 1:
+        errs.append("first_seed: not an integer >= 1")
+    if not _int(s["seeds"]) or s["seeds"] < 20:
+        errs.append("seeds: not an integer >= 20 (golden rule 6)")
+    if "budget_minutes" in s and not (_int(s["budget_minutes"]) and s["budget_minutes"] > 0):
+        errs.append("budget_minutes: not an integer > 0 (runner-minutes per plan)")
+    trig = s.get("triggers", [])
+    if not isinstance(trig, list) or len(set(map(str, trig))) != len(trig):
+        errs.append("triggers: not a list without repeats")
+    else:
+        errs += [
+            f"triggers: {t!r} is none of {', '.join(SUITE_TRIGGERS)}"
+            for t in trig
+            if t not in SUITE_TRIGGERS
+        ]
+    h = s.get("harness", {"repo": "a/b", "commit": "0" * 40, "subdir": "x"})
+    if not (
+        isinstance(h, dict)
+        and set(h) == HARNESS_KEYS
+        and all(isinstance(h[k], str) for k in HARNESS_KEYS)
+        and SUITE_REPO.fullmatch(h["repo"])
+        and re.fullmatch(r"[0-9a-f]{40}", h["commit"])
+        and SUITE_SUBDIR.fullmatch(h["subdir"])
+    ):
+        errs.append("harness: needs exactly repo (owner/repo), commit (40 hex) and subdir")
+    stock = s.get("stock", [])
+    if not (isinstance(stock, list) and all(isinstance(a, str) and a for a in stock)):
+        errs.append("stock: not a list of arm names")
+        stock = []
+    elif len(set(stock)) != len(stock):
+        errs.append("stock: an arm is listed twice")
+    for a in stock:
+        if a == s["reference"]:
+            errs.append(f"stock: {a} is the reference arm")
+        elif isinstance(s["admitted"], dict) and a in s["admitted"]:
+            errs.append(f"stock: {a} is also admitted")
+    base = s.get("base_image")
+    if "base_image" not in s:
+        pass  # the lock's, which every run is checked against (lock_errors)
+    elif not isinstance(base, dict) or set(base) != {"ref", "digest"}:
+        errs.append("base_image: needs exactly ref and digest")
+    elif not all(isinstance(base[k], str) for k in ("ref", "digest")):
+        errs.append("base_image: ref and digest are strings")
+    else:
+        if "latest" in base["ref"] or not re.search(
+            r"-optimized-[0-9a-f]{7}(-r[0-9]+-[0-9]+)?$", base["ref"]
+        ):
+            errs.append(
+                f"base_image: {base['ref']} is not an immutable optimized tag (rules 11, 13)"
+            )
+        if not DIGEST.fullmatch(str(base["digest"])):
+            errs.append(f"base_image: {base['digest']} is not a sha256 digest")
+    adm = s["admitted"]
+    if not isinstance(adm, dict) or not adm:
+        errs.append("admitted: no protocol")
+    else:
+        if s["reference"] in adm:
+            errs.append(f"admitted: {s['reference']} is the reference arm")
+        for arm, a in adm.items():
+            if not isinstance(a, dict) or set(a) - ADMITTED_KEYS:
+                errs.append(f"admitted.{arm}: takes only {', '.join(sorted(ADMITTED_KEYS))}")
+            elif (planning or "repo" in a) and not (
+                isinstance(a.get("repo"), str) and SUITE_REPO.fullmatch(a["repo"])
+            ):
+                errs.append(f"admitted.{arm}: repo is not owner/repo")
+            elif "subdir" in a and not (
+                isinstance(a["subdir"], str) and SUITE_SUBDIR.fullmatch(a["subdir"])
+            ):
+                errs.append(f"admitted.{arm}: subdir is not a module directory ([A-Za-z0-9._/-]+)")
+            elif any(k in a and not (isinstance(a[k], str) and a[k]) for k in ("install", "label")):
+                errs.append(f"admitted.{arm}: install and label are non-empty strings")
+            elif "label" in a and not (
+                isinstance(a.get("evidence"), str) and a["evidence"].startswith("https://")
+            ):
+                errs.append(f"admitted.{arm}: a label needs its evidence URL")
+    fam = s["families"]
+    if not isinstance(fam, dict) or not fam:
+        errs.append("families: none")
+    else:
+        for f, v in fam.items():
+            if not isinstance(v, dict) or set(v) != {"parameters"}:
+                errs.append(f"families.{f}: needs exactly parameters")
+            elif not isinstance(v["parameters"], dict):
+                errs.append(f"families.{f}: parameters is not a table")
+    return errs
+
+
+def suites_check_all(root):
+    if not os.path.isdir(root):
+        print(f"OK   {root}: no suites yet")
+        return True
+    ok = True
+    for entry in sorted(os.listdir(root)):
+        path = os.path.join(root, entry)
+        if not entry.endswith(".toml") or not os.path.isfile(path):
+            ok = report(path, [f"{entry}: suites/ holds only <name>.toml files"]) and ok
+            continue
+        try:
+            with open(path, "rb") as f:
+                s = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            ok = report(path, [f"not TOML ({e})"]) and ok
+            continue
+        ok = report(path, suite_errors(s, entry[: -len(".toml")])) and ok
+    return ok
+
+
+def _same_value(a, b):
+    """Equal, numbers by value (900 == 900.0), a bool never equal to a number."""
+    num = (int, float)
+    if (
+        isinstance(a, bool)
+        or isinstance(b, bool)
+        or not (isinstance(a, num) and isinstance(b, num))
+    ):
+        return type(a) is type(b) and a == b
+    return a == b
+
+
+def _same_params(run, suite):
+    return set(run) == set(suite) and all(_same_value(run[k], suite[k]) for k in suite)
+
+
+def run_suite_errors(m, repo=REPO):
+    """When the preregistration pins a suite, the run against that suite version."""
+    hit = SUITE_URL.match(m["preregistration"].get("url", ""))
+    if not hit:
+        return []
+    commit, name = hit.groups()
+    where = f"suite {name}@{commit[:7]}"
+    shown = _git(repo, "show", f"{commit}:suites/{name}.toml")
+    if shown.returncode:
+        return [f"{where}: not readable in this clone ({shown.stderr.strip()})"]
+    try:
+        s = tomllib.loads(shown.stdout)
+    except tomllib.TOMLDecodeError as e:
+        return [f"{where}: not TOML ({e})"]
+    errs = [f"{where}: {e}" for e in suite_errors(s, name, planning=False)]
+    if errs:
+        return errs
+    for k in ("ref", "digest") if "base_image" in s else ():
+        if m["base_image"][k] != s["base_image"][k]:
+            errs.append(f"{where}: base_image.{k} is not the suite's {s['base_image'][k]}")
+    want = list(range(s["first_seed"], s["first_seed"] + s["seeds"]))
+    if sorted(m["seeds"]) != want:
+        errs.append(f"{where}: seeds are not the suite's {want[0]}..{want[-1]}")
+    scen = {x["name"]: x for x in m["scenarios"]}
+    for f in sorted(set(s["families"]) - set(scen)):
+        errs.append(f"{where}: family {f} has no scenario (a suite run covers every family)")
+    for f in sorted(set(scen) - set(s["families"])):
+        errs.append(f"{where}: scenario {f} is not a family of the suite")
+    for f in sorted(set(scen) & set(s["families"])):
+        if not _same_params(scen[f]["parameters"], s["families"][f]["parameters"]):
+            errs.append(f"{where}: {f} parameters are not the family's")
+        arms = scen[f]["arms"]
+        if s["reference"] not in arms:
+            errs.append(f"{where}: {f} lacks the reference arm {s['reference']}")
+        stock = s.get("stock", [])
+        for a in stock:
+            if a not in arms:
+                errs.append(f"{where}: {f} lacks the stock arm {a}")
+        others = [a for a in arms if a != s["reference"] and a not in stock]
+        for a in others:
+            if a not in s["admitted"]:
+                errs.append(f"{where}: {f} arm {a} is not admitted to the suite")
+        if not others:
+            errs.append(f"{where}: {f} has no admitted protocol, only the reference")
+    return errs
+
+
+# --- the org's one simulator image (#211, swarm-routing/.github#1205) ----------
+
+# swarm-routing/.github's ns3-image.lock names the image every registered or
+# published run uses (maintainer decision 2026-12-08, swarm-routing/.github
+# #1197). A run is checked against the lock as it stood on the run's date, read
+# from the lock's history in a clone of swarm-routing/.github (`make ns3-lock`):
+# its base image digest must be the IMAGE_OPTIMIZED_DIGEST in force that day
+# (the last version committed before it, or any committed on it). A run dated
+# before the lock's first version predates the rule. The one exception is a
+# confirmation run of an older image: a `confirms: <run>` line in its notes
+# names an existing run on the same base digest. Legacy cells are not runs and
+# are never checked.
+NS3_LOCK = "ns3-image.lock"
+NS3_LOCK_KEY = "IMAGE_OPTIMIZED_DIGEST"
+NS3_LOCK_DIR = os.environ.get(
+    "NS3_IMAGE_LOCK_REPO",
+    os.path.join(os.path.expanduser("~"), ".cache", "swarm-routing", "ns3-image-lock"),
+)
+CONFIRMS = re.compile(r"^confirms: ([0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9][a-z0-9._-]*)$")
+
+
+def lock_history(repo):
+    """[(UTC commit date, IMAGE_OPTIMIZED_DIGEST, commit)] of every version of
+    ns3-image.lock in the clone `repo`, oldest first by full UTC commit time (not
+    by place in the history, which need not be monotonic). Raises ValueError when
+    the clone is shallow (its history may lack the versions a run needs) or a
+    version is unreadable."""
+    shallow = _git(repo, "rev-parse", "--is-shallow-repository")
+    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+        raise ValueError(
+            f"{repo}: a shallow clone; {NS3_LOCK} needs its whole history "
+            f"(`git -C {repo} fetch --unshallow origin main`, or `make ns3-lock`)"
+        )
+    log = _git(repo, "log", "--format=%H %cI", "--", NS3_LOCK)
+    if log.returncode:
+        raise ValueError(f"{repo}: no git history of {NS3_LOCK} ({log.stderr.strip()})")
+    out = []
+    for line in reversed(log.stdout.split("\n")):
+        if not line.strip():
+            continue
+        commit, when = line.split()
+        day = datetime.datetime.fromisoformat(when).astimezone(datetime.timezone.utc)
+        text = _git(repo, "show", f"{commit}:{NS3_LOCK}")
+        values = dict(
+            ln.split("=", 1)
+            for ln in text.stdout.splitlines()
+            if "=" in ln and not ln.lstrip().startswith("#")
+        )
+        digest = values.get(NS3_LOCK_KEY, "")
+        if text.returncode or not DIGEST.fullmatch(digest):
+            raise ValueError(f"{NS3_LOCK}@{commit[:7]}: no {NS3_LOCK_KEY} sha256 digest")
+        out.append((day, digest, commit))
+    if not out:
+        raise ValueError(f"{repo}: {NS3_LOCK} has no version (a clone of swarm-routing/.github?)")
+    out.sort(key=lambda v: v[0])  # stable: equal times keep their history order
+    return [(day.date().isoformat(), digest, commit) for day, digest, commit in out]
+
+
+def lock_digests(history, date):
+    """The digests ns3-image.lock allowed on `date`, or None before its first version."""
+    before = [d for day, d, _c in history if day < date]
+    on = [d for day, d, _c in history if day == date]
+    if not before and not on:
+        return None
+    return set(before[-1:] + on)
+
+
+def lock_errors(run_dir, m, history):
+    """A run against ns3-image.lock on its date (#211)."""
+    allowed = lock_digests(history, m["date"])
+    digest = m["base_image"]["digest"]
+    if allowed is None or digest in allowed:
+        return []
+    confirms = [
+        hit[1] for ln in str(m.get("notes", "")).splitlines() if (hit := CONFIRMS.match(ln.strip()))
+    ]
+    if not confirms:
+        return [
+            f"base_image.digest {digest} is not {NS3_LOCK}'s {NS3_LOCK_KEY} on {m['date']} "
+            f"({', '.join(sorted(allowed))}); a confirmation run of an older image names "
+            "the run it confirms in its notes, `confirms: <run>` (#211)"
+        ]
+    errs = []
+    for run in confirms:
+        path = os.path.join(os.path.dirname(os.path.normpath(run_dir)), run, MANIFEST)
+        if run == os.path.basename(os.path.normpath(run_dir)) or not os.path.isfile(path):
+            errs.append(f"notes: confirms {run}, which is no other run under runs/")
+            continue
+        try:
+            other = load_json(path)["base_image"]["digest"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            errs.append(f"notes: confirms {run}, whose manifest is unreadable ({e})")
+            continue
+        if other != digest:
+            errs.append(f"notes: confirms {run}, which ran on {other}, not this run's {digest}")
+    return errs
+
+
+def load_lock(path):
+    """The lock history in the clone at `path`; ValueError when there is none."""
+    if not os.path.isdir(path):
+        raise ValueError(
+            f"{NS3_LOCK}: no clone of swarm-routing/.github at {path} "
+            "(`make ns3-lock`, or --ns3-lock DIR)"
+        )
+    return lock_history(path)
 
 
 # --- the legacy (pre-org) archive (ADR-0003) ----------------------------------
@@ -919,14 +1480,25 @@ def _git(repo, *args):
 
 
 def immutable_errors(repo, base):
-    """Changes under runs/ and legacy/ since the merge base with `base` that touch
-    a merged run or a merged legacy cell. legacy/<source>/INDEX.md is generated
+    """Changes under runs/, legacy/ and verdicts/ since the merge base with `base`
+    that touch a merged run, a merged legacy cell or a merged verdict file. legacy/<source>/INDEX.md is generated
     (validate_run.py legacy checks it), so it may change."""
     mb = _git(repo, "merge-base", base, "HEAD")
     if mb.returncode:
         return [f"git merge-base {base} HEAD failed: {mb.stderr.strip()}"]
     mb = mb.stdout.strip()
-    diff = _git(repo, "diff", "--name-status", "--no-renames", mb, "HEAD", "--", "runs/", "legacy/")
+    diff = _git(
+        repo,
+        "diff",
+        "--name-status",
+        "--no-renames",
+        mb,
+        "HEAD",
+        "--",
+        "runs/",
+        "legacy/",
+        "verdicts/",
+    )
     if diff.returncode:
         return [f"git diff failed: {diff.stderr.strip()}"]
     errs = []
@@ -934,6 +1506,16 @@ def immutable_errors(repo, base):
     for line in diff.stdout.splitlines():
         status, path = line.split("\t", 1)
         parts = path.split("/")
+        if parts[0] == "verdicts":
+            if len(parts) != 2 or not RUN_VERDICT.match(parts[1]):
+                continue  # a generated aggregate (index, overview): checked by its generator
+            # a merged run's verdict file is immutable like the run (#89); it may be
+            # added once, for a run merged before verdicts existed
+            if status != "A":
+                errs.append(
+                    f"{path}: {verbs.get(status[0], 'changes')} a merged verdict (golden rule 10)"
+                )
+            continue
         if parts[0] == "legacy":
             if len(parts) == 3 and parts[2] == LEGACY_INDEX:
                 continue
@@ -984,6 +1566,8 @@ def _make_run(root, m, cell_text, extra_files=None):
     os.makedirs(os.path.join(run, "cells"), exist_ok=True)
     files = {"cells/paper-50n.txt": cell_text, **(extra_files or {})}
     for rel, text in files.items():
+        if text is None:  # a file the case leaves out
+            continue
         with open(os.path.join(run, rel), "w", encoding="utf-8") as f:
             f.write(text)
     for entry in m["files"]:
@@ -1207,6 +1791,509 @@ def _legacy_self_test(expect):
     case("stray file", "expected exactly", _legacy_cell_text(post), after=stray)
 
 
+def _verdict_self_test(expect, example):
+    """verdicts/: the schema, the pairing with runs/, the comparisons."""
+    schema = load_json(VERDICT_SCHEMA_PATH)
+    expect("verdict schema uses only enforced keywords", unsupported_keywords(schema), None)
+    name = f"{example['date']}-{example['campaign']}"
+    metric = {"delta": 1.5, "ci95_lo": 0.5, "ci95_hi": 2.5, "p": None}
+    doc = {
+        "schema_version": 1,
+        "run": name,
+        "reader": {
+            "repo": "swarm-routing/sim-tools",
+            "tag": "v1.2.0",
+            "commit": "b" * 40,
+            "function": "ns3_tool.bench_parse.paired_stats",
+        },
+        "reference": "aodv",
+        "comparisons": [
+            {
+                "scenario": s["name"],
+                "arm": a,
+                "n": 20,
+                "metrics": {"pdr": metric},
+                "verdict": "PAIRED-NOISE",
+            }
+            for s in example["scenarios"]
+            for a in s["arms"]
+            if a != "aodv"
+        ],
+    }
+    expect("verdict validates", verdict_errors(doc, example, name), None)
+    expect("verdict of another run", verdict_errors(doc, example, "2026-01-01-x"), "is not")
+    expect("verdict at the registered reference", verdict_errors(doc, example, name, "aodv"), None)
+    flipped = {
+        **doc,
+        "reference": "ara",
+        "comparisons": [{**doc["comparisons"][0], "arm": "aodv"}],
+    }
+    expect(
+        "verdict with a reversed reference",
+        verdict_errors(flipped, example, name, "aodv"),
+        "is not the pre-registered aodv",
+    )
+    with tempfile.TemporaryDirectory() as run:
+        with open(os.path.join(run, "plan.toml"), "w", encoding="utf-8") as f:
+            f.write("reference = 'aodv'\n")
+        planned = {**example, "preregistration": {"path": "plan.toml"}}
+        got = preregistered_reference(run, planned)
+        expect("reference from the plan", [] if got == "aodv" else [f"got {got}"], None)
+        got = preregistered_reference(run, example)
+        expect("no reference from an issue", [] if got is None else [f"got {got}"], None)
+    bad = {**doc, "comparisons": doc["comparisons"][:0]}
+    expect("verdict missing a comparison", verdict_errors(bad, example, name), "not the run's")
+    alone = json.loads(json.dumps(example))
+    alone["scenarios"] = [{**alone["scenarios"][0], "arms": ["aodv"]}]
+    expect("a reference-only run has no comparisons", verdict_errors(bad, alone, name), None)
+    c0 = doc["comparisons"][0]
+    bad = {**doc, "comparisons": [{**c0, "metrics": {"pdr": {**metric, "p": "x"}}}]}
+    expect("verdict metric checked", verdict_errors(bad, example, name), "matches none")
+    bad = {**doc, "comparisons": [{**c0, "arm": "olsr"}]}
+    expect("verdict comparisons are the run's", verdict_errors(bad, example, name), "not the run's")
+    with tempfile.TemporaryDirectory() as root:
+        runs, verdicts = os.path.join(root, "runs"), os.path.join(root, "verdicts")
+        os.makedirs(os.path.join(runs, name))
+        os.makedirs(verdicts)
+        with open(os.path.join(runs, name, MANIFEST), "w", encoding="utf-8") as f:
+            json.dump(example, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("a run without its verdict fails", [] if not ok else ["passed"], None)
+        with open(os.path.join(verdicts, f"{name}.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8") as f:
+            f.write(index_text(runs))
+        ischema = load_json(INDEX_SCHEMA_PATH)
+        expect("index schema uses only enforced keywords", unsupported_keywords(ischema), None)
+        idx = load_json(os.path.join(verdicts, "index.json"))
+        expect("index validates", schema_errors(idx, ischema, ischema, "index"), None)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("a run with its verdict and the index passes", [] if ok else ["failed"], None)
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8") as f:
+            f.write(index_text(runs).replace('"family"', '"family" ', 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("a hand-edited index fails", [] if not ok else ["passed"], None)
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8") as f:
+            f.write(index_text(runs))
+        with open(os.path.join(verdicts, "2026-01-01-gone.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("an orphan verdict fails", [] if not ok else ["passed"], None)
+        with open(os.path.join(runs, name, MANIFEST), "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)  # no KeyError
+        expect("an invalid manifest is reported, not raised", [] if not ok else ["passed"], None)
+        with open(os.path.join(runs, name, MANIFEST), "w", encoding="utf-8") as f:
+            json.dump(example, f)
+        os.remove(os.path.join(verdicts, "2026-01-01-gone.json"))
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8") as f:
+            f.write("{}\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("a malformed index fails", [] if not ok else ["passed"], None)
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8") as f:
+            f.write("null\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)  # no UnboundLocalError
+        expect("a null index fails", [] if not ok else ["passed"], None)
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(index_text(runs))
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("a CRLF copy of the index fails", [] if not ok else ["passed"], None)
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(index_text(runs))
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("the LF index passes", [] if ok else ["failed"], None)
+        empty = {"schema_version": 1, "runs": []}
+        expect(
+            "no runs/ gives the empty index",
+            []
+            if index_text(os.path.join(root, "absent")) == json.dumps(empty, indent=2) + "\n"
+            else ["x"],
+            None,
+        )
+        idx = {"schema_version": 1, "runs": []}
+        with open(os.path.join(verdicts, "index.json"), "w", encoding="utf-8") as f:
+            json.dump(idx, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("an index without the run fails", [] if not ok else ["passed"], None)
+        os.remove(os.path.join(verdicts, "index.json"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = verdicts_check_all(runs, verdicts)
+        expect("a missing index fails", [] if not ok else ["passed"], None)
+
+
+def _suite_text(m, families):
+    """A suite file for the example manifest; `families` maps a name to its parameters."""
+    out = [
+        "schema_version = 1",
+        'name = "global"',
+        'reference = "aodv"',
+        "first_seed = 1",
+        "seeds = 20",
+        "budget_minutes = 120",
+        'triggers = ["protocol-release"]',
+        "[harness]",
+        'repo = "swarm-routing/sim-tools"',
+        f'commit = "{"e" * 40}"',
+        'subdir = "ns3/routing-bench"',
+        "[base_image]",
+        f'ref = "{m["base_image"]["ref"]}"',
+        f'digest = "{m["base_image"]["digest"]}"',
+        "[admitted.ara]",
+        'repo = "swarm-routing/ARA"',
+        'label = "anchor: written infeasibility verdict"',
+        'evidence = "https://example.invalid/verdict"',
+    ]
+    for name, params in families.items():
+        inline = ", ".join(f"{k} = {json.dumps(v)}" for k, v in params.items())
+        out += [f"[families.{name}]", f"parameters = {{ {inline} }}"]
+    return "\n".join(out) + "\n"
+
+
+def _suite_self_test(expect, failures, example, arms, seeds):
+    """Suites: the shape of each file, and a run against the version it pins."""
+    sc = example["scenarios"][0]
+    past = tomllib.loads(_suite_text(example, {sc["name"]: sc["parameters"]}))
+    good = {k: v for k, v in past.items() if k not in SUITE_PAST}
+    expect("suite shape", suite_errors(good, "global"), None)
+    expect("a pinned suite with its image", suite_errors(past, "global", planning=False), None)
+    expect(
+        "a planning suite with its image",
+        suite_errors(past, "global"),
+        "base_image: comes from ns3-image.lock",
+    )
+    for tail, needle in (("-r51062269048-1", None), ("-r51062269048", "is not an immutable")):
+        base = {**past["base_image"], "ref": f"ghcr.io/x:3.49-optimized-eec083e{tail}"}
+        got = suite_errors({**past, "base_image": base}, "global", planning=False)
+        expect(f"a pinned suite on an image tag ending in {tail}", got, needle)
+    expect("suite named after its file", suite_errors(good, "other"), "is not the file's name")
+    for key, value, needle in (
+        ("seeds", 10, ">= 20"),
+        ("reference", [], "reference: not a string"),
+        ("base_image", {"ref": 42, "digest": "sha256:0"}, "are strings"),
+        ("families", {"f": {"parameters": 7}}, "parameters is not a table"),
+        ("extra", 1, "not a suite key"),
+        ("admitted", {"aodv": {"repo": "a/b"}}, "is the reference arm"),
+        ("admitted", {"ara": {"repo": "a/b", "label": "x"}}, "needs its evidence URL"),
+        ("admitted", {"ara": {"label": "x"}}, "repo is not owner/repo"),
+        ("admitted", {"ara": {"repo": "a/b", "x": 1}}, "takes only"),
+        ("admitted", {"ara": {"repo": "a/b", "subdir": 'ns3"bad'}}, "subdir is not a module"),
+        ("admitted", {"ara": {"repo": "a/b", "subdir": "ns3\n"}}, "subdir is not a module"),
+        ("admitted", {"ara": {"repo": "a/b\n"}}, "repo is not owner/repo"),
+        ("admitted", {"ara": {"repo": "a/b", "subdir": False}}, "subdir is not a module"),
+        ("admitted", {"ara": {"repo": "a/b", "install": 1}}, "non-empty strings"),
+        ("base_image", {"ref": "ghcr.io/x:latest-optimized", "digest": "sha256:0"}, "immutable"),
+        ("budget_minutes", 0, "budget_minutes: not an integer > 0"),
+        ("budget_minutes", True, "budget_minutes: not an integer > 0"),
+        ("triggers", ["nightly"], "'nightly' is none of"),
+        ("triggers", ["ns3-release", "ns3-release"], "without repeats"),
+        ("stock", "olsr", "stock: not a list"),
+        ("stock", ["olsr", "olsr"], "listed twice"),
+        ("stock", ["aodv"], "stock: aodv is the reference arm"),
+        ("stock", ["ara"], "stock: ara is also admitted"),
+        ("harness", {"repo": "a/b", "commit": "abc", "subdir": "x"}, "harness: needs exactly"),
+        ("harness", {"repo": "a/b", "commit": "e" * 40}, "harness: needs exactly"),
+    ):
+        bad = {**good, key: value}
+        errs = suite_errors(bad, "global", planning=key not in SUITE_PAST)
+        expect(f"suite {key} {value!r}", errs, needle)
+    # A version a run pinned before `repo` existed (9cdc86c's empty entries)
+    # stays valid for that run; a planning suite still needs every repo.
+    early = {**good, "admitted": {"ara": {}}}
+    expect("a pinned suite without repo", suite_errors(early, "global", planning=False), None)
+    expect("a planning suite without repo", suite_errors(early, "global"), "repo is not")
+    sub = {**good, "admitted": {"ara": {"repo": "a/b", "subdir": "ns3"}}}
+    expect("suite subdir ns3", suite_errors(sub, "global"), None)
+    expect("suite with stock", suite_errors({**good, "stock": ["olsr"]}, "global"), None)
+    # A version pinned before budget_minutes and triggers (#23) stays valid for
+    # its run; a suite that plans release runs needs both.
+    old = {k: v for k, v in good.items() if k not in ("budget_minutes", "triggers")}
+    expect("a pinned suite without budget", suite_errors(old, "global", planning=False), None)
+    expect(
+        "a planning suite without budget", suite_errors(old, "global"), "budget_minutes: missing"
+    )
+    with tempfile.TemporaryDirectory() as root:
+        with open(os.path.join(root, "notes.md"), "w", encoding="utf-8") as f:
+            f.write("x\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = suites_check_all(root)
+        expect("suites/ holds only suites", [] if not ok else ["passed"], None)
+    with contextlib.redirect_stdout(io.StringIO()):
+        ok = suites_check_all(SUITES_DIR)
+    expect("this repo's suites", [] if ok else ["failed"], None)
+    if not shutil.which("git"):
+        failures.append("git not found: the suite run cases did not run")
+        return
+    with tempfile.TemporaryDirectory() as repo:
+        env_git = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+        def g(*a):
+            r = subprocess.run(["git", "-C", repo, *env_git, *a], capture_output=True, text=True)
+            if r.returncode:
+                failures.append(f"git {a}: {r.stderr}")
+            return r.stdout.strip()
+
+        def commit(text):
+            with open(os.path.join(repo, "suites", "global.toml"), "w", encoding="utf-8") as f:
+                f.write(text)
+            g("add", "suites/global.toml")
+            g("commit", "-q", "-m", "suite")
+            return g("rev-parse", "HEAD")
+
+        g("init", "-q", "-b", "main")
+        os.makedirs(os.path.join(repo, "suites"))
+        c1 = commit(_suite_text(example, {sc["name"]: sc["parameters"]}))
+        c2 = commit(_suite_text(example, {sc["name"]: sc["parameters"], "more": {"x": 1}}))
+        c3 = commit('stock = ["olsr"]\n' + _suite_text(example, {sc["name"]: sc["parameters"]}))
+
+        def run(name, needle, pin=c1, mutate=None, cell_arms=arms):
+            with tempfile.TemporaryDirectory() as root:
+                m = json.loads(json.dumps(example))
+                url = f"https://github.com/swarm-routing/benchmarks/blob/{pin}/suites/global.toml"
+                m["preregistration"] = {"url": url}
+                if mutate:
+                    mutate(m)
+                path = _make_run(root, m, _cell(m, cell_arms, m["seeds"]))
+                expect(name, run_errors(path, repo), needle)
+
+        def scen(**kw):
+            return lambda m: m["scenarios"][0].update(kw)
+
+        run("suite run passes", None)
+        run("suite run at a later version", "family more has no scenario", pin=c2)
+        run("suite run unknown commit", "not readable in this clone", pin="0" * 40)
+        run(
+            "suite run base digest",
+            "base_image.digest",
+            mutate=lambda m: m["base_image"].update(digest="sha256:" + "c" * 64),
+        )
+        run(
+            "suite run seeds",
+            "seeds are not the suite's",
+            mutate=lambda m: m.update(seeds=list(range(2, 22))),
+        )
+        params = {**sc["parameters"], "time": float(sc["parameters"]["time"])}
+        run("suite run numbers by value", None, mutate=scen(parameters=params))
+        params = {**sc["parameters"], "flows": True}
+        run("suite run bool is no number", "parameters are not the", mutate=scen(parameters=params))
+        params = {**sc["parameters"], "flows": 11}
+        run(
+            "suite run parameters",
+            "parameters are not the family's",
+            mutate=scen(parameters=params),
+        )
+        run(
+            "suite run arm not admitted",
+            "arm olsr is not admitted",
+            mutate=scen(arms=["olsr", "aodv"]),
+            cell_arms=["olsr", "aodv"],
+        )
+        run(
+            "suite run without the reference",
+            "lacks the reference arm aodv",
+            mutate=scen(arms=["ara"]),
+            cell_arms=["ara"],
+        )
+        run(
+            "suite run scenario outside the suite",
+            "scenario other is not a family",
+            mutate=scen(name="other"),
+        )
+        run(
+            "suite run missing a cell (family)",
+            "family more has no scenario (a suite run covers every family)",
+            pin=c2,
+        )
+        run(
+            "suite run without the stock arm",
+            "lacks the stock arm olsr",
+            pin=c3,
+        )
+        run(
+            "suite run with the stock arm",
+            None,
+            pin=c3,
+            mutate=scen(arms=["ara", "aodv", "olsr"]),
+            cell_arms=["ara", "aodv", "olsr"],
+        )
+
+
+def _lock_self_test(expect, failures, example, arms):
+    """ns3-image.lock (#211): a run against the lock's version on its date, each way."""
+    if not shutil.which("git"):
+        failures.append("git not found: the ns3-image.lock cases did not run")
+        return
+    old, new, other = ("sha256:" + c * 64 for c in "bcd")
+    expect(
+        "example is on the old digest",
+        [] if example["base_image"]["digest"] == old else ["no"],
+        None,
+    )
+
+    def g(repo, *a, when=None):
+        env = {**os.environ, "GIT_COMMITTER_DATE": when or "", "GIT_AUTHOR_DATE": when or ""}
+        r = subprocess.run(
+            ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        if r.returncode:
+            failures.append(f"git {a}: {r.stderr}")
+
+    def lock_repo_of(repo, versions):
+        g(repo, "init", "-q", "-b", "main")
+        for digest, when in versions:
+            with open(os.path.join(repo, NS3_LOCK), "w", encoding="utf-8") as f:
+                f.write(f"# the lock\nNS3_VERSION=3.49\n{NS3_LOCK_KEY}={digest}\n")
+            g(repo, "add", NS3_LOCK)
+            g(repo, "commit", "-q", "-m", "lock", when=when)
+
+    with tempfile.TemporaryDirectory() as lock_repo:
+        lock_repo_of(
+            lock_repo,
+            [
+                (old, "2026-11-15T10:00:00+00:00"),
+                (new, "2026-11-25T23:30:00-03:00"),  # 2026-11-26 in UTC
+            ],
+        )
+        history = lock_history(lock_repo)
+        expect(
+            "lock history, oldest first, UTC days",
+            []
+            if [(d, x) for d, x, _c in history] == [("2026-11-15", old), ("2026-11-26", new)]
+            else [str(history)],
+            None,
+        )
+        expect(
+            "before the lock: not checked",
+            [] if lock_digests(history, "2026-11-14") is None else ["set"],
+            None,
+        )
+        expect(
+            "the bump day allows both",
+            [] if lock_digests(history, "2026-11-26") == {old, new} else ["no"],
+            None,
+        )
+
+        with tempfile.TemporaryDirectory() as root:
+
+            def run(name, needle, date, digest, notes=None, campaign=None):
+                m = json.loads(json.dumps(example))
+                m["date"], m["base_image"]["digest"] = date, digest
+                m["campaign"] = campaign or m["campaign"]
+                if notes is not None:
+                    m["notes"] = notes
+                path = _make_run(root, m, _cell(m, arms, m["seeds"]))
+                expect(name, run_errors(path, lock=history), needle)
+                return os.path.basename(path)
+
+            # The example's own ##PROV## names its base digest; a digest other
+            # than the example's fails that check too, so these cases look for
+            # the lock's message (needle) or for its absence among the errors.
+            def lock_only(name, needle, *a, **kw):
+                before = len(failures)
+                kept = run(name, None, *a, **kw) if needle is None else run(name, needle, *a, **kw)
+                if needle is None:  # only the lock's own errors count here
+                    failures[before:] = [
+                        f for f in failures[before:] if NS3_LOCK in f or "confirms" in f
+                    ]
+                return kept
+
+            lock_only("a run before the lock is not checked", None, "2026-11-10", other)
+            lock_only("a run on the lock's digest passes", None, "2026-11-20", old)
+            lock_only(
+                "a run off the lock's digest fails", "is not ns3-image.lock's", "2026-12-01", old
+            )
+            lock_only(
+                "the bump day allows the old digest", None, "2026-11-26", old, campaign="bump-day"
+            )
+            older = lock_only("an older run", None, "2026-11-20", old, campaign="older")
+            lock_only(
+                "a confirmation run of an older image passes",
+                None,
+                "2026-12-02",
+                old,
+                notes=f"x\nconfirms: {older}",
+                campaign="confirm-ok",
+            )
+            lock_only(
+                "confirms a run that does not exist",
+                "which is no other run",
+                "2026-12-03",
+                old,
+                notes="confirms: 2026-01-01-nothing",
+                campaign="confirm-missing",
+            )
+            lock_only(
+                "confirms a run on another digest",
+                "which ran on",
+                "2026-12-04",
+                other,
+                notes=f"confirms: {older}",
+                campaign="confirm-other",
+            )
+    with tempfile.TemporaryDirectory() as empty:
+        try:
+            load_lock(os.path.join(empty, "none"))
+            failures.append("load_lock: no clone was not refused")
+        except ValueError as e:
+            expect("no lock clone is refused", [str(e)], "no clone of swarm-routing/.github")
+    # A history whose commit times are not monotonic (11-15, 11-25, then 11-20):
+    # the version in force is the latest by UTC time, not the last in history.
+    with tempfile.TemporaryDirectory() as skew:
+        lock_repo_of(
+            skew,
+            [
+                (old, "2026-11-15T10:00:00+00:00"),
+                (new, "2026-11-25T10:00:00+00:00"),
+                (other, "2026-11-20T10:00:00+00:00"),
+            ],
+        )
+        history = lock_history(skew)
+        expect(
+            "a non-monotonic history is ordered by UTC time",
+            [] if [x for _d, x, _c in history] == [old, other, new] else [str(history)],
+            None,
+        )
+        expect(
+            "a non-monotonic history: the latest version before the day",
+            [] if lock_digests(history, "2026-11-26") == {new} else ["no"],
+            None,
+        )
+        expect(
+            "a non-monotonic history: every version on the day",
+            [] if lock_digests(history, "2026-11-20") == {old, other} else ["no"],
+            None,
+        )
+        # A shallow clone shows only its newest version: a run dated before it
+        # would look like it predates the lock. It is refused, not exempted.
+        with tempfile.TemporaryDirectory() as parent:
+            shallow = os.path.join(parent, "shallow")
+            r = subprocess.run(
+                ["git", "clone", "-q", "--depth", "1", f"file://{skew}", shallow],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if r.returncode:
+                failures.append(f"git clone --depth 1: {r.stderr}")
+            try:
+                load_lock(shallow)
+                failures.append("load_lock: a shallow clone was not refused")
+            except ValueError as e:
+                expect("a shallow lock clone is refused", [str(e)], "a shallow clone")
+
+
 def self_test():
     failures = []
 
@@ -1230,6 +2317,9 @@ def self_test():
     def case(name, needle, mutate=None, cell=None, extra_files=None, before=None):
         with tempfile.TemporaryDirectory() as root:
             m = fresh()
+            m["preregistration"] = {"path": "plan.toml"}
+            m["files"].append({"path": "plan.toml", "kind": "preregistration", "sha256": "0" * 64})
+            extra_files = {"plan.toml": "reference = 'aodv'\n", **(extra_files or {})}
             if mutate:
                 mutate(m)
             if before:
@@ -1239,6 +2329,19 @@ def self_test():
             expect(name, run_errors(run), needle)
 
     case("valid run", None)
+    case(
+        "an issue URL names no reference",
+        "names no reference arm",
+        lambda m: (
+            m.update(preregistration={"url": "https://github.com/x/y/issues/1"}),
+            m["files"].pop(),
+        ),
+        extra_files={"plan.toml": None},
+    )
+    case("a plan without reference", "names no `reference`", extra_files={"plan.toml": "x = 1\n"})
+    case(
+        "a reference not an arm", "is not an arm", extra_files={"plan.toml": "reference = 'olsr'\n"}
+    )
 
     def drop(key):
         return lambda m: m.pop(key)
@@ -1265,6 +2368,22 @@ def self_test():
         "base named ns3 (swarm-routing/.github#370)",
         None,
         setp(["base_image", "ref"], "ghcr.io/swarm-routing/ns3:3.48-optimized-1a2b3c4"),
+    )
+    case(
+        "refreshed base image (swarm-routing/sim-containers#356)",
+        None,
+        setp(
+            ["base_image", "ref"],
+            "ghcr.io/swarm-routing/ns3-dev:3.48-optimized-eec083e-r51062269048-1",
+        ),
+    )
+    case(
+        "refreshed base image without its attempt",
+        "does not match",
+        setp(
+            ["base_image", "ref"],
+            "ghcr.io/swarm-routing/ns3-dev:3.48-optimized-eec083e-r51062269048",
+        ),
     )
     case(
         "rolling base tag on ns3",
@@ -1617,6 +2736,9 @@ def self_test():
             ok = check_all(root)
         expect("all fails on both", [] if not ok and "stray.txt" in buf.getvalue() else ["x"], None)
     _legacy_self_test(expect)
+    _suite_self_test(expect, failures, example, arms, seeds)
+    _lock_self_test(expect, failures, example, arms)
+    _verdict_self_test(expect, example)
     # rule 10: immutability against a merge base
     if shutil.which("git"):
         with tempfile.TemporaryDirectory() as repo:
@@ -1630,11 +2752,13 @@ def self_test():
             g("init", "-q", "-b", "main")
             os.makedirs(os.path.join(repo, "runs", "2026-11-20-a"))
             os.makedirs(os.path.join(repo, "legacy", "src", "c1"))
+            os.makedirs(os.path.join(repo, "verdicts"))
             for rel, text in (
                 ("runs/2026-11-20-a/c.txt", "1\n"),
                 ("runs/2026-11-20-a/d.txt", "2\n"),
                 ("legacy/src/c1/c1.txt", "1\n"),
                 ("legacy/src/INDEX.md", "i\n"),
+                ("verdicts/2026-11-20-a.json", "{}\n"),
             ):
                 with open(os.path.join(repo, rel), "w", encoding="utf-8") as f:
                     f.write(text)
@@ -1655,6 +2779,13 @@ def self_test():
                     f.write(text)
 
             scenario("new run", None, lambda: write("runs/2026-11-21-b/c.txt", "x\n"))
+            scenario("new verdict", None, lambda: write("verdicts/2026-11-21-b.json", "{}\n"))
+            scenario("an aggregate changes", None, lambda: write("verdicts/index.json", "[]\n"))
+            scenario(
+                "edit a merged verdict",
+                "edits a merged verdict",
+                lambda: write("verdicts/2026-11-20-a.json", "{ }\n"),
+            )
             scenario(
                 "edit a merged file",
                 "edits a merged file",
@@ -1713,6 +2844,19 @@ def main(argv=None):
     c.add_argument("runs", nargs="+")
     a = sub.add_parser("all")
     a.add_argument("root", nargs="?", default=os.path.join(REPO, "runs"))
+    for s in (c, a):
+        s.add_argument(
+            "--ns3-lock",
+            default=NS3_LOCK_DIR,
+            help="a clone of swarm-routing/.github with ns3-image.lock's history "
+            "(default: $NS3_IMAGE_LOCK_REPO, else the `make ns3-lock` cache)",
+        )
+    a.add_argument(
+        "--suites", default=SUITES_DIR, help="the suites to check too (default: suites/)"
+    )
+    a.add_argument(
+        "--verdicts", default=VERDICTS_DIR, help="the runs' verdict files (default: verdicts/)"
+    )
     mf = sub.add_parser("manifest")
     mf.add_argument("file")
     lg = sub.add_parser("legacy", help="the pre-org archive under legacy/ (ADR-0003)")
@@ -1724,13 +2868,21 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.cmd in ("check", "all"):
+        try:
+            lock = load_lock(args.ns3_lock)
+        except ValueError as e:
+            print(f"FAIL {e}", file=sys.stderr)
+            return 1
     if args.cmd == "check":
         ok = True
         for r in args.runs:
-            ok = report(r, run_errors(r)) and ok
+            ok = report(r, run_errors(r, lock=lock)) and ok
         return 0 if ok else 1
     if args.cmd == "all":
-        return 0 if check_all(args.root) else 1
+        ok = check_all(args.root, lock)
+        ok = verdicts_check_all(args.root, args.verdicts) and ok
+        return 0 if suites_check_all(args.suites) and ok else 1
     if args.cmd == "manifest":
         try:
             m = load_json(args.file)

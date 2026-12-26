@@ -77,7 +77,8 @@ jobs:
           base=$(label io.github.swarm-routing.ns3-dev.digest)
           [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::$IMAGE names no ns3-dev digest"; exit 1; }
           # The base's immutable -<sha7> tag: the ns3-dev <ver>-optimized-<sha7>
-          # tag that points at this digest. Read from the registry, not from the
+          # tag that points at this digest, or, for an image rebuilt on an unchanged
+          # commit, <ver>-optimized-<sha7>-r<run id>-<attempt>. Read from the registry, not from the
           # base's revision label: on-demand builds of older releases (3.48)
           # predate that label.
           ver=$(envvar NS3_VERSION)
@@ -93,7 +94,7 @@ jobs:
           tags=$(TOKEN="$token" VER="$ver" python3 - <<'PY'
           import json, os, re, urllib.request
           url = "https://ghcr.io/v2/swarm-routing/ns3-dev/tags/list?n=1000"
-          pat = re.escape(os.environ["VER"]) + r"-optimized-[0-9a-f]{7}"
+          pat = re.escape(os.environ["VER"]) + r"-optimized-[0-9a-f]{7}(-r[0-9]+-[0-9]+)?"
           while url:
               req = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["TOKEN"]})
               with urllib.request.urlopen(req, timeout=30) as r:
@@ -108,7 +109,7 @@ jobs:
             d=$(curl -fsSI -H "Authorization: Bearer $token" -H "Accept: $accept" "$reg/manifests/$t" | tr -d '\r' | sed -n 's/^docker-content-digest: //Ip')
             if [ "$d" = "$base" ]; then twin=$t; break; fi
           done
-          [ -n "$twin" ] || { echo "::error::no immutable ns3-dev:${ver}-optimized-<sha7> tag points at $base"; exit 1; }
+          [ -n "$twin" ] || { echo "::error::no immutable ns3-dev:${ver}-optimized-<sha7>[-r<run id>-<attempt>] tag points at $base"; exit 1; }
           mods=$(label io.github.swarm-routing.dependencies | tr ',' '\n')
           # shellcheck disable=SC2016  # expanded inside the container
           staged=$(docker run --rm "$IMAGE" bash -c 'cat /src/*/.swarm-module 2>/dev/null || true')
