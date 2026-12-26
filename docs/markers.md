@@ -103,6 +103,26 @@ After every arm and seed: `##MATCH##` and `##COMMON##` (per seed, across arms),
 the summary table and `# stddev` lines. Before the runs: `##CONFIG##`
 (`key=value`).
 
+### How `delay99` is read
+
+`delay99` (`##RUN##`, and the matched value of `##MATCH##`) is read from
+FlowMonitor's delay histogram, in bins of 1 ms, over the packets received
+(`##MATCH##`: over the smallest count of the arms in that seed):
+
+- **The rank is rounded down.** It is the first bin at which the running count
+  reaches `floor(0.99 * received)`. The usual nearest-rank percentile rounds up.
+  The two agree when `received` is a multiple of 100; otherwise this one is one
+  packet lower, so `delay99` is the same or smaller, never larger.
+- **The value is the bin's middle** in `routing-compare` (`x.5` ms), and the
+  bin's upper edge in `isl-grid` and `leo-walker`.
+- **Few packets make it unreliable.** With one packet the rank is 0:
+  `##RUN##` prints the first bin, whatever that packet's delay, and `##MATCH##`
+  prints `-`. With a few hundred, one packet can move the value by more than
+  200 ms. In three cells of published size (about 1900 to 16700 packets) it
+  moved a row by 27 ms at most and changed no comparison between arms ([#549](https://github.com/swarm-routing/sim-tools/issues/549)).
+
+This is contract v1, so every published `delay99` is read this way.
+
 ### Reading a TCP cell
 
 Under `--transport=tcp` every flow is a saturating `BulkSend` (#63), not the

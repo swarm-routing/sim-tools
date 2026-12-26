@@ -6,7 +6,7 @@
 |---|---|
 | ID | NST-004 |
 | RCAPA ticket | [swarm-routing/sim-tools#539](https://github.com/swarm-routing/sim-tools/issues/539): `[rcapa] NST-004 routing-bench attackers count and drop frames addressed to other nodes under promiscuous reception` |
-| Status | fix in review ([swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541)) |
+| Status | fixed on `main` ([swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541), `fb2013d`); no release yet |
 | Releases | fails: v1.3.0 (`c0b32385ade735dc4a8cb1bf802e104c4e385713`), the first release with `--blackhole`/`--grayhole` ([swarm-routing/sim-tools#465](https://github.com/swarm-routing/sim-tools/pull/465)); last good: none, the defect came with the options |
 | Found | 2026-12-26, by the swarm-routing/benchmarks work on its attack grid (Termite v0.2.0) |
 | Last checked | 2026-12-26 (v1.3.0 and the fix, run on ns-3.49; the ns-3 and arm sources read) |
@@ -156,6 +156,7 @@ classDiagram
 | 2026-12-26 | reproduce: the attack-grid cell on v1.3.0 ([log](https://github.com/swarm-routing/sim-tools/issues/539#issuecomment-8082439682)) |
 | 2026-12-26 | fix, and why not the simpler one ([log](https://github.com/swarm-routing/sim-tools/issues/539#issuecomment-8082442375)) |
 | 2026-12-26 | note: the sum over 100 % comes from Termite's arm ([log](https://github.com/swarm-routing/sim-tools/issues/539#issuecomment-8082445083)) |
+| 2026-12-26 | [swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541) merged as `fb2013d` |
 
 ## Links
 
