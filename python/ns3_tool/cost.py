@@ -507,6 +507,14 @@ def _mins(x, bound):
     return f"{'<=' if bound else '~'}{x:.1f}"
 
 
+def _overhead_line(over, nover):
+    return "estimate\toverhead\t" + (
+        f"{over / 60:.1f} min per run (median of {nover} run(s))"
+        if over is not None
+        else "no samples: 0 counted"
+    )
+
+
 def report(est, cap, fitted, program, profile="optimized", nover=0):
     """The estimate as tab-separated `estimate` lines."""
     lines = []
@@ -529,15 +537,7 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
             f"{_mins(r['minutes'], b)} runner-min\t{_mins(r['elapsed'], b)} min elapsed "
             f"at cap {cap}\t({why})"
         )
-    over = est["overhead"]
-    lines.append(
-        "estimate\toverhead\t"
-        + (
-            f"{over / 60:.1f} min per run (median of {nover} run(s))"
-            if over is not None
-            else "no samples: 0 counted"
-        )
-    )
+    lines.append(_overhead_line(est["overhead"], nover))
     t = est["total"]
     lines.append(
         f"estimate\ttotal\t{t['cells']} cells, {t['reusable']} reusable\t"
@@ -545,6 +545,104 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
         f"{_mins(t['elapsed'], t['bound'])} min elapsed at cap {cap}"
     )
     return lines
+
+
+# --- the budget guard (#95, #543) ----------------------------------------------
+
+
+def valid_budget(v):
+    """A budget in runner-minutes: a finite number above 0."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < math.inf
+
+
+def add_budget_args(s):
+    """dispatch's --budget-minutes and --yes-over-budget, for both kinds of plan."""
+    s.add_argument(
+        "--budget-minutes",
+        type=float,
+        metavar="N",
+        help="refuse an estimate over N runner-minutes, or an unknown one "
+        "(default: the plan's budget_minutes, else no guard; #95)",
+    )
+    s.add_argument(
+        "--yes-over-budget",
+        action="store_true",
+        help="dispatch even when the estimate is over the budget or unknown",
+    )
+
+
+def budget_of(a, plan):
+    """The budget in force: --budget-minutes, else the plan's, else None (no guard)."""
+    flag = getattr(a, "budget_minutes", None)
+    budget = flag if flag is not None else plan.get("budget_minutes")
+    if budget is not None and not valid_budget(budget):
+        sys.exit(f"--budget-minutes {budget}: runner-minutes > 0")
+    return budget
+
+
+def over_budget(total, budget):
+    """Why an estimate of `total` runner-minutes (None: unknown) breaks `budget`, or None."""
+    if total is None:
+        return f"no estimate (unknown cost) against the budget of {budget}"
+    if total > budget:
+        return f"estimated {total:.1f} runner-minutes, over the budget of {budget}"
+    return None
+
+
+def budget_guard(budget, lines, total, n, yes):
+    """Exit when the estimate (`lines`, `total` or None) of the `n` cells still
+    to send is over `budget` or unknown, unless `yes`, which prints it."""
+    why = over_budget(total, budget)
+    if why is None:
+        return
+    breakdown = "\n".join(lines or ["estimate\t(no ##PERF## samples yet)"])
+    if not yes:
+        sys.exit(
+            f"dispatch refused: {why} runner-minutes for {n} cell(s) "
+            f"not yet dispatched or reused\n{breakdown}\n"
+            "(--yes-over-budget dispatches anyway; reusable cells are not subtracted)"
+        )
+    print(f"over budget, dispatching anyway: {why}\n{breakdown}", file=sys.stderr)
+
+
+def job_estimates(rows, samples, cap, profile="optimized"):
+    """(estimate lines, total runner-minutes or None) of step_limit's `rows`,
+    whose jobs may differ in program and arms (a change-test plan's). One
+    unknown job makes the total unknown; no job costs 0, samples or not."""
+    if rows and not samples:
+        return [
+            "estimate\tno ##PERF## samples: no job's cost is known; seed the store "
+            "with cost.py seed DIR --append"
+        ], None
+    fitted = fits(samples)
+    over, nover = overhead(samples)
+    lines, secs, bound, unknown = [], [], False, 0
+    for label, program, arms, nodes, time, seeds, *rest in rows:
+        per, basis = job_wall(
+            fitted, program, arms, nodes, time, profile, rest[0] if rest else None
+        )
+        if per is None:
+            unknown += 1
+            lines.append(
+                f"estimate\t{label}\tunknown\t(no samples for its arms, no --protocols, "
+                "or no --nNodes/--time)"
+            )
+            continue
+        b = basis not in ("fit", "extrapolated")
+        bound = bound or b
+        secs.append(per * seeds + (over or 0))
+        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if b else ""
+        if basis == "extrapolated":
+            why = "\t(extrapolated: no samples of its configuration)"
+        lines.append(f"estimate\t{label}\t{_mins(secs[-1] / 60, b)} runner-min{why}")
+    lines.append(_overhead_line(over, nover))
+    total = None if unknown else sum(secs) / 60
+    elapsed = None if unknown else makespan(secs, cap) / 60
+    lines.append(
+        f"estimate\ttotal\t{len(rows)} job(s)\t{_mins(total, bound)} runner-min\t"
+        f"{_mins(elapsed, bound)} min elapsed at cap {cap}"
+    )
+    return lines, total
 
 
 # --- the step limit (#460) -----------------------------------------------------
