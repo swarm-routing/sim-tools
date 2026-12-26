@@ -10,8 +10,8 @@
  * (NS3-001, #238): nsnam/ns-3-dev!3101's own test, and a partitioned AODV
  * network that livelocks on ns-3.49 without the guard and runs with it; and
  * that the scenario's streams do not follow how many the devices take
- * (swarm-routing/AntHocNet#1222); and isl-grid, the satellite harness, on the
- * same registry (#5).
+ * (swarm-routing/AntHocNet#1222); and isl-grid and leo-walker, the satellite
+ * harnesses, on the same registry (#5).
  */
 
 #include "ns3/adhoc-wifi-mac.h"
@@ -273,6 +273,44 @@ public:
 private:
     OlsrHelper m_olsr;
 };
+
+#ifdef ROUTING_BENCH_LEO
+// #5: what leo-walker offers an arm: a position for every node, the links'
+// refresh period, and the link knowledge it asks for. It routes and sends
+// nothing: it only counts what it is told, so its control is the floods'.
+class LeoProbeArm : public Arm {
+public:
+    std::string Name() const override { return "leo-probe"; }
+    void InstallRouting(InternetStackHelper& internet, RunContext&) override {
+        internet.SetRoutingHelper(Ipv4StaticRoutingHelper());
+    }
+    int64_t AssignStreams(RunContext&, int64_t) override { return 0; }
+    LinkKnowledge Links() const override { return LinkKnowledge::Scheduled; }
+    void AfterAddresses(RunContext& run, const Ipv4InterfaceContainer& ifs) override {
+        m_addressed = ifs.GetN();
+        for (uint32_t i = 0; i < run.nodes.GetN(); ++i) {
+            const Vector v = run.position(run.nodes.Get(i));
+            if (v.x > 0 && v.y > 0 && v.z > 0) ++m_positive;
+        }
+    }
+    void LearnLinkState(RunContext&, Ptr<Node> node, Ptr<Channel> channel, bool down) override {
+        if (node && channel) ++(down ? m_down : m_up);
+    }
+    void EmitDiagnostics(RunContext& run, const Measurement& m, double, std::ostream& os) override {
+        os << "# leo-probe nodes=" << run.nodes.GetN() << " addressed=" << m_addressed
+           << " positive=" << m_positive << " period=" << run.linkDelayPeriod
+           << " flooded=" << (m.LinkStateFloods() > 0)
+           << " control=" << (m.ControlPackets() > 0) << " down=" << (m_down > 0)
+           << " up=" << (m_up > 0) << "\n";
+    }
+
+private:
+    uint32_t m_addressed = 0, m_positive = 0;
+    uint64_t m_down = 0, m_up = 0;
+};
+
+Ptr<Arm> MakeLeoProbeArm() { return Create<LeoProbeArm>(); }
+#endif
 
 // NS3-001's shape without ns-3's bug: from t = 2 s an event that schedules
 // itself with zero delay forever, so simulated time never moves again and
@@ -2195,6 +2233,7 @@ private:
              "--corridorLoadAt=15", "--removeLinks=0,0,0,1", "--protocols=sat-probe"},
             with({"--breakLink=0,0,0,1.5", "--breakAt=10", "--protocols=olsr"}),  // 17
             with({"--removeLinks=0,0,0,1x", "--protocols=olsr"}),                 // 18
+            with({"--breakLink=0,0,0,1,", "--breakAt=10", "--protocols=olsr"}),   // 19
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunIslGrid, "isl-grid");
@@ -2259,7 +2298,7 @@ private:
                               "the CSV row of a 3x3 torus without one link; got\n"
                                   << res[14].output);
 
-        const std::array<std::pair<std::size_t, const char*>, 9> refused{{
+        const std::array<std::pair<std::size_t, const char*>, 10> refused{{
             {6, "unknown protocol 'no-such-arm'"},
             {7, "'hwmp' brings its own wireless devices"},
             {8, "dsdv cannot run on this ISL topology"},
@@ -2269,6 +2308,7 @@ private:
             {16, "--removeLinks cuts a --corridorLoad corridor"},
             {17, "--breakLink expects r1,c1,r2,c2"},
             {18, "--removeLinks expects r1,c1,r2,c2"},
+            {19, "--breakLink expects r1,c1,r2,c2"},
         }};
         for (const auto& [i, reason] : refused) {
             NS_TEST_ASSERT_MSG_NE(res[i].status, 0, "run " << i << " fails");
@@ -2280,6 +2320,110 @@ private:
         }
     }
 };
+
+#ifdef ROUTING_BENCH_LEO
+// #5: leo-walker takes its arms from the registry. On an 8 x 8 shell with
+// failing links and a mass failure: the stock arms deliver; a seed prints the
+// same bytes, and an arm the same rows alone and beside another; the lines
+// above the rows come once, whatever the arms; an arm that asks for the
+// schedule gets the unpredicted failures by flood, counted as its control, and
+// one that does not gets none; geo-greedy, the harness's own control, sends
+// nothing; --sagin adds the air layer; and an arm that cannot run is refused.
+class LeoWalkerTest : public TestCase {
+public:
+    LeoWalkerTest() : TestCase("leo-walker: arms from the registry, on a moving shell (#5)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("leo-probe")) {
+            RegisterArm("leo-probe", "test: leo-walker's hooks", &MakeLeoProbeArm);
+        }
+        const auto with = [](std::vector<std::string> extra) {
+            std::vector<std::string> a{"--planes=8",       "--sats=8",       "--altitude=2000",
+                                       "--minElevation=5", "--time=16",      "--islDown=0.05",
+                                       "--massFailAt=13",  "--massFailFrac=0.05"};
+            a.insert(a.end(), extra.begin(), extra.end());
+            return a;
+        };
+        const std::vector<std::vector<std::string>> runs{
+            with({"--protocols=aodv"}),                                  // 0
+            with({"--protocols=aodv"}),                                  // 1
+            with({"--protocols=olsr"}),                                  // 2
+            with({"--protocols=geo-greedy,aodv"}),                       // 3
+            with({"--protocols=leo-probe", "--oracleInterval=3"}),       // 4
+            with({"--protocols=leo-probe", "--sagin"}),                  // 5
+            with({"--protocols=no-such-arm"}),                           // 6
+            with({"--protocols=hwmp"}),                                  // 7
+            with({"--protocols=dsdv"}),                                  // 8
+            with({"--protocols=olsr", "--sagin", "--haps=0"}),           // 9
+            with({"--protocols=olsr", "--timingProfile=lunar"}),         // 10
+            // The product wraps to 65536 in 32 bits.
+            with({"--protocols=olsr", "--planes=65536", "--sats=65537"}),  // 11
+            with({"--protocols=olsr", "--sagin", "--haps=10"}),            // 12
+        };
+        const std::vector<ChildRun> res =
+            RunHarnessInChildren(runs, true, &RunLeoWalker, "leo-walker");
+        for (std::size_t i = 0; i < 6; ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        const auto field = [](const std::string& out, const std::string& arm, int column) {
+            std::istringstream row(ArmRows(out, arm));
+            std::string word;
+            for (int c = 0; c < column; ++c) row >> word;
+            double v = -1.0;
+            row >> v;
+            return v;
+        };
+        constexpr int kPdr = 3, kNrl = 7;
+        NS_TEST_ASSERT_MSG_GT(field(res[0].output, "aodv", kPdr), 0.0, "aodv delivers");
+        NS_TEST_ASSERT_MSG_GT(field(res[2].output, "olsr", kPdr), 0.0, "olsr delivers");
+        NS_TEST_ASSERT_MSG_EQ(res[1].output, res[0].output, "a seed prints the same bytes");
+        NS_TEST_ASSERT_MSG_EQ(ArmRows(res[3].output, "aodv"), ArmRows(res[1].output, "aodv"),
+                              "aodv: same rows alone and beside another arm");
+        for (const char* line : {"# anchor shell ", "# anchor isl ", "# visibility "}) {
+            NS_TEST_ASSERT_MSG_NE(MarkerLines(res[1].output, line), "", line << "is printed");
+            NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[3].output, line),
+                                  MarkerLines(res[1].output, line), line << "comes once");
+        }
+        NS_TEST_ASSERT_MSG_EQ(field(res[3].output, "geo-greedy", kNrl), 0.0,
+                              "geo-greedy sends no control packet");
+        NS_TEST_ASSERT_MSG_NE(MarkerLines(res[3].output, "# geo geo-greedy "), "",
+                              "geo-greedy's own line");
+
+        // 64 satellites and six stations; --sagin adds three HAPS per city.
+        NS_TEST_ASSERT_MSG_EQ(
+            MarkerLines(res[4].output, "# leo-probe "),
+            "# leo-probe nodes=70 addressed=70 positive=70 period=3 flooded=1 control=1 down=1 up=1\n",
+            "a Scheduled arm is told of the failures by flood");
+        NS_TEST_ASSERT_MSG_EQ(
+            MarkerLines(res[5].output, "# leo-probe "),
+            "# leo-probe nodes=88 addressed=88 positive=88 period=0.1 flooded=1 control=1 down=1 up=1\n",
+            "the same through the air layer");
+        NS_TEST_ASSERT_MSG_NE(MarkerLines(res[5].output, "# anchor sagin "), "",
+                              "the air layer's geometry line");
+
+        const std::array<std::pair<std::size_t, const char*>, 7> refused{{
+            {6, "unknown protocol 'no-such-arm'"},
+            {7, "'hwmp' brings its own wireless devices"},
+            {8, "dsdv cannot run on this ISL topology"},
+            {9, "--sagin needs --haps >= 1"},
+            {10, "unknown --timingProfile 'lunar'"},
+            {11, "satellites have ISL addresses"},
+            {12, "60 access segments, but only 56 have addresses"},
+        }};
+        for (const auto& [i, reason] : refused) {
+            NS_TEST_ASSERT_MSG_NE(res[i].status, 0, "run " << i << " fails");
+            NS_TEST_ASSERT_MSG_NE(res[i].errors.find(reason), std::string::npos,
+                                  "run " << i << " says '" << reason << "'; stderr:\n"
+                                         << res[i].errors);
+            NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[i].output, "##RUN## "), "",
+                                  "run " << i << " prints no row");
+        }
+    }
+};
+#endif
 
 // #474: an arm that carries its own header between the UDP header and the
 // application's SeqTsSizeHeader on every hop gets a ##ROUTE## row: the path
@@ -2891,6 +3035,9 @@ public:
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
         AddTestCase(new IslGridTest, BENCH_TEST_QUICK);
+#ifdef ROUTING_BENCH_LEO
+        AddTestCase(new LeoWalkerTest, BENCH_TEST_QUICK);
+#endif
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
         AddTestCase(new FateEveryArmTest, BENCH_TEST_QUICK);
         AddTestCase(new ArmBookedFateTest, BENCH_TEST_QUICK);

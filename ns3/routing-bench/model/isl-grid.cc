@@ -259,8 +259,10 @@ struct Result {
 inline uint32_t Idx(uint32_t r, uint32_t c, const Params& P) { return r * P.cols + c; }
 
 /// The four integers of an ISL written `r1,c1,r2,c2`; empty when `text` is
-/// anything else, a partly numeric field such as `1.5` included.
+/// anything else, a partly numeric field such as `1.5` or a trailing comma
+/// included.
 std::vector<uint32_t> ParseIsl(const std::string& text) {
+    if (!text.empty() && text.back() == ',') return {};  // getline drops it
     std::vector<uint32_t> rc;
     std::stringstream in(text);
     std::string tok;

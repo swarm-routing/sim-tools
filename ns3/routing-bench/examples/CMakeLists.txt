@@ -53,25 +53,31 @@ ${rb_calls}}
 configure_file(${rb_generated}.in ${rb_generated} COPYONLY)
 
 set(rb_programs routing-compare anthocnet-compare)
-# isl-grid (sim-tools#5) came from AntHocNet, whose releases before that still
-# build a program of this name: two targets of one name stop the ns-3
-# configure, so an enabled module that ships its own keeps it and ours is
-# skipped.
-set(rb_own_isl_grid)
-file(GLOB rb_isl_grid_files ${PROJECT_SOURCE_DIR}/contrib/*/examples/isl-grid.cc)
-foreach(f ${rb_isl_grid_files})
-  get_filename_component(rb_dir ${f} DIRECTORY)
-  get_filename_component(rb_dir ${rb_dir} DIRECTORY)
-  get_filename_component(rb_mod ${rb_dir} NAME)
-  if(NOT rb_mod STREQUAL "routing-bench" AND rb_mod IN_LIST ns3-all-enabled-modules)
-    list(APPEND rb_own_isl_grid ${f})
+# The satellite harnesses (sim-tools#5) came from AntHocNet, whose releases
+# before that still build programs of these names: two targets of one name stop
+# the ns-3 configure, so an enabled module that ships its own keeps it and ours
+# is skipped. leo-walker needs ns-3's LEO mobility model (ns-3.48).
+set(rb_satellite isl-grid)
+if(EXISTS ${PROJECT_SOURCE_DIR}/src/mobility/model/leo-circular-orbit-mobility-model.h)
+  list(APPEND rb_satellite leo-walker)
+endif()
+foreach(rb_prog ${rb_satellite})
+  set(rb_own)
+  file(GLOB rb_files ${PROJECT_SOURCE_DIR}/contrib/*/examples/${rb_prog}.cc)
+  foreach(f ${rb_files})
+    get_filename_component(rb_dir ${f} DIRECTORY)
+    get_filename_component(rb_dir ${rb_dir} DIRECTORY)
+    get_filename_component(rb_mod ${rb_dir} NAME)
+    if(NOT rb_mod STREQUAL "routing-bench" AND rb_mod IN_LIST ns3-all-enabled-modules)
+      list(APPEND rb_own ${f})
+    endif()
+  endforeach()
+  if(rb_own)
+    message(STATUS "routing-bench: ${rb_prog} skipped, another module builds it: ${rb_own}")
+  else()
+    list(APPEND rb_programs ${rb_prog})
   endif()
 endforeach()
-if(rb_own_isl_grid)
-  message(STATUS "routing-bench: isl-grid skipped, another module builds it: ${rb_own_isl_grid}")
-else()
-  list(APPEND rb_programs isl-grid)
-endif()
 
 foreach(rb_prog ${rb_programs})
   build_lib_example(
@@ -92,6 +98,7 @@ foreach(rb_prog ${rb_programs})
       ${libdsdv}
       ${libmesh}
       ${libpoint-to-point}
+      ${libcsma}
       ${rb_libs}
   )
 endforeach()

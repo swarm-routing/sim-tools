@@ -51,6 +51,7 @@ public:
     /// Count every node's routing control from here on.
     void Connect(const ns3::NodeContainer& nodes);
     void AddControl(uint64_t packets, uint64_t bytes);
+    void AddLinkStateFlood() { ++m_floods; }
     void SetDeliveredDataBytes(double bytes) { m_dataBytes = bytes; }
     const std::map<uint8_t, uint64_t>& TypedTx() const { return m_typedTx; }
     const std::map<uint8_t, uint64_t>& TypedRx() const { return m_typedRx; }
@@ -72,6 +73,7 @@ public:
     void TypedControlRx(uint8_t type, uint8_t) override { ++m_typedRx[type]; }
     uint64_t TypedControlTxCount(uint8_t type) const override;
     uint64_t TypedControlRxCount(uint8_t type) const override;
+    uint64_t LinkStateFloods() const override { return m_floods; }
 
 private:
     void ControlTx(ns3::Ptr<const ns3::Packet> p, ns3::Ptr<ns3::Ipv4>, uint32_t);
@@ -79,6 +81,7 @@ private:
     uint16_t m_excludedPort = 0;
     uint64_t m_controlPkts = 0;
     uint64_t m_controlBytes = 0;
+    uint64_t m_floods = 0;
     double m_dataBytes = 0.0;
     std::map<uint8_t, uint64_t> m_typedTx;
     std::map<uint8_t, uint64_t> m_typedRx;
