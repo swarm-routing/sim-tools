@@ -120,7 +120,9 @@ the standard library, authenticated by `GH_TOKEN`, else `GITHUB_TOKEN`
 `python/ns3_tool/campaign.py`. Once `collect` has recorded `##PERF##`
 samples, `plan` also prints the estimated runner-minutes and elapsed time per
 arm and in total, and `dispatch --budget-minutes N` refuses a larger estimate
-(`--yes-over-budget` to override; #95). Profiling one cell (perf, heaptrack,
+(`--yes-over-budget` to override; #95). A change-test plan takes the same
+`budget_minutes` key and flags, but its `collect` records no samples: seed the
+store with `cost.py seed DIR --append` first (#543). Profiling one cell (perf, heaptrack,
 massif) is [profiling.md](profiling.md).
 
 ## Docker and dev containers
