@@ -117,7 +117,7 @@ FlowMonitor's delay histogram, in bins of 1 ms, over the packets received
   bin's upper edge in `isl-grid` and `leo-walker`.
 - **Few packets make it unreliable.** With one packet the rank is 0:
   `##RUN##` prints the first bin, whatever that packet's delay, and `##MATCH##`
-  prints `-`. With a few hundred, one packet can move the value by more than
+  prints `na`. With a few hundred, one packet can move the value by more than
   200 ms. In three cells of published size (about 1900 to 16700 packets) it
   moved a row by 27 ms at most and changed no comparison between arms ([#549](https://github.com/swarm-routing/sim-tools/issues/549)).
 
