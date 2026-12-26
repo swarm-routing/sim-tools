@@ -1349,7 +1349,7 @@ void SaginAnchor(const Params& P) {
 /// (RunContext::maxInterfaces): a satellite's ISLs and the access segments it
 /// ever joins, a station's HAPS links, a HAPS's station, ring and access links.
 uint32_t MaxInterfaces(const Geometry& geo, const Params& P) {
-    std::vector<uint32_t> sats(P.planes * P.sats, 0);
+    std::vector<uint32_t> sats(std::size_t{P.planes} * P.sats, 0);
     for (const auto& [a, b] : geo.isls.links) {
         ++sats[a];
         ++sats[b];
@@ -1460,6 +1460,11 @@ int ns3::bench::RunLeoWalker(int argc, char* argv[]) {
         P.phasing = 39;
     }
     NS_ABORT_MSG_IF(P.planes < 2 || P.sats < 3, "need >= 2 planes and >= 3 satellites per plane");
+    // Two ISLs per satellite, a /30 each, from 10.0.0.0 to the access segments
+    // at 10.200.0.0. In 64 bits: the product itself must not wrap.
+    constexpr uint64_t kMaxSats = (200ull << 16) / (2 * 4);
+    NS_ABORT_MSG_IF(uint64_t{P.planes} * P.sats > kMaxSats,
+                    "--planes x --sats: at most " << kMaxSats << " satellites have ISL addresses");
     if (P.pairs == "hypatia") {
         g_cities.assign(std::begin(kHypatiaCities), std::end(kHypatiaCities));
         g_pairs.assign(std::begin(kHypatiaPairs), std::end(kHypatiaPairs));

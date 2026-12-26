@@ -2358,6 +2358,8 @@ private:
             with({"--protocols=dsdv"}),                                  // 8
             with({"--protocols=olsr", "--sagin", "--haps=0"}),           // 9
             with({"--protocols=olsr", "--timingProfile=lunar"}),         // 10
+            // The product wraps to 65536 in 32 bits.
+            with({"--protocols=olsr", "--planes=65536", "--sats=65537"}),  // 11
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunLeoWalker, "leo-walker");
@@ -2401,12 +2403,13 @@ private:
         NS_TEST_ASSERT_MSG_NE(MarkerLines(res[5].output, "# anchor sagin "), "",
                               "the air layer's geometry line");
 
-        const std::array<std::pair<std::size_t, const char*>, 5> refused{{
+        const std::array<std::pair<std::size_t, const char*>, 6> refused{{
             {6, "unknown protocol 'no-such-arm'"},
             {7, "'hwmp' brings its own wireless devices"},
             {8, "dsdv cannot run on this ISL topology"},
             {9, "--sagin needs --haps >= 1"},
             {10, "unknown --timingProfile 'lunar'"},
+            {11, "satellites have ISL addresses"},
         }};
         for (const auto& [i, reason] : refused) {
             NS_TEST_ASSERT_MSG_NE(res[i].status, 0, "run " << i << " fails");
