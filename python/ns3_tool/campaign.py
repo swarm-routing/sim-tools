@@ -62,7 +62,9 @@ then `status`, `collect` and `verdicts` run as in the first session, with the
 same ##PROV## checks. The image run is the newest successful campaign-image.yml
 run whose run-name is the plan's (`image campaigns/<name>.toml`, or the
 `--inline` name over the plan's text; `--image-run RID` picks one), and image
-and tag come from its artifact, ref from its branch. Each cell's run is the
+and tag come from its artifact, ref from its branch. An image whose tag is not
+of the plan's first module and pinned base is refused: another version of a
+committed plan has the same run-name (#554). Each cell's run is the
 newest one titled `<name>/<label>` that uploaded `campaign-cell-<key>`, the
 key over that image's digest, and date is the earliest cell run's creation
 date (UTC). A run still queued or running has no artifact yet, so nothing
@@ -454,6 +456,13 @@ def base_pin(plan):
 def image_tag(plan):
     """<commit7>-{base7}: the first module's commit (benchmarks' campaign tag)."""
     return f"{modules(plan)[0]['commit'][:7]}-{{base7}}"
+
+
+def tag_of_plan(plan, tag):
+    """The campaign image tag is one of the plan's: its first module's commit
+    and, when the plan pins its base, the pin. The tag names nothing else."""
+    base7 = base_pin(plan)[1].removeprefix("sha256:")[:7] or "[0-9a-f]{7}"
+    return bool(re.fullmatch(image_tag(plan).format(base7=base7) + "-optimized", tag))
 
 
 def expected_modules(plan):
@@ -1122,6 +1131,12 @@ def cmd_recover(plan, a):
             info = json.load(f)
     if not re.match(rf"^{re.escape(IMAGE)}@sha256:[0-9a-f]{{64}}$", info.get("image", "")):
         sys.exit(f"image run {rid} reported no image by digest: {info}")
+    if not tag_of_plan(plan, info["tag"]):  # a committed plan's run names its path only (#554)
+        want = image_tag(plan).format(base7=base_pin(plan)[1][7:14] or "<base7>")
+        sys.exit(
+            f"image run {rid} built {info['tag']}, not this plan's {want}-optimized: another "
+            "version of the plan; --image-run picks the run of this one"
+        )
     inline = run["display_title"].startswith("image inline ")
     path = plan["_path"]
     inputs = {"plan_toml": text, "label": run["display_title"].removeprefix("image ")}

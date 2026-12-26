@@ -860,6 +860,35 @@ def test_recover():
                 code and "not the plan's" in code,
                 "recover --image-run: refuses another run",
             )
+            # Another version of the plan at the same path has the same run-name (#554).
+            image_run = str(cp.load_state(first)["image_run"])
+            version, load = cp.base_pin(plan)[0], cp.load_plan
+            for what, change, want in (
+                (
+                    "first module",
+                    {"modules": [plan["modules"][0].replace(LEAD7, "0" * 7)]},
+                    "0" * 7,
+                ),
+                ("pin", {"base": f"{version}@sha256:{'c' * 64}"}, f"{LEAD7}-ccccccc-optimized"),
+                ("own pin", {"base": f"{version}@sha256:{'b' * 64}"}, None),
+            ):
+                cp.load_plan = lambda path, change=change: {**load(path), **change}
+                for i, extra in enumerate(([], ["--image-run", image_run])):
+                    w = os.path.join(d, f"{what}{i}")
+                    code, _o, _e = run(["recover", plan_path, "--work", w, *extra])
+                    if want is None:
+                        check(
+                            cp.load_state(w).get("image"), f"recover {extra}: the {what} ({code})"
+                        )
+                        continue
+                    check(
+                        code and want in code and f"{LEAD7}-bbbbbbb" in code,
+                        f"recover {extra}: refuses the image of another {what} ({code})",
+                    )
+                    check(
+                        not os.path.exists(w), f"recover {extra}: another {what}, nothing written"
+                    )
+            cp.load_plan = load
             cp.gh = FakeGitHub(plan)
             code, _o, _e = run(["recover", plan_path, "--work", os.path.join(d, "w7")])
             check(
