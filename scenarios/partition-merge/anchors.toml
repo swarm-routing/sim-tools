@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The partition-merge family's anchor: the arms route across the merges. The
+# cell is adapted from swarm-routing/AntHocNet tools/checks/check-partition.sh
+# (MIT OR GPL-2.0-only, AntHocNet #62); the floor is this repository's own
+# (sim-tools#415). Format: scenarios/README.md.
+schema = 1
+family = "partition-merge"
+
+[anchors.partition-merge-arm]
+kind = "regression"
+flags = { traceFile = "fixtures/partition.ns2", flowsFile = "fixtures/partition.flows", mobility = "trace", areaX = 2000, areaY = 300, range = 300, time = 900, runs = 2 }
+arms = ["aodv", "olsr"]
+expected = "above 50 %: five of the ten equal flows stay inside a team, so an arm that never delivers across the gap ends at 50 % at most; the crossing flows have a path for half the run, so no arm that only forwards can pass about 75 %"
+source = "derived from the scene (5 of 10 equal-rate flows cross; merged 450 of 900 s), and measured on it at 900 s, 2 seeds, ns-3.49 (ns3-dev:latest-optimized, sim-tools 786b88b)"
+measured = "AODV 62.6 / 62.6 %, OLSR 58.5 / 58.2 % (seeds 1 / 2); on ns-3.42, AntHocNet measured AODV 64.1 / 63.5 %, OLSR 57.5 / 58.0 % and the oracle 65.7 / 65.7 % (docs/benchmarks/scenarios/partition-merge.md)"
+floors = { partition_merge_arm_pdr_min = 50.0 }
+margin = "50.0 sits 8 pp under the weakest arm and is the most an arm can score that never delivers across the gap. It does not prove a rejoin: an arm that crosses only in the first merged phase could reach about 58 %. Bounded control while split and the rejoin time compare phases of one run, which ns3-scenario-check results --anchor does not do; `partition_scene check` reads them from the '# series' lines (docs/families/partition-merge.md)"

@@ -68,7 +68,7 @@ def test_resolve():
         check(False, "load accepted an unknown family")
     except catalogue.CatalogueError as e:
         check(
-            "disaster, fanet, legacy, manet, static-mesh, vanet" in str(e),
+            "disaster, fanet, legacy, manet, partition-merge, static-mesh, vanet" in str(e),
             f"the error lists the families: {e}",
         )
 
@@ -107,8 +107,9 @@ def test_discrete_cells_are_sweeps():
     check(not missing, f"DISCRETE cells not in the catalogue: {missing}")
 
 
-# Floors this catalogue set itself, for a family AntHocNet never had (#478).
-OWN_FLOORS = {"wsn_single_hop_pdr_min"}
+# Floors this catalogue set itself, for a family AntHocNet never had (#478) or
+# gated without a PDR floor (partition-merge, #415).
+OWN_FLOORS = {"wsn_single_hop_pdr_min", "partition_merge_arm_pdr_min"}
 
 
 def test_floors_are_anthocnets():
