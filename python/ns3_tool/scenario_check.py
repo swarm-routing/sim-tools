@@ -3162,7 +3162,7 @@ def cmd_results(a):
                 )
             if pdr is None or not (0.0 <= pdr <= 100.0):
                 report("FAIL", f"{tag}: PDR {r.get('pdr')} outside [0,100]")
-            if delay is not None and d99 is not None and d99 < delay:
+            if delay is not None and d99 is not None and 0 <= d99 < delay:
                 # Legitimate (AntHocNet #1081, #913): when under 1 % of the
                 # packets carry long delays they lift the mean but not the 99th
                 # percentile. Static-mesh seed 4: 15802 of 15857 packets under

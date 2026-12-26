@@ -1530,10 +1530,10 @@ def _delay99_beyond_mean_fails():
     expect(levels == [], "delay99-at-bound", f"expected no reports, got {levels}\n{out}")
 
 
-@case("#533: a negative delay99 FAILs, not only the heavy-tail WARN")
+@case("#533: a negative delay99 FAILs, and is no heavy tail")
 def _delay99_negative_fails():
     levels, out = run_results(delay_ms="2.6", delay99_ms="-1.0")
-    expect(sorted(levels) == ["FAIL", "WARN"], "delay99-negative", f"got {levels}\n{out}")
+    expect(levels == ["FAIL"], "delay99-negative", f"expected one FAIL, got {levels}\n{out}")
     expect("negative delay99" in out, "delay99-negative", f"no reason given\n{out}")
 
 
