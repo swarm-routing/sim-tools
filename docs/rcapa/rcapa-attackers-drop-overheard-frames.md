@@ -6,12 +6,12 @@
 |---|---|
 | ID | NST-004 |
 | RCAPA ticket | [swarm-routing/sim-tools#539](https://github.com/swarm-routing/sim-tools/issues/539): `[rcapa] NST-004 routing-bench attackers count and drop frames addressed to other nodes under promiscuous reception` |
-| Status | fix on branch `claude/nst-004-attacker-promisc`, in review |
+| Status | fix in review ([swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541)) |
 | Releases | fails: v1.3.0 (`c0b32385ade735dc4a8cb1bf802e104c4e385713`), the first release with `--blackhole`/`--grayhole` ([swarm-routing/sim-tools#465](https://github.com/swarm-routing/sim-tools/pull/465)); last good: none, the defect came with the options |
 | Found | 2026-12-26, by the swarm-routing/benchmarks work on its attack grid (Termite v0.2.0) |
 | Last checked | 2026-12-26 (v1.3.0 and the fix, run on ns-3.49; the ns-3 and arm sources read) |
 | Impact | A cell with attackers and an arm that receives promiscuously (Termite; any arm that registers a promiscuous handler): `attack relayed`/`dropped`/`relayedPkts`, `attackDrops`, `termAttack` and the `attack` cause are far too high, and the attacker hears less than its arm should, so its routing, and the cell's results, differ. Arms that do not receive promiscuously (`aodv`, `olsr`, `dsdv`) and `hwmp` are not affected. No workaround in v1.3.0: do not use such a cell. |
-| Fixed in | the pull request of that branch; release: not yet |
+| Fixed in | [swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541); release: not yet |
 
 An attacker drops the data it is asked to forward. In v1.3.0 it also counted
 and dropped the data it merely overheard. The fix ignores a frame addressed to
@@ -136,7 +136,7 @@ classDiagram
 
 | Action | Where | Status |
 |--------|-------|--------|
-| The tap passes on, uncounted, a frame addressed to another node, on a MAC that does not filter by receiver itself | `ns3/routing-bench/model/packet-dropper.cc` | in review |
+| The tap passes on, uncounted, a frame addressed to another node, on a MAC that does not filter by receiver itself | [swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541), `ns3/routing-bench/model/packet-dropper.cc` | in review |
 | A sim-tools release carrying the fix | the maintainer's | open |
 | Termite's arm calls `TrackPacketFate()` (the sum over 100 %) | swarm-routing/Termite | open |
 
@@ -144,7 +144,7 @@ classDiagram
 
 | Action | Where | Status |
 |--------|-------|--------|
-| The attackers case runs a promiscuous arm: a blackhole at a flow's source relays nothing, still overhears every frame and changes no result; one on the path drops all it is asked to forward, and the books close. It fails on v1.3.0. The `hwmp` part of the same case fails on the simpler fix. | `ns3/routing-bench/test/routing-bench-test-suite.cc` | in review |
+| The attackers case runs a promiscuous arm: a blackhole at a flow's source relays nothing, still overhears every frame and changes no result; one on the path drops all it is asked to forward, and the books close. It fails on v1.3.0. The `hwmp` part of the same case fails on the simpler fix. | [swarm-routing/sim-tools#541](https://github.com/swarm-routing/sim-tools/pull/541), `ns3/routing-bench/test/routing-bench-test-suite.cc` | in review |
 
 ## Timeline
 
