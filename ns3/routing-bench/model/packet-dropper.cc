@@ -47,12 +47,30 @@ public:
         : m_dev(dev), m_ipv4(ipv4), m_dropProb(dropProb), m_rv(rv) {}
 
     void ForwardUp(Ptr<const Packet> packet, Mac48Address from, Mac48Address to) {
-        Ptr<Packet> ip = RelayedData(packet);
+        Ptr<Packet> ip = Overheard(from, to) ? nullptr : RelayedData(packet);
         if (ip && Drop(ip)) return;
         (m_dev->*ForwardUpAccess::Get())(packet, from, to);
     }
 
 private:
+    // NST-004: a frame for another node, which the MAC passes up only because
+    // the arm receives promiscuously: nobody asked this node to forward it.
+    // WifiNetDevice::ForwardUp's PACKET_OTHERHOST. A mesh MAC has discarded
+    // such frames itself, and its `to` is the mesh destination, not the
+    // receiver of this hop, so it says nothing here.
+    bool Overheard([[maybe_unused]] Mac48Address from, Mac48Address to) const {
+        Ptr<WifiMac> mac = m_dev->GetMac();
+        if (mac->GetTypeOfStation() == MESH || to.IsGroup() ||
+            to == Mac48Address::ConvertFrom(m_dev->GetAddress())) {
+            return false;
+        }
+#if defined(ROUTING_BENCH_NS3_MINOR) && ROUTING_BENCH_NS3_MINOR < 38
+        return true;  // one address per device: no link addresses before ns-3.38
+#else
+        return to != mac->GetLocalAddress(from);
+#endif
+    }
+
     // The IPv4 packet of a data packet this node is asked to forward, counted;
     // null for anything else. The packet as it leaves the MAC starts with its
     // LLC/SNAP header.
