@@ -121,7 +121,9 @@ FlowMonitor's delay histogram, in bins of 1 ms, over the packets received
   200 ms. In three cells of published size (about 1900 to 16700 packets) it
   moved a row by 27 ms at most and changed no comparison between arms ([#549](https://github.com/swarm-routing/sim-tools/issues/549)).
 
-This is contract v1, so every published `delay99` is read this way.
+This is contract v1, so every published `delay99` is read this way, and stays
+so. Contract v2 takes the nearest rank, rounded up
+([#549](https://github.com/swarm-routing/sim-tools/issues/549)).
 
 ### Reading a TCP cell
 
