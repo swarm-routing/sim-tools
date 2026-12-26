@@ -24,10 +24,12 @@ run-name: image ${{ inputs.plan || inputs.label || 'inline plan' }}
 # A plan may pin its base, `base = "<ver>-optimized@sha256:..."` (#457):
 # the pin goes to reusable-ns3-image.yml as `base-digest`, so the image is
 # built FROM that digest, never from whatever the tag resolves to at build
-# time (swarm-routing/.github#1152). This workflow still refuses the run when
-# the tag no longer resolves to the pin (before the build), and `record`
-# still refuses an image whose ns3-dev.digest label, the digest it was built
-# FROM, is another (after it). An empty `base-digest` (a tag-only plan) keeps
+# time (swarm-routing/.github#1152). Before the build this workflow refuses a
+# pin that is not a published ns3-dev image of that version, optimized and
+# unpatched (tools/checks/check-base-pin.py). The rolling tag may have moved
+# since the plan was written: the image's immutable tag proves it then (#552).
+# After the build `record` refuses an image whose ns3-dev.digest label, the
+# digest it was built FROM, is another. An empty `base-digest` (a tag-only plan) keeps
 # the reusable workflow resolving the tag itself.
 on:
   workflow_dispatch:
@@ -90,20 +92,13 @@ jobs:
           else
             echo "::error::give plan (campaigns/<name>.toml) or plan_toml"; exit 1
           fi
-      - name: A pinned base is still its tag's digest
+      - name: A pinned base is a published ns3-dev image
         if: steps.plan.outputs.base-digest != ''
         timeout-minutes: 3
         env:
           VERSION: ${{ steps.plan.outputs.ns3-version }}
           PIN: ${{ steps.plan.outputs.base-digest }}
-        # The same reading as reusable-ns3-image.yml's resolve step.
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/swarm-routing/ns3-dev:${VERSION}-optimized"
-          got=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
-          [ "$got" = "$PIN" ] || { echo "::error::$ref is $got now, the plan pins $PIN: the image would build FROM another base"; exit 1; }
-          echo "$ref = $PIN, as the plan pins"
+        run: python3 tools/checks/check-base-pin.py "$VERSION" "$PIN"
 
   image:
     needs: inputs
