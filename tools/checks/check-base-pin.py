@@ -88,7 +88,9 @@ def proof(version, pin, read=inspect):
         raise Refused(f"{pin} is not an ns3-dev:{rolling} image: {'; '.join(wrong)}")
     revision = labels.get(REVISION) or ""
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise Refused(f"{pin}: its {REVISION} label is {revision!r}, so no immutable tag to look up")
+        raise Refused(
+            f"{pin}: its {REVISION} label is {revision!r}, so no immutable tag to look up"
+        )
     tags = [f"{rolling}-{revision[:7]}"]
     build_run = labels.get(BUILD_RUN) or ""
     if re.fullmatch(r"[0-9]+-[0-9]+", build_run):
