@@ -518,6 +518,40 @@ private:
     std::vector<double> m_remainingJ;
 };
 
+// NST-004: the own-header chain with every node listening promiscuously, as
+// Termite does. EmitDiagnostics prints, per node, the IPv4 frames it
+// overheard: those addressed to other nodes.
+class OverhearArm : public OwnHeaderArm {
+public:
+    std::string Name() const override { return "overhear"; }
+    void AfterStack(RunContext& run) override {
+        const uint32_t n = run.nodes.GetN();
+        m_overheard.assign(n, 0);
+        for (uint32_t i = 0; i < n; ++i) {
+            Ptr<Node> node = run.nodes.Get(i);
+            for (uint32_t d = 0; d < node->GetNDevices(); ++d) {
+                if (!DynamicCast<WifiNetDevice>(node->GetDevice(d))) continue;
+                node->RegisterProtocolHandler(
+                    Node::ProtocolHandler([this, i](Ptr<NetDevice>, Ptr<const Packet>, uint16_t,
+                                                    const Address&, const Address&,
+                                                    NetDevice::PacketType type) {
+                        if (type == NetDevice::PACKET_OTHERHOST) ++m_overheard[i];
+                    }),
+                    0x0800, node->GetDevice(d), true);
+            }
+        }
+    }
+    void EmitDiagnostics(RunContext& run, const Measurement&, double, std::ostream& out) override {
+        for (uint32_t i = 0; i < m_overheard.size(); ++i) {
+            out << "# overhear " << run.seed << " node=" << i << " frames=" << m_overheard[i]
+                << '\n';
+        }
+    }
+
+private:
+    std::vector<uint64_t> m_overheard;
+};
+
 // sim-tools#475: the own-header chain, asking for the per-packet fate book
 // the way the adaptive arms do (#761), so its ##DROPID## layout is pinned.
 class FateOptInArm : public OwnHeaderArm {
@@ -563,6 +597,7 @@ Ptr<Arm> MakeOwnTtlBookArm() { return Create<HopLimitArm<HopLimitBooking::Before
 Ptr<Arm> MakeOwnTtlBookAfterArm() { return Create<HopLimitArm<HopLimitBooking::After>>(); }
 Ptr<Arm> MakeFateOptInArm() { return Create<FateOptInArm>(); }
 Ptr<Arm> MakeEnergyProbeArm() { return Create<EnergyProbeArm>(); }
+Ptr<Arm> MakeOverhearArm() { return Create<OverhearArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
 Ptr<Arm> MakeRingDsdvArm() { return Create<RingDsdvArm>(); }
@@ -1782,7 +1817,8 @@ long long MarkerKey(const std::string& output, const std::string& marker, const 
 // own endpoints is asked to forward nothing and changes no result. The same
 // seed and attackers give the same bytes, in one process and isolated; an
 // empty attacker set prints the bytes of no attacker at all; and a bad set is
-// refused before anything runs.
+// refused before anything runs. NST-004: on an arm that receives
+// promiscuously, the frames an attacker overhears are not its to forward.
 class AttackersTest : public TestCase {
 public:
     AttackersTest()
@@ -1792,6 +1828,10 @@ public:
 private:
     void DoRun() override {
         if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("overhear")) {
+            RegisterArm("overhear", "test: own-header, every node listening promiscuously",
+                        &MakeOverhearArm);
+        }
         const std::string stem = "/tmp/routing-bench-attackers-" + std::to_string(getpid());
         const std::string trace = stem + "-chain.tcl";
         const std::string flows = stem + "-flows.txt";
@@ -1845,6 +1885,11 @@ private:
             on(ipArms, {"--blackhole=2", "--grayhole=2,0.5"}),      // 10: refused
         };
         for (const auto& [flag, msg] : bad) runs.push_back(on(ipArms, {flag}));  // 11..
+        const std::size_t heard = runs.size();  // NST-004
+        runs.push_back(on("overhear", {}));
+        runs.push_back(on("overhear", {"--blackhole=2"}));
+        runs.push_back(on("overhear", {"--grayhole=2,0.5"}));
+        runs.push_back(on("overhear", {"--blackhole=0,4"}));
         const auto t0 = std::chrono::steady_clock::now();
         const std::vector<ChildRun> res = RunHarnessInChildren(runs, true);
         const double wallS =
@@ -1906,6 +1951,25 @@ private:
                                   arm << ": the same rows with --isolateArms=0");
         }
         checkArm("hwmp", 5, 6, 0);  // 802.11s relays below IP
+        // NST-004: node 0 sends the flow and hears node 1 relay it. As a
+        // blackhole it is asked to forward nothing, still hears all of it, and
+        // changes no line but the attack's own.
+        for (std::size_t i = heard; i < heard + 4; ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        checkArm("overhear", heard, heard + 1, heard + 2);
+        const std::string hears = MarkerLines(res[heard].output, "# overhear 1 node=");
+        NS_TEST_ASSERT_MSG_NE(hears, "", "the arm reports what it overheard");
+        NS_TEST_ASSERT_MSG_EQ(hears.find("node=0 frames=0\n"), std::string::npos,
+                              "node 0 overhears the relay: " << hears);
+        NS_TEST_ASSERT_MSG_EQ(MarkerKey(res[heard + 3].output, "##DIAG##", "overhear", "relayed"),
+                              0, "an overheard frame is not one to forward");
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[heard + 3].output, "# overhear 1 node="), hears,
+                              "an attacker still overhears");
+        NS_TEST_ASSERT_MSG_EQ(ArmRows(res[heard + 3].output, "overhear"),
+                              ArmRows(res[heard].output, "overhear"),
+                              "a blackhole that only overhears changes no result");
         NS_TEST_ASSERT_MSG_EQ(res[2].output, res[3].output, "the same attackers twice");
         NS_TEST_ASSERT_MSG_NE(res[1].output.find(" isolateArms=1 blackhole=2\n"),
                               std::string::npos, "the blackholes are named on ##CONFIG##");
