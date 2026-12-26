@@ -208,9 +208,12 @@ Ptr<bench::Arm> MakeGeoGreedyArm() {
 }  // namespace
 
 void RegisterGeoGreedyArm() {
-    if (bench::Registry().Has("geo-greedy")) return;
+    // Once per process; another module's arm of this name is still refused.
+    static bool registered = false;
+    if (registered) return;
     bench::RegisterArm("geo-greedy", "idealised greedy geographic forwarding (leo-walker only)",
                        &MakeGeoGreedyArm);
+    registered = true;
 }
 
 }  // namespace routing_bench_detail
