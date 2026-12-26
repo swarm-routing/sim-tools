@@ -181,7 +181,8 @@ approval step (the `release` environment is ungated). A release ships the
 
 **The GitHub release is out but the version is not on PyPI** (the run failed
 after publishing the release, which is immutable, so "Re-run all jobs" fails
-on it): dispatch `release.yml` on `main` with mode `pypi` and `tag` `vX.Y.Z`.
+on it): dispatch `release.yml` on `main` with mode `pypi` and `tag` `vX.Y.Z`
+(v1.1.3 or later: the older ones are on PyPI as `ns3-tools`).
 It downloads the wheel and sdist from that release, checks them against its
 `SHA256SUMS` and their signed provenance, and publishes those same files to
 PyPI; it builds nothing, and a file already on PyPI is skipped. No other

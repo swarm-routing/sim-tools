@@ -52,9 +52,9 @@ on:
 permissions:
   contents: read
 # One run per commit at a time, never cancelled (a later run must not replace
-# a merged bump's pending release).
+# a merged bump's pending release). Mode `pypi` queues apart from the releases.
 concurrency:
-  group: release-${{ github.sha }}
+  group: release-${{ github.sha }}${{ inputs.mode == 'pypi' && '-pypi' || '' }}
   cancel-in-progress: false
 jobs:
   # Skipped in mode `pypi`, and with it `release` and every job that needs it:
@@ -64,9 +64,14 @@ jobs:
   not-pypi:
     if: "${{ inputs.mode != 'pypi' && (github.event_name != 'push' || contains(toJSON(github.event.commits.*.message), 'chore(release): bump version ')) }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions: {}
     steps:
+      - name: Harden the runner (audit egress)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        timeout-minutes: 2
+        with:
+          egress-policy: audit
       - run: echo "the release pipeline runs"
 
   release:
