@@ -13,6 +13,14 @@ The machine-readable contract is `benchmarks`'
 (vendored here under `python/tests/benchmarks/`). This page is the human
 description of what the harness prints and which lines are results.
 
+The satellite harness `isl-grid` (#5) prints a `##RUN##` line of its own shape,
+the one AntHocNet's committed `sat-*` cells have
+(`##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`), and none of
+the other lines below, except the `##CONFIG## attr` line an arm writes for
+itself (`Arm::EmitConfig()`: the stock `aodv` arm's, from ns-3.49): see
+[`ns3/routing-bench/README.md`](../ns3/routing-bench/README.md)
+"Inter-satellite links".
+
 ## Version
 
 Today's output is **contract v1**: there is no `##HARNESS## version=<n>` line

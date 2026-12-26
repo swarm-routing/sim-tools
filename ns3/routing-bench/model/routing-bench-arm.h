@@ -70,6 +70,9 @@ struct RunContext {
     bool qdiag = false;             ///< --qdiag
     std::string scenario;           ///< --scenario (Configure, Validate)
     std::vector<std::string> args;  ///< the command line (Configure)
+    /// The most non-loopback interfaces one node holds (Validate): 1 on a radio
+    /// topology, a satellite's link count on a wired one (sim-tools#5).
+    uint32_t maxInterfaces = 1;
 };
 
 /// A run's tallies before the marker lines are printed. An arm whose
@@ -111,6 +114,9 @@ struct ReplayRequest {
     std::string header;  ///< the scenario part of the replay header (JSON fields)
     double step = 0.0;   ///< --vizStep
     uint16_t dataPort = 0;
+    /// The program that asks, for the replay header (sim-tools#5); empty:
+    /// routing-compare.
+    std::string harness;
 };
 
 /// Device installation for an arm that brings its own devices (802.11s).
@@ -254,6 +260,17 @@ public:
         return false;
     }
     virtual void FinishReplay(uint64_t /*tx*/, uint64_t /*rx*/, double /*pdr*/) {}
+
+    /// How strongly `node` (an index into run.nodes) prefers `nextHop` towards
+    /// `dst` now, for a protocol that scores next hops (sim-tools#5): the
+    /// learned score, and the diffused one it keeps apart (0 if none). False if
+    /// the protocol keeps no such scores. Read during the run, so it changes
+    /// nothing. isl-grid's `# pher` lines.
+    virtual bool NextHopScores(RunContext& /*run*/, uint32_t /*node*/, Ipv4Address /*dst*/,
+                               Ipv4Address /*nextHop*/, double& /*learned*/,
+                               double& /*diffused*/) {
+        return false;
+    }
 
     /// Correct the run's tallies, e.g. for packets refused at the source.
     virtual void AdjustCounts(RunContext& /*run*/, RunCounts& /*counts*/) {}

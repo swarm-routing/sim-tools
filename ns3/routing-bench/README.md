@@ -28,13 +28,16 @@ it depends on none of them.
 | `model/livelock-watch.h/.cc` | the livelock watch (`--livelockEvents`, NS3-001): a `Scheduler` decorator that stops a run once too many events have run at one simulated instant |
 | `model/failure-schedule.h/.cc` | scripted node and link failures (`--failures`, ns3-tools#128): the schedule's reader and checks, the channel's `FailureLossModel`, and the events applied to a run |
 | `model/packet-dropper.h/.cc` | packet-dropping attackers (`--blackhole`, `--grayhole`, sim-tools#127): the attacker sets' reader and checks, and the tap on an attacker's wifi devices that drops the data it is asked to forward |
+| `model/isl-grid.cc`, `model/satellite-harness.h` | the ISL torus harness (`isl-grid`, sim-tools#5): the +Grid of point-to-point links, its traffic, its three cells (a scripted break, removed links, a loaded corridor) and its output: `bench::RunIslGrid()` |
+| `model/satellite-common.h/.cc` | what the satellite harnesses share: the measurement on wired links, the arm list from the registry and its refusals, the livelock watch around a run; not part of the API |
 | `model/icmp-error-guard-routing.h/.cc` | the ICMP no-route guard (NS3-001): a decorator around any `Ipv4RoutingProtocol` that applies nsnam/ns-3-dev!3101's suppression rules, or vetoes every no-route error (`IcmpNoRouteMode::VetoAll`, NS3-008) |
 | `helper/icmp-error-guard-helper.h/.cc` | `IcmpErrorGuardHelper`: wraps whatever another `Ipv4RoutingHelper` creates in the guard, and sums its counters |
 | `helper/stock-arms.h/.cc` | `RegisterStockArms()`: `aodv` (behind the ICMP no-route guard, every no-route error vetoed, NS3-008), `olsr`, `dsdv` and `hwmp` (with its 802.11s devices) |
 | `examples/routing-compare.cc` | the program |
 | `examples/anthocnet-compare.cc` | the same program under its original name (ADR-0027 §4), kept at least through v3.x |
+| `examples/isl-grid.cc` | the satellite program on the same generated arm list; not built where another module still ships its own `isl-grid` (AntHocNet's releases up to this move) |
 | `examples/CMakeLists.txt` | finds the arm modules installed beside it and generates `arms-generated.cc` (#768) |
-| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test in both modes; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded; an AODV relay drop whose source gets ICMP errors under !3101's rules and none under `veto-all`, NS3-008; the `aodv` arm's mode on `##CONFIG##` where ns-3 sends the error), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`), and the WSN convergecast's options (with `--sink`, `--flows` >= nNodes makes every node but the sink a source and a smaller `--flows` keeps nodes 0 to flows-1; `##ENERGY##` ends in the residual mean only with `--energySource`, equal to `# energy`'s) (`./test.py -s routing-bench`) |
+| `test/routing-bench-test-suite.cc` | registry rules, the stock arms, that every stock arm's rows are the same alone and after other arms and a reshaped heap, the ICMP no-route guard (nsnam/ns-3-dev!3101's test in both modes; a partitioned AODV network that livelocks on ns-3.49 unguarded and runs guarded; an AODV relay drop whose source gets ICMP errors under !3101's rules and none under `veto-all`, NS3-008; the `aodv` arm's mode on `##CONFIG##` where ns-3 sends the error), that the field a seed draws does not follow the devices' stream count (swarm-routing/AntHocNet#1222), and the livelock watch (a zero-time storm fails fast, isolated and not; the stock arms' output is byte-identical with it on and off), and `--failures` (on a five-node chain, a relay shutdown, a relay crash and a link down each stop delivery for aodv, olsr and dsdv, which recovers after the restart; the same schedule gives the same bytes; an empty schedule changes only its `##CONFIG##` keys; a bad file is refused with its line), and the attackers (on the same chain, a blackhole relay stops delivery for aodv, olsr, dsdv and hwmp and books every loss under `attack`, a grayhole lowers it, a blackhole at the flow's endpoints changes no row; the same attackers give the same bytes, isolated or not; an empty set changes no byte; a bad set is refused), and `--energySource` (an arm reads every node's battery, below full and within the unlogged span of the accounting; without it no node has one; the rows and energy markers of the stock arms and the chain are identical with it and without it while no source depletes; a battery that depletes turns the radios off and costs delivery; refused with `--energyJ=0`), and the WSN convergecast's options (with `--sink`, `--flows` >= nNodes makes every node but the sink a source and a smaller `--flows` keeps nodes 0 to flows-1; `##ENERGY##` ends in the residual mean only with `--energySource`, equal to `# energy`'s), and `isl-grid` (on a 3x3 torus aodv and olsr deliver, the same seed prints the same bytes, an arm's rows are the same alone and beside another; an unknown arm, hwmp and dsdv are refused before any run; the livelock watch ends a storm) (`./test.py -s routing-bench`) |
 
 The other arms live in their own modules, each in one
 `helper/<module>-bench-arms.cc`: `anthocnet`, `aomdv`, `gpsr` (`gpsr`, `gpcr`,
@@ -146,8 +149,8 @@ runs each, 176 to 193 s), within the run-to-run noise, and printed the same
 bytes apart from `##PERF##` in all three pairs.
 
 The watch covers every arm `routing-compare` runs, the vendored AOMDV/GPSR
-family's included. A harness with its own `main` (AntHocNet's satellite
-programs) gets the same by calling `bench::WatchForLivelock(limit)` before
+family's included, and `isl-grid`'s runs. A harness with its own `main`
+(AntHocNet's `leo-walker`) gets the same by calling `bench::WatchForLivelock(limit)` before
 `Simulator::Run()` and checking `bench::LivelockStatus()` after it.
 
 The default, 1000000, is three orders of magnitude above the most events any
@@ -168,6 +171,47 @@ canary's shape) stops at 4.89 s of simulated time, seed 1, after 46 s of wall ti
 debug build (1000000 ICMP-storm events; the storm costs about 45 µs per event
 there), where it used to run until the job's timeout; the guarded
 `aodv` arm runs the same three seeds to the end without tripping it.
+
+## Inter-satellite links (`isl-grid`)
+
+`isl-grid` (sim-tools#5, moved from AntHocNet's
+`ns3/anthocnet/examples/isl-grid.cc`) runs the registry's arms on a grid of
+satellites joined by point-to-point links, each on its own subnet: a +Grid
+torus (`--rows`, `--cols`, `--torus`), one delay and rate for every link
+(`--islDelayMs`, `--islRate`). Three optional cells: a scripted link break
+(`--breakLink`, `--breakAt`), links never built (`--removeLinks`) and one of
+two equal corridors loaded (`--corridorLoad`).
+
+```bash
+./ns3 run "isl-grid --rows=4 --cols=4 --flows=8 --time=900 --runs=20 --protocols=aodv,olsr"
+```
+
+Its output is AntHocNet's, byte for byte, so the committed `sat-*` cells stay
+comparable, except the stock `aodv` rows (below): `##RUN## <seed> <arm> pdr delay delay99 kbps nrl nrlBytes jitter`
+and the `# failcell`, `# corridor`, `# pher` and `# diag` lines. One field is
+new: a `# failcell` line ends in ` unrecovered=<flows>` when some flows had no
+delivery after the break, which its `tReconverge` leaves out. It has no
+`##PROV##`, `##PERF##` or `##DROPID##` line of its own.
+
+What an arm needs to run here, beyond `routing-compare`:
+
+- **Several interfaces per node.** `RunContext::maxInterfaces` tells
+  `Arm::Validate()` how many one node holds; `dsdv` refuses more than one
+  (NS3-003). An arm that brings its own wireless devices (`hwmp`) is refused.
+- **No position.** The nodes have no mobility model, so an arm that reads one
+  cannot run: `gpsr`, `gpcr` and `gpsr3d` end with "failed in its own process".
+- **`Arm::NextHopScores()`** (optional) gives the `# pher` lines of the corridor
+  cell; an arm without it prints none.
+
+**The committed stock `aodv` rows need not reproduce** (`##RUN## <seed> aodv` and
+the `aodv` averages of AntHocNet's `sat-base-*`, `sat-failcell-*`, `sat-seam-*`
+and `sat-corridor-*` cells). Stock AODV orders its interfaces by heap address
+(NS3-002), so with four of them its row moves with the arms run before it and
+with the build. AntHocNet's own harness gives four different rows for five arm
+orders ([RCAPA](../../docs/ns3-rcapa/ns3-rcapa-socket-map-heap-order.md),
+detection 6). Each arm runs in its own process here (`--isolateArms`), so an
+`aodv` row no longer depends on the other arms; it can still move between
+builds.
 
 ## Scripted failures (`--failures`)
 

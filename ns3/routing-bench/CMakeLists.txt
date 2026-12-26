@@ -71,6 +71,8 @@ build_lib(
     model/livelock-watch.cc
     model/failure-schedule.cc
     model/packet-dropper.cc
+    model/satellite-common.cc
+    model/isl-grid.cc
     helper/icmp-error-guard-helper.cc
     helper/stock-arms.cc
   HEADER_FILES
@@ -81,6 +83,7 @@ build_lib(
     model/livelock-watch.h
     model/failure-schedule.h
     model/packet-dropper.h
+    model/satellite-harness.h
     helper/icmp-error-guard-helper.h
     helper/stock-arms.h
   LIBRARIES_TO_LINK
@@ -100,6 +103,8 @@ build_lib(
     ${libdsdv}
     # #708: stock 802.11s (MeshHelper, Dot11sStack) for the hwmp arm.
     ${libmesh}
+    # sim-tools#5: the satellite harness's inter-satellite links.
+    ${libpoint-to-point}
   TEST_SOURCES
     test/routing-bench-test-suite.cc
 )

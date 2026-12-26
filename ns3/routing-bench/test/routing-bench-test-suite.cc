@@ -10,7 +10,8 @@
  * (NS3-001, #238): nsnam/ns-3-dev!3101's own test, and a partitioned AODV
  * network that livelocks on ns-3.49 without the guard and runs with it; and
  * that the scenario's streams do not follow how many the devices take
- * (swarm-routing/AntHocNet#1222).
+ * (swarm-routing/AntHocNet#1222); and isl-grid, the satellite harness, on the
+ * same registry (#5).
  */
 
 #include "ns3/adhoc-wifi-mac.h"
@@ -34,9 +35,11 @@
 #include "ns3/ipv4-static-routing.h"
 #include "ns3/ipv4.h"
 #include "ns3/livelock-watch.h"
+#include "ns3/olsr-helper.h"
 #include "ns3/output-stream-wrapper.h"
 #include "ns3/random-variable-stream.h"
 #include "ns3/routing-bench-arm.h"
+#include "ns3/satellite-harness.h"
 #include "ns3/simple-channel.h"
 #include "ns3/simple-net-device-helper.h"
 #include "ns3/simple-net-device.h"
@@ -243,6 +246,32 @@ public:
 
 private:
     Ptr<Arm> m_dsdv = Registry().Make("dsdv");
+};
+
+// #5: what isl-grid asks of an arm beyond a delivery: next-hop scores for the
+// '# pher' lines, and a diagnostics line whose newer fields isl-grid leaves out.
+class SatProbeArm : public Arm {
+public:
+    std::string Name() const override { return "sat-probe"; }
+    void InstallRouting(InternetStackHelper& internet, RunContext&) override {
+        internet.SetRoutingHelper(m_olsr);
+    }
+    int64_t AssignStreams(RunContext& run, int64_t stream) override {
+        return m_olsr.AssignStreams(run.nodes, stream);
+    }
+    bool NextHopScores(RunContext& run, uint32_t node, Ipv4Address, Ipv4Address, double& learned,
+                       double& diffused) override {
+        learned = run.nodes.GetN() + node;
+        diffused = 0.5;
+        return true;
+    }
+    void EmitDiagnostics(RunContext&, const Measurement&, double nrl, std::ostream& os) override {
+        os << "# sat-probe kept=1 whole=2\n##ORACLE## 1 sat-probe mode=x range=1 later=2 nrl="
+           << (nrl > 0.0 ? 1 : 0) << "\n";
+    }
+
+private:
+    OlsrHelper m_olsr;
 };
 
 // NS3-001's shape without ns-3's bug: from t = 2 s an event that schedules
@@ -600,6 +629,7 @@ Ptr<Arm> MakeEnergyProbeArm() { return Create<EnergyProbeArm>(); }
 Ptr<Arm> MakeOverhearArm() { return Create<OverhearArm>(); }
 Ptr<Arm> MakeSpareIfAodvArm() { return Create<SpareIfAodvArm>(); }
 Ptr<Arm> MakeZeroTimeStormArm() { return Create<ZeroTimeStormArm>(); }
+Ptr<Arm> MakeSatProbeArm() { return Create<SatProbeArm>(); }
 Ptr<Arm> MakeRingDsdvArm() { return Create<RingDsdvArm>(); }
 Ptr<Arm> MakeHeapChurnArm() { return Create<HeapChurnArm>(); }
 
@@ -628,8 +658,17 @@ std::string Slurp(const char* path) {
     return text.str();
 }
 
+// A harness's entry point: routing-compare's unless a test names another.
+using HarnessMain = int (*)(int, char**);
+
+int RoutingCompareMain(int argc, char** argv) {
+    return RunHarness(argc, argv, "routing-compare");
+}
+
 std::vector<ChildRun> RunHarnessInChildren(const std::vector<std::vector<std::string>>& runs,
-                                           bool captureStderr = false) {
+                                           bool captureStderr = false,
+                                           HarnessMain harness = &RoutingCompareMain,
+                                           const char* program = "routing-compare") {
     const std::size_t n = runs.size();
     std::vector<std::vector<std::string>> words(n);
     std::vector<std::vector<char*>> argvs(n);
@@ -639,7 +678,7 @@ std::vector<ChildRun> RunHarnessInChildren(const std::vector<std::vector<std::st
     std::vector<int> errFds(n, -1);
     std::vector<int> statuses(n, -1);
     for (std::size_t i = 0; i < n; ++i) {
-        words[i].push_back("routing-compare");
+        words[i].push_back(program);
         words[i].insert(words[i].end(), runs[i].begin(), runs[i].end());
         for (std::string& w : words[i]) argvs[i].push_back(w.data());
         argvs[i].push_back(nullptr);
@@ -662,8 +701,7 @@ std::vector<ChildRun> RunHarnessInChildren(const std::vector<std::vector<std::st
         if (pid == 0) {
             dup2(fds[i], 1);
             if (errFds[i] >= 0) dup2(errFds[i], 2);
-            const int rc =
-                RunHarness(static_cast<int>(words[i].size()), argvs[i].data(), "routing-compare");
+            const int rc = harness(static_cast<int>(words[i].size()), argvs[i].data());
             std::cout.flush();
             std::fflush(nullptr);
 #ifdef ROUTING_BENCH_GCOV_DUMP
@@ -2104,6 +2142,145 @@ private:
     }
 };
 
+// #5: isl-grid takes its arms from the registry. A 3x3 torus gives every
+// satellite four links. The stock arms that can run there deliver; the same
+// seed prints the same bytes; an arm's rows are the same alone and after
+// another arm; and an arm that cannot run is refused before any run, with the
+// reason: unknown, bringing its own radios, or DSDV on several links per node
+// (AntHocNet#420).
+class IslGridTest : public TestCase {
+public:
+    IslGridTest() : TestCase("isl-grid: arms from the registry, on wired links (#5)") {}
+
+private:
+    void DoRun() override {
+        if (!Registry().Has("aodv")) RegisterStockArms();
+        if (!Registry().Has("sat-probe")) {
+            RegisterArm("sat-probe", "test: isl-grid's hooks", &MakeSatProbeArm);
+        }
+        if (!Registry().Has("zero-time-storm")) {
+            RegisterArm("zero-time-storm", "test: a zero-time event storm",
+                        &MakeZeroTimeStormArm);
+        }
+        const std::vector<std::string> torus{"--rows=3", "--cols=3", "--flows=2", "--time=20",
+                                             "--runs=2"};
+        const auto with = [&torus](std::vector<std::string> extra) {
+            extra.insert(extra.begin(), torus.begin(), torus.end());
+            return extra;
+        };
+        const std::vector<std::vector<std::string>> runs{
+            with({"--protocols=aodv"}),                                          // 0
+            with({"--protocols=aodv"}),                                          // 1
+            with({"--protocols=olsr"}),                                          // 2
+            with({"--protocols=olsr,aodv"}),                                     // 3
+            {"--rows=1", "--cols=2", "--torus=0", "--flows=1", "--time=20",      // 4
+             "--protocols=dsdv"},
+            {"--rows=4", "--cols=4", "--flows=0", "--time=20", "--corridorLoad=1Mbps",  // 5
+             "--corridorLoadAt=15", "--protocols=sat-probe"},
+            with({"--protocols=no-such-arm"}),                                   // 6
+            with({"--protocols=hwmp"}),                                          // 7
+            with({"--protocols=aodv,dsdv"}),                                     // 8
+            with({"--protocols=zero-time-storm", "--livelockEvents=1000"}),      // 9
+            with({"--breakLink=0,0,1,1", "--breakAt=10", "--protocols=olsr"}),   // 10
+            with({"--removeLinks=0,0,1,1", "--protocols=olsr"}),                 // 11
+            {"--rows=4", "--cols=4", "--flows=8", "--time=60", "--breakLink=0,0,3,0",  // 12
+             "--breakAt=30", "--protocols=olsr"},
+            {"--rows=1", "--cols=2", "--torus=0", "--flows=1", "--time=30",      // 13
+             "--breakLink=0,0,0,1", "--breakAt=15", "--protocols=olsr"},
+            with({"--removeLinks=0,0,0,1", "--protocols=olsr", "--csv"}),        // 14
+            // The 1x6 chain cut after its first node: 0->5 and 5->0 end there.
+            {"--rows=1", "--cols=6", "--torus=0", "--flows=6", "--time=60",      // 15
+             "--breakLink=0,0,0,1", "--breakAt=40", "--protocols=olsr"},
+            {"--rows=4", "--cols=4", "--flows=0", "--time=20", "--corridorLoad=1Mbps",  // 16
+             "--corridorLoadAt=15", "--removeLinks=0,0,0,1", "--protocols=sat-probe"},
+            with({"--breakLink=0,0,0,1.5", "--breakAt=10", "--protocols=olsr"}),  // 17
+            with({"--removeLinks=0,0,0,1x", "--protocols=olsr"}),                 // 18
+        };
+        const std::vector<ChildRun> res =
+            RunHarnessInChildren(runs, true, &RunIslGrid, "isl-grid");
+        for (std::size_t i = 0; i < 6; ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        const auto pdr = [](const std::string& out, const std::string& arm) {
+            std::istringstream row(ArmRows(out, arm));
+            std::string marker, seed, name;
+            double v = -1.0;
+            row >> marker >> seed >> name >> v;
+            return v;
+        };
+        NS_TEST_ASSERT_MSG_GT(pdr(res[0].output, "aodv"), 90.0, "aodv delivers on the torus");
+        NS_TEST_ASSERT_MSG_GT(pdr(res[2].output, "olsr"), 50.0, "olsr delivers on the torus");
+        NS_TEST_ASSERT_MSG_GT(pdr(res[4].output, "dsdv"), 0.0,
+                              "dsdv runs with one link per satellite");
+        NS_TEST_ASSERT_MSG_EQ(res[0].output, res[1].output, "a seed prints the same bytes");
+        for (const auto& [i, arm] : {std::pair{0, "aodv"}, std::pair{2, "olsr"}}) {
+            NS_TEST_ASSERT_MSG_EQ(ArmRows(res[3].output, arm), ArmRows(res[i].output, arm),
+                                  arm << ": same rows alone and beside another arm");
+        }
+        NS_TEST_ASSERT_MSG_NE(res[3].output.find("+Grid torus 3x3 = 9 satellites, 18 ISLs"),
+                              std::string::npos, "the topology line; got\n" << res[3].output);
+
+        const std::string& probe = res[5].output;
+        NS_TEST_ASSERT_MSG_NE(MarkerLines(probe, "# pher sat-probe "), "",
+                              "an arm's next-hop scores reach the '# pher' lines");
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(probe, "##ORACLE## "),
+                              "##ORACLE## 1 sat-probe mode=x range=1 nrl=1\n",
+                              "the line keeps the fields the committed cells have");
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(probe, "# sat-probe "), "# sat-probe kept=1 whole=2\n",
+                              "any other line is untouched");
+
+        // The scripted break: the grid finds another way round, and with no
+        // other way nothing arrives after it.
+        for (std::size_t i = 12; i < 16; ++i) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << " exits cleanly; stderr:\n" << res[i].errors);
+        }
+        const std::string cut = MarkerLines(res[12].output, "# failcell olsr seed=1 breakAt=30.0000 ");
+        NS_TEST_ASSERT_MSG_NE(cut, "", "the break's line; got\n" << res[12].output);
+        NS_TEST_ASSERT_MSG_EQ(cut.find("tReconverge=nan"), std::string::npos,
+                              "the grid delivers again after the break: " << cut);
+        const std::string split =
+            MarkerLines(res[13].output, "# failcell olsr seed=1 breakAt=15.0000 ");
+        NS_TEST_ASSERT_MSG_NE(split.find("tReconverge=nan"), std::string::npos,
+                              "the only link is cut, so nothing arrives: " << split);
+        // Flows that never recover are counted, not dropped from the line.
+        NS_TEST_ASSERT_MSG_EQ(cut.find("unrecovered"), std::string::npos,
+                              "every flow came back: " << cut);
+        NS_TEST_ASSERT_MSG_NE(split.find(" unrecovered=1\n"), std::string::npos, split);
+        const std::string chain =
+            MarkerLines(res[15].output, "# failcell olsr seed=1 breakAt=40.0000 ");
+        NS_TEST_ASSERT_MSG_EQ(chain.find("tReconverge=nan"), std::string::npos,
+                              "the flows past the cut go on: " << chain);
+        NS_TEST_ASSERT_MSG_NE(chain.find(" unrecovered=2\n"), std::string::npos,
+                              "the first node's two flows end: " << chain);
+        // --removeLinks builds one link less, and --csv says so.
+        NS_TEST_ASSERT_MSG_NE(res[14].output.find("\nolsr,2,3,3,9,17,5.0,2,"), std::string::npos,
+                              "the CSV row of a 3x3 torus without one link; got\n"
+                                  << res[14].output);
+
+        const std::array<std::pair<std::size_t, const char*>, 9> refused{{
+            {6, "unknown protocol 'no-such-arm'"},
+            {7, "'hwmp' brings its own wireless devices"},
+            {8, "dsdv cannot run on this ISL topology"},
+            {9, "livelock: arm 'zero-time-storm'"},
+            {10, "--breakLink names no built ISL"},
+            {11, "--removeLinks names no built ISL"},
+            {16, "--removeLinks cuts a --corridorLoad corridor"},
+            {17, "--breakLink expects r1,c1,r2,c2"},
+            {18, "--removeLinks expects r1,c1,r2,c2"},
+        }};
+        for (const auto& [i, reason] : refused) {
+            NS_TEST_ASSERT_MSG_NE(res[i].status, 0, "run " << i << " fails");
+            NS_TEST_ASSERT_MSG_NE(res[i].errors.find(reason), std::string::npos,
+                                  "run " << i << " says '" << reason << "'; stderr:\n"
+                                         << res[i].errors);
+            NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[i].output, "##RUN## "), "",
+                                  "run " << i << " prints no row");
+        }
+    }
+};
+
 // #474: an arm that carries its own header between the UDP header and the
 // application's SeqTsSizeHeader on every hop gets a ##ROUTE## row: the path
 // hook reads (flow, seq) from the source's packet tag. On a four-node chain
@@ -2713,6 +2890,7 @@ public:
         AddTestCase(new FailuresTest, BENCH_TEST_QUICK);
         AddTestCase(new AttackersTest, BENCH_TEST_QUICK);
         AddTestCase(new HopsPerSeedTest, BENCH_TEST_QUICK);
+        AddTestCase(new IslGridTest, BENCH_TEST_QUICK);
         AddTestCase(new OwnHeaderRouteTest, BENCH_TEST_QUICK);
         AddTestCase(new FateEveryArmTest, BENCH_TEST_QUICK);
         AddTestCase(new ArmBookedFateTest, BENCH_TEST_QUICK);

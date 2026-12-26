@@ -52,7 +52,28 @@ ${rb_calls}}
 ")
 configure_file(${rb_generated}.in ${rb_generated} COPYONLY)
 
-foreach(rb_prog routing-compare anthocnet-compare)
+set(rb_programs routing-compare anthocnet-compare)
+# isl-grid (sim-tools#5) came from AntHocNet, whose releases before that still
+# build a program of this name: two targets of one name stop the ns-3
+# configure, so an enabled module that ships its own keeps it and ours is
+# skipped.
+set(rb_own_isl_grid)
+file(GLOB rb_isl_grid_files ${PROJECT_SOURCE_DIR}/contrib/*/examples/isl-grid.cc)
+foreach(f ${rb_isl_grid_files})
+  get_filename_component(rb_dir ${f} DIRECTORY)
+  get_filename_component(rb_dir ${rb_dir} DIRECTORY)
+  get_filename_component(rb_mod ${rb_dir} NAME)
+  if(NOT rb_mod STREQUAL "routing-bench" AND rb_mod IN_LIST ns3-all-enabled-modules)
+    list(APPEND rb_own_isl_grid ${f})
+  endif()
+endforeach()
+if(rb_own_isl_grid)
+  message(STATUS "routing-bench: isl-grid skipped, another module builds it: ${rb_own_isl_grid}")
+else()
+  list(APPEND rb_programs isl-grid)
+endif()
+
+foreach(rb_prog ${rb_programs})
   build_lib_example(
     NAME ${rb_prog}
     SOURCE_FILES ${rb_prog}.cc ${rb_generated}
@@ -70,6 +91,7 @@ foreach(rb_prog routing-compare anthocnet-compare)
       ${libolsr}
       ${libdsdv}
       ${libmesh}
+      ${libpoint-to-point}
       ${rb_libs}
   )
 endforeach()
