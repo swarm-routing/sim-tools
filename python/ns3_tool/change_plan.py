@@ -251,8 +251,11 @@ from the same fits, plus the median overhead per run, and refuses, before it
 creates any run, tag or state, an estimate over the budget or unknown, unless
 `--yes-over-budget`. A dry run prints the estimate and refuses nothing; `plan`
 prints that of every job. Cells found reusable during that `dispatch` are not
-subtracted. Without a budget there is no estimate and no guard. `collect`
-records no samples here, so seed the store first (`cost.py seed`, above).
+subtracted. A job is unknown without samples of its arms, and whatever the
+samples when its args set no --protocols, --nNodes or --time; one unknown job
+makes the total unknown. Without a budget there is no estimate and no guard.
+`collect` records no samples here, so seed the store first (`cost.py seed`,
+above).
 
 A key this format does not define is refused, in the plan, a cell, a `jobs`
 entry and the `inputs` its workflow reads, never ignored (#543). Two are
@@ -532,18 +535,22 @@ def check_keys(plan, path):
                 f"{', '.join(sorted(known))})"
             )
 
+    def check_inputs(name, spec, inputs):
+        known = INPUT_KEYS.get(spec.get("workflow"))  # legacy_command reports another workflow
+        if known:
+            check(f"cell {name}: inputs of {spec['workflow']}", inputs, known)
+
     check("plan", [k for k in plan if not str(k).startswith("x-")], PLAN_KEYS)
     for name, spec in plan["cells"].items():
         check(f"cell {name}", spec or {}, CELL_KEYS)
+        inputs = (spec or {}).get("inputs") or {}
+        check_inputs(name, spec or {}, inputs)  # also of a cell no job selects
     for n, entry in enumerate(plan["jobs"], 1):
         check(f"jobs entry {n}", entry, JOB_KEYS)
         names = entry.get("cells", "*")
         for name in plan["cells"] if names == "*" else names:
-            spec = plan["cells"].get(name) or {}  # jobs() reports a missing cell
-            known = INPUT_KEYS.get(spec.get("workflow"))  # and legacy_command its workflow
-            if known:
-                inputs = {**(spec.get("inputs") or {}), **(entry.get("inputs") or {})}
-                check(f"cell {name}: inputs of {spec['workflow']}", inputs, known)
+            # jobs() reports a missing cell
+            check_inputs(name, plan["cells"].get(name) or {}, entry.get("inputs") or {})
 
 
 def check_reference(plan, path):
@@ -1328,9 +1335,11 @@ def limit_lines(plan, mine, a):
     return cost.step_limit(cost_rows(plan, mine), perf_samples(), margin)
 
 
-def budget_lines(plan, mine, budget):
-    """(estimate lines ending in the budget's verdict, total or None) of `mine` (#543)."""
-    lines, total = cost.job_estimates(cost_rows(plan, mine), perf_samples(), plan["cap"])
+def budget_lines(plan, mine, budget, cap=None):
+    """(estimate lines ending in the budget's verdict, total or None) of `mine`
+    (#543); cap: --cap, else the plan's."""
+    rows = cost_rows(plan, mine)
+    lines, total = cost.job_estimates(rows, perf_samples(), cap or plan["cap"])
     why = cost.over_budget(total, budget)
     lines.append(f"estimate\tbudget\t{budget:g} runner-min\t" + (f"OVER: {why}" if why else "ok"))
     return lines, total
@@ -1353,10 +1362,10 @@ def cmd_dispatch(plan, a):
         )
     work = work_dir(plan, a)
     budget = cost.budget_of(a, plan)
+    sent = read_log(work)
     if budget is not None:  # the guard (#543), before any run, tag or state exists
-        logged = read_log(work)
-        todo = [j for j in mine if j[0] not in logged]
-        lines, total = budget_lines(plan, todo, budget)
+        todo = [j for j in mine if j[0] not in sent]
+        lines, total = budget_lines(plan, todo, budget, a.cap)
         if a.dry_run:
             print("\n".join(lines), file=sys.stderr)
         elif todo:
@@ -1392,7 +1401,9 @@ def cmd_dispatch(plan, a):
         print(f"{repo} {wf} at {ref} forwards no `key`: no cell key, no reuse",
               file=sys.stderr)  # fmt: skip
     cap = a.cap or plan["cap"]
-    done = read_log(work)
+    # A label a parallel `collect --redispatch` dropped since is not in the
+    # budget's estimate: the next `dispatch` sends it.
+    done = {**sent, **read_log(work)}
     lines, flagged = limit_lines(plan, [j for j in mine if j[0] not in done], a)
     if flagged and not getattr(a, "yes_over_limit", False) and not a.dry_run:
         sys.exit(

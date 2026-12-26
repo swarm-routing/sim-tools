@@ -608,8 +608,8 @@ def budget_guard(budget, lines, total, n, yes):
 def job_estimates(rows, samples, cap, profile="optimized"):
     """(estimate lines, total runner-minutes or None) of step_limit's `rows`,
     whose jobs may differ in program and arms (a change-test plan's). One
-    unknown job makes the total unknown."""
-    if not samples:
+    unknown job makes the total unknown; no job costs 0, samples or not."""
+    if rows and not samples:
         return [
             "estimate\tno ##PERF## samples: no job's cost is known; seed the store "
             "with cost.py seed DIR --append"

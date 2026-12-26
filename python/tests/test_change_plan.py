@@ -320,6 +320,12 @@ def _budget():
             err, n, state = send(keyed)
             expect("dispatch refused: no estimate (unknown cost)" in err and "cost.py seed" in err
                    and n == 0 and not state, "budget-no-samples", err)  # fmt: skip
+            logged = os.path.join(d, "logged")
+            os.makedirs(logged)
+            log_file(logged, "control/grid\t100\n")
+            err = dispatch(keyed, logged, FakeGh(), dry_run=True)
+            expect("estimate\ttotal\t0 job(s)\t~0.0 runner-min" in err and "OVER" not in err,
+                   "budget-nothing-left", err)  # fmt: skip
             harness = cp.legacy_command("paper-benchmark.yml", {}, keyed["program"])[0]
             perf = [
                 {"kind": "perf", "id": f"{arm}{seed}", "arm": arm, "program": harness,
@@ -350,11 +356,28 @@ def _budget():
             expect("dispatch refused: no estimate" in err and n == 0
                    and "estimate\tcontrol/sat\tunknown" in err, "budget-unknown", err)  # fmt: skip
             # A logged job is not counted again; with none left there is nothing to guard.
-            work = os.path.join(d, "logged")
-            os.makedirs(work)
-            log_file(work, "control/grid\t100\n")
-            err = dispatch(keyed, work, FakeGh())
+            err = dispatch(keyed, logged, FakeGh())
             expect("refused" not in err, "budget-logged", err)
+            # A label dropped from the log after the guard read it is not sent unestimated.
+            real, reads, fake = cp.read_log, [], FakeGh()
+
+            def dropped(work):
+                reads.append(work)
+                return real(work) if len(reads) == 1 else {}
+
+            cp.read_log = dropped
+            try:
+                err = dispatch(keyed, logged, fake)
+            finally:
+                cp.read_log = real
+            expect(len(reads) > 1 and not fake.dispatched, "budget-dropped-label", err)
+            # The elapsed time is at the cap in force, the total is not.
+            two = {"cells": {c: PLAN["cells"]["grid"] for c in ("grid", "grid2")},
+                   "jobs": [dict(only["jobs"][0], cells="*")]}  # fmt: skip
+            for cap, took in ((None, "210.0 min elapsed at cap 2"),
+                              (1, "420.0 min elapsed at cap 1")):  # fmt: skip
+                err, _n, _s = send(plan_of(d, budget_minutes=150, **two), dry_run=True, cap=cap)
+                expect(f"~420.0 runner-min\t~{took}" in err, f"budget-cap-{cap}", err)
             for bad in (0.0, -1.0, float("nan"), float("inf")):
                 err, n, _s = send(plain, budget_minutes=bad)
                 expect("runner-minutes > 0" in err and n == 0, f"budget-flag-{bad}", err)
@@ -385,6 +408,7 @@ def _unknown_keys():
         "block": {"cells": dict(PLAN["cells"], grid=dict(grid, block=[1]))},
         "input": {"jobs": [dict(PLAN["jobs"][0], input={})]},
         "seeds": {"cells": dict(PLAN["cells"], grid=dict(grid, inputs={"seeds": 20}))},
+        "runs": {"cells": dict(PLAN["cells"], unused=dict(cell, inputs={"runs": 20}))},
         "protocols": {"cells": {"c": cell}, "jobs": [dict(jobs[0], inputs={"protocols": "aodv"})]},
         "budget_minutes": {"budget_minutes": "600"},
     }
