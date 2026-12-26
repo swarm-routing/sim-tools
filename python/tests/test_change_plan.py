@@ -358,19 +358,24 @@ def _budget():
             # A logged job is not counted again; with none left there is nothing to guard.
             err = dispatch(keyed, logged, FakeGh())
             expect("refused" not in err, "budget-logged", err)
-            # A label dropped from the log after the guard read it is not sent unestimated.
-            real, reads, fake = cp.read_log, [], FakeGh()
+            # A label dropped from the log after the guard read it is not sent
+            # unestimated, and the last line says so; without a budget it is sent.
+            real = cp.read_log
+            for plan, sends in ((keyed, 0), (plain, 1)):
+                reads, fake = [], FakeGh()
 
-            def dropped(work):
-                reads.append(work)
-                return real(work) if len(reads) == 1 else {}
+                def dropped(work, reads=reads):
+                    reads.append(work)
+                    return real(work) if len(reads) == 1 else {}
 
-            cp.read_log = dropped
-            try:
-                err = dispatch(keyed, logged, fake)
-            finally:
-                cp.read_log = real
-            expect(len(reads) > 1 and not fake.dispatched, "budget-dropped-label", err)
+                cp.read_log = dropped
+                try:
+                    err = dispatch(plan, logged, fake)
+                finally:
+                    cp.read_log = real
+                last = "all 1 job(s) dispatched" if sends else "0 of 1 job(s) dispatched; dropped"
+                expect(len(reads) > 1 and len(fake.dispatched) == sends and last in err,
+                       f"budget-dropped-label-{sends}", err)  # fmt: skip
             # The elapsed time is at the cap in force, the total is not.
             two = {"cells": {c: PLAN["cells"]["grid"] for c in ("grid", "grid2")},
                    "jobs": [dict(only["jobs"][0], cells="*")]}  # fmt: skip
@@ -408,7 +413,10 @@ def _unknown_keys():
         "block": {"cells": dict(PLAN["cells"], grid=dict(grid, block=[1]))},
         "input": {"jobs": [dict(PLAN["jobs"][0], input={})]},
         "seeds": {"cells": dict(PLAN["cells"], grid=dict(grid, inputs={"seeds": 20}))},
-        "runs": {"cells": dict(PLAN["cells"], unused=dict(cell, inputs={"runs": 20}))},
+        "runs": {
+            "cells": {"grid": grid, "unused": dict(cell, inputs={"runs": 20})},
+            "jobs": [dict(jobs[0], cells="grid")],
+        },
         "protocols": {"cells": {"c": cell}, "jobs": [dict(jobs[0], inputs={"protocols": "aodv"})]},
         "budget_minutes": {"budget_minutes": "600"},
     }

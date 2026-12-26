@@ -251,9 +251,10 @@ from the same fits, plus the median overhead per run, and refuses, before it
 creates any run, tag or state, an estimate over the budget or unknown, unless
 `--yes-over-budget`. A dry run prints the estimate and refuses nothing; `plan`
 prints that of every job. Cells found reusable during that `dispatch` are not
-subtracted. A job is unknown without samples of its arms, and whatever the
-samples when its args set no --protocols, --nNodes or --time; one unknown job
-makes the total unknown. Without a budget there is no estimate and no guard.
+subtracted. An arm without samples counts at the slowest fitted arm, an upper
+bound that `plan` and a dry run name. A job is unknown when the store fits no
+arm at all, or when its args set no --protocols, --nNodes or --time; one unknown
+job makes the total unknown. Without a budget there is no estimate and no guard.
 `collect` records no samples here, so seed the store first (`cost.py seed`,
 above).
 
@@ -1401,9 +1402,11 @@ def cmd_dispatch(plan, a):
         print(f"{repo} {wf} at {ref} forwards no `key`: no cell key, no reuse",
               file=sys.stderr)  # fmt: skip
     cap = a.cap or plan["cap"]
+    done = read_log(work)
     # A label a parallel `collect --redispatch` dropped since is not in the
     # budget's estimate: the next `dispatch` sends it.
-    done = {**sent, **read_log(work)}
+    held = [j[0] for j in mine if j[0] in sent and j[0] not in done] if budget is not None else []
+    done.update((label, sent[label]) for label in held)
     lines, flagged = limit_lines(plan, [j for j in mine if j[0] not in done], a)
     if flagged and not getattr(a, "yes_over_limit", False) and not a.dry_run:
         sys.exit(
@@ -1469,6 +1472,10 @@ def cmd_dispatch(plan, a):
         )
         return
     note = f" ({counts['reuse']} reused)" if counts["reuse"] else ""
+    if held:
+        print(f"{len(mine) - len(held)} of {len(mine)} job(s) dispatched{note}; dropped from "
+              f"runs.tsv meanwhile, run dispatch again: {', '.join(held)}", file=sys.stderr)  # fmt: skip
+        return
     print(f"all {len(mine)} job(s) dispatched{note}", file=sys.stderr)
 
 
