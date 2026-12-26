@@ -242,6 +242,22 @@ the store from the repository's committed cells). `dispatch` refuses a job
 not yet logged that is over the margin, unless `--yes-over-limit` (a dry run
 prints the lines and refuses nothing).
 
+The budget (#95, #543): with
+
+    budget_minutes: 600           # optional; dispatch --budget-minutes N overrides it
+
+`dispatch` estimates the jobs it would send (--arm's, not yet in runs.tsv)
+from the same fits, plus the median overhead per run, and refuses, before it
+creates any run, tag or state, an estimate over the budget or unknown, unless
+`--yes-over-budget`. A dry run prints the estimate and refuses nothing; `plan`
+prints that of every job. Cells found reusable during that `dispatch` are not
+subtracted. Without a budget there is no estimate and no guard. `collect`
+records no samples here, so seed the store first (`cost.py seed`, above).
+
+A key this format does not define is refused, in the plan, a cell, a `jobs`
+entry and the `inputs` its workflow reads, never ignored (#543). Two are
+notes: a top-level `x-...` key (YAML anchors) and a cell's `source`.
+
 Plans are YAML (PyYAML, imported only for a .yaml/.yml plan), TOML or JSON.
 """
 
@@ -314,6 +330,21 @@ SAT_DEFAULTS = {
     "islDelayMs": "5", "islRate": "10Mbps", "time": "300", "runs": "3", "flows": "8",
     "cbrBps": "4096", "protocols": "anthocnet,aodv,olsr,oracle", "extraArgs": "",
 }  # fmt: skip
+
+# Every key the format defines (#543): any other is refused, not ignored.
+PLAN_KEYS = {
+    "generation", "ref", "freeze", "repo", "workflow", "source_sha", "image",
+    "rolling_image", "pins", "program", "cap", "control", "arms", "cells",
+    "jobs", "reference", "isolates", "allow_confounds", "step_limit_margin",
+    "budget_minutes", "legacy_images", "legacy_arms",
+}  # fmt: skip
+CELL_KEYS = {"workflow", "inputs", "blocks", "armArgs", "source"}  # source: a note
+JOB_KEYS = {"arms", "cells", "inputs"}
+INPUT_KEYS = {
+    CELL_KIND: {"harness", "args", "extraArgs", "version"},
+    "paper-benchmark.yml": set(PAPER_DEFAULTS),
+    "satellite-benchmark.yml": set(SAT_DEFAULTS),
+}
 
 # The MANET-family program. AntHocNet's ADR-0027 kept anthocnet-compare as an
 # alias of routing-compare, so committed plans keep their name; a plan sets
@@ -427,6 +458,9 @@ def load_plan(path):
     for key in ("generation", "arms", "cells", "jobs"):
         if key not in plan:
             sys.exit(f"{path}: plan has no '{key}'")
+    check_keys(plan, path)
+    if "budget_minutes" in plan and not cost.valid_budget(plan["budget_minutes"]):
+        sys.exit(f"{path}: budget_minutes {plan['budget_minutes']!r}: runner-minutes > 0")
     plan.setdefault("ref", "main")
     plan.setdefault("program", PROGRAM)
     plan.setdefault("cap", 12)
@@ -484,6 +518,32 @@ def load_plan(path):
     if plan.get("reference") is not None:
         plan["reference"] = check_reference(plan, path)
     return plan
+
+
+def check_keys(plan, path):
+    """Exit on a key the format does not define (#543): it would be ignored,
+    and a misspelt guard then looks set."""
+
+    def check(where, got, known):
+        extra = sorted(str(k) for k in set(got) - known)
+        if extra:
+            sys.exit(
+                f"{path}: {where}: unknown key(s) {', '.join(extra)} (known: "
+                f"{', '.join(sorted(known))})"
+            )
+
+    check("plan", [k for k in plan if not str(k).startswith("x-")], PLAN_KEYS)
+    for name, spec in plan["cells"].items():
+        check(f"cell {name}", spec or {}, CELL_KEYS)
+    for n, entry in enumerate(plan["jobs"], 1):
+        check(f"jobs entry {n}", entry, JOB_KEYS)
+        names = entry.get("cells", "*")
+        for name in plan["cells"] if names == "*" else names:
+            spec = plan["cells"].get(name) or {}  # jobs() reports a missing cell
+            known = INPUT_KEYS.get(spec.get("workflow"))  # and legacy_command its workflow
+            if known:
+                inputs = {**(spec.get("inputs") or {}), **(entry.get("inputs") or {})}
+                check(f"cell {name}: inputs of {spec['workflow']}", inputs, known)
 
 
 def check_reference(plan, path):
@@ -1234,14 +1294,16 @@ def cmd_plan(plan, a):
     )
     for line in limit_lines(plan, selected(plan, a), a)[0]:
         print(line, file=sys.stderr)
+    budget = cost.budget_of(a, plan)
+    if budget is not None:
+        print("\n".join(budget_lines(plan, selected(plan, a), budget)[0]), file=sys.stderr)
     if check_confounds(plan, rows):
         sys.exit(1)
 
 
-def limit_lines(plan, mine, a):
-    """(cost.step_limit lines, flagged labels) of the jobs `mine` (#460)."""
+def cost_rows(plan, mine):
+    """cost.step_limit's rows of the jobs `mine`."""
     cm = campaign_module()
-    margin = cost.step_margin(getattr(a, "step_limit_margin", None), plan.get("step_limit_margin"))
     rows = []
     for label, _cell, _arm, wf, inp in mine:
         harness, args, _version = legacy_command(wf, inp, plan["program"])
@@ -1253,8 +1315,25 @@ def limit_lines(plan, mine, a):
         rows.append(
             (label, harness, protos, p.get("nNodes"), p.get("time"), runs, cost.config_of(p))
         )
-    samples = cost.read_samples(cost.store_path(cm.CACHE), cost.SEED_TABLE)
-    return cost.step_limit(rows, samples, margin)
+    return rows
+
+
+def perf_samples():
+    return cost.read_samples(cost.store_path(campaign_module().CACHE), cost.SEED_TABLE)
+
+
+def limit_lines(plan, mine, a):
+    """(cost.step_limit lines, flagged labels) of the jobs `mine` (#460)."""
+    margin = cost.step_margin(getattr(a, "step_limit_margin", None), plan.get("step_limit_margin"))
+    return cost.step_limit(cost_rows(plan, mine), perf_samples(), margin)
+
+
+def budget_lines(plan, mine, budget):
+    """(estimate lines ending in the budget's verdict, total or None) of `mine` (#543)."""
+    lines, total = cost.job_estimates(cost_rows(plan, mine), perf_samples(), plan["cap"])
+    why = cost.over_budget(total, budget)
+    lines.append(f"estimate\tbudget\t{budget:g} runner-min\t" + (f"OVER: {why}" if why else "ok"))
+    return lines, total
 
 
 def cmd_dispatch(plan, a):
@@ -1273,6 +1352,15 @@ def cmd_dispatch(plan, a):
             "the repository's own legacy path"
         )
     work = work_dir(plan, a)
+    budget = cost.budget_of(a, plan)
+    if budget is not None:  # the guard (#543), before any run, tag or state exists
+        logged = read_log(work)
+        todo = [j for j in mine if j[0] not in logged]
+        lines, total = budget_lines(plan, todo, budget)
+        if a.dry_run:
+            print("\n".join(lines), file=sys.stderr)
+        elif todo:
+            cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
     state = load_state(work)
     if rolling_tags(plan):  # one digest per tag for the campaign's whole life
         refresh = not a.reuse and not read_log(work)
@@ -1831,6 +1919,7 @@ def main(argv=None):
                 action="store_true",
                 help="dispatch even when a job is over the step-limit margin",
             )
+            cost.add_budget_args(s)
             s.add_argument("--cap", type=int)
             s.add_argument(
                 "--dry-run",

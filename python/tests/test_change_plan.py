@@ -301,6 +301,106 @@ def _step_limit():
                 os.environ["NS3_CAMPAIGN_PERF"] = old
 
 
+@case("budget (#543): the plan's key, the flags, unknown costs, dry run, no budget")
+def _budget():
+    old = os.environ.get("NS3_CAMPAIGN_PERF")
+    with tempfile.TemporaryDirectory() as d:
+        store = os.environ["NS3_CAMPAIGN_PERF"] = os.path.join(d, "perf.jsonl")
+        works = iter(range(100))
+
+        def send(plan, **kw):
+            fake, work = FakeGh(), os.path.join(d, f"w{next(works)}")
+            err = dispatch(plan, work, fake, **kw)
+            return err, len(fake.dispatched), os.path.exists(os.path.join(work, "state.json"))
+
+        try:
+            only = {"jobs": [{"arms": ["control"], "cells": ["grid"],
+                              "inputs": {"protocols": "anthocnet,aodv"}}]}  # fmt: skip
+            plain, keyed = plan_of(d, **only), plan_of(d, budget_minutes=150, **only)
+            err, n, state = send(keyed)
+            expect("dispatch refused: no estimate (unknown cost)" in err and "cost.py seed" in err
+                   and n == 0 and not state, "budget-no-samples", err)  # fmt: skip
+            harness = cp.legacy_command("paper-benchmark.yml", {}, keyed["program"])[0]
+            perf = [
+                {"kind": "perf", "id": f"{arm}{seed}", "arm": arm, "program": harness,
+                 "profile": "optimized", "scenario": "paper", "nNodes": 50, "time": 300,
+                 "seed": seed, "wall_s": 300.0}
+                for arm in ("anthocnet", "aodv") for seed in range(3)
+            ]  # fmt: skip
+            over = {"kind": "overhead", "id": "o1", "seconds": 600.0}
+            cp.campaign_module().cost.append_samples(store, [*perf, over])
+            # 20 seeds x 600 s = 200 min, and 10 min of overhead.
+            err, n, state = send(keyed)
+            expect("dispatch refused: estimated 210.0 runner-minutes, over the budget of 150"
+                   in err and "estimate\tcontrol/grid\t~210.0 runner-min" in err
+                   and n == 0 and not state, "budget-key", err)  # fmt: skip
+            err, n, _s = send(plain, budget_minutes=150.0)
+            expect("dispatch refused" in err and n == 0, "budget-flag", err)
+            err, n, _s = send(keyed, budget_minutes=300.0)
+            expect("dispatch refused" not in err and n == 1, "budget-flag-over-key", err)
+            err, n, _s = send(keyed, yes_over_budget=True)
+            expect("over budget, dispatching anyway" in err and n == 1, "budget-yes", err)
+            err, n, _s = send(keyed, dry_run=True)
+            expect("dispatch refused" not in err and "budget\t150 runner-min\tOVER" in err
+                   and n == 0, "budget-dry-run", err)  # fmt: skip
+            err, n, _s = send(plain)
+            expect("estimate" not in err and "budget" not in err and n == 1, "budget-none", err)
+            # One job of unknown cost makes the total unknown.
+            err, n, _s = send(plan_of(d, budget_minutes=9999))
+            expect("dispatch refused: no estimate" in err and n == 0
+                   and "estimate\tcontrol/sat\tunknown" in err, "budget-unknown", err)  # fmt: skip
+            # A logged job is not counted again; with none left there is nothing to guard.
+            work = os.path.join(d, "logged")
+            os.makedirs(work)
+            log_file(work, "control/grid\t100\n")
+            err = dispatch(keyed, work, FakeGh())
+            expect("refused" not in err, "budget-logged", err)
+            for bad in (0.0, -1.0, float("nan"), float("inf")):
+                err, n, _s = send(plain, budget_minutes=bad)
+                expect("runner-minutes > 0" in err and n == 0, f"budget-flag-{bad}", err)
+            _code, _out, err = plan_out(keyed, offline=True)
+            expect("estimate\ttotal\t1 job(s)\t~210.0 runner-min" in err
+                   and "budget\t150 runner-min\tOVER" in err, "budget-plan", err)  # fmt: skip
+            _code, _out, err = plan_out(plain, offline=True)
+            expect("estimate" not in err, "budget-plan-none", err)
+            # A cost only known as an upper bound says so.
+            third = {"jobs": [dict(only["jobs"][0], inputs={"protocols": "olsr"})]}
+            _code, _out, err = plan_out(plan_of(d, budget_minutes=1000, **third), offline=True)
+            expect("<=110.0 runner-min\t(upper bound" in err and "runner-min\tok" in err,
+                   "budget-bound", err)  # fmt: skip
+        finally:
+            if old is None:
+                os.environ.pop("NS3_CAMPAIGN_PERF", None)
+            else:
+                os.environ["NS3_CAMPAIGN_PERF"] = old
+
+
+@case("load: a key the format does not define is refused by name (#543)")
+def _unknown_keys():
+    grid = PLAN["cells"]["grid"]
+    cell = {"workflow": "benchmark-cell.yml", "inputs": {"args": "--runs=1"}}
+    jobs = [{"arms": ["control"], "cells": "*"}]
+    bad = {
+        "step_limit_margn": {"step_limit_margn": 0.5},
+        "block": {"cells": dict(PLAN["cells"], grid=dict(grid, block=[1]))},
+        "input": {"jobs": [dict(PLAN["jobs"][0], input={})]},
+        "seeds": {"cells": dict(PLAN["cells"], grid=dict(grid, inputs={"seeds": 20}))},
+        "protocols": {"cells": {"c": cell}, "jobs": [dict(jobs[0], inputs={"protocols": "aodv"})]},
+        "budget_minutes": {"budget_minutes": "600"},
+    }
+    with tempfile.TemporaryDirectory() as d:
+        for key, over in bad.items():
+            try:
+                plan_of(d, **over)
+            except SystemExit as e:
+                expect(key in str(e), f"unknown-{key}", e)
+                continue
+            expect(False, f"unknown-{key}", "accepted")
+        noted = {"c": dict(cell, source="c-v1.txt")}
+        plan = plan_of(d, cells=noted, jobs=jobs, **{"x-anchors": {"any": 1}})
+        expect("x-anchors" in plan, "known-notes", plan)
+
+
 @case("jobs: an unknown arm or cell is refused")
 def _jobs_unknown():
     for bad in ({"arms": ["nope"], "cells": "*"}, {"arms": ["quiet"], "cells": ["nope"]}):
