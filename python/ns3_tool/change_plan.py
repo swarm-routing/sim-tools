@@ -11,6 +11,7 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
 (a .yaml/.yml plan always does); the multi-protocol release plans
 (campaigns/*.toml) stay in campaign.py.
 
+    ns3-campaign validate PLAN                      # the plan's commits against the caller's (#454)
     ns3-campaign plan     PLAN                      # every job; dispatches nothing
     ns3-campaign dispatch PLAN [--arm A] [--cap N] [--wait] [--dry-run] [--no-reuse]
     ns3-campaign recover  PLAN [--arm A]            # state.json + runs.tsv rebuilt from GitHub (#497)
@@ -66,6 +67,9 @@ A campaign is cells x arms (AntHocNet's format, unchanged):
     workflow: benchmark-cell.yml  # that caller (default benchmark-cell.yml)
     source_sha: <40 hex>          # REQUIRED to dispatch: the commit every cell runs
     image: ghcr.io/...@sha256:... # REQUIRED to dispatch: the image every cell runs
+    dependencies:                 # optional: what the caller must build beside it, below
+      swarm-core: <40 hex>
+      routing-bench: <40 hex>
     pins:                         # optional, per arm (a PR arm against a base arm):
       base: {source_sha: <40 hex>, image: ghcr.io/...@sha256:...}
     program: routing-compare      # the MANET program (default anthocnet-compare)
@@ -90,9 +94,21 @@ digest. An arm's `pins` entry overrides either for that arm. `collect` reads
 each cell's ##PROV## line and rejects a cell whose commit= or image digest is
 not its arm's pin; it lists the rejected labels for re-dispatch, and
 `--redispatch` drops them from runs.tsv so the next `dispatch` sends them
-again. The dependencies (swarm-core, routing-bench) are not in the plan: the
-caller workflow names them, at the dispatch ref, so a dependency bump merged
-on `ref` while a campaign is in flight changes its later cells (#148). With
+again. The dependencies (swarm-core, routing-bench) are built at the commits
+the caller workflow names, at the dispatch ref, so a dependency bump merged
+on `ref` while a campaign is in flight changes its later cells (#148). A plan
+that pre-registers them says so in `dependencies` (#454; module: commit, every
+module of the caller's `dependencies:`, 40 hex digits). It chooses nothing, it
+is compared: `validate` and `dispatch` (before any run, tag or state) refuse a
+caller that names another set at the campaign's ref, and `collect` holds every
+cell's ##PROV## to it instead of to the first cell's set. `validate` prints
+the caller's set, so a plan without the key can take it from there, and also
+fails when an arm's `source_sha` locks another swarm-core (its
+swarm-core.lock) than its cells would build: the caller's own when it builds
+that repository, else the one its swarm-core module locks (an ns-3 adapter). A
+lock it cannot read (an older commit, a repository out of the session's reach)
+is not compared, and a line says so.
+An arm on a prebuilt image builds nothing, so nothing is compared for it. With
 `freeze: true` (opt-in, swarm-routing/ARA#288) the first `dispatch` tags the
 commit `ref` names then as `campaign/<generation>` in the repository
 (state.json `ref`), and every dispatch of the campaign, re-dispatches
@@ -103,7 +119,7 @@ at the next dispatch, and cells dispatched before stay as they were (collect
 still checks every cell's dependency set). Without it (the default) every
 cell is dispatched at `ref` itself. `collect` reads
 each cell's `##PROV## modules=` (name@commit, the module under test being the
-one at the arm's source_sha), records the first collected cell's dependency
+one at the arm's source_sha), and, without `dependencies`, records the first collected cell's dependency
 set in state.json (`deps`) and rejects a cell, of any arm, whose set differs,
 naming both commits. A re-dispatch builds the caller's dependencies as they
 are at the campaign's ref (its tag with `freeze: true`, else `ref` now): if
@@ -350,7 +366,7 @@ SAT_DEFAULTS = {
 # Every key the format defines (#543): any other is refused, not ignored.
 PLAN_KEYS = {
     "generation", "ref", "freeze", "repo", "workflow", "source_sha", "image",
-    "rolling_image", "pins", "program", "cap", "control", "arms", "cells",
+    "dependencies", "rolling_image", "pins", "program", "cap", "control", "arms", "cells",
     "jobs", "reference", "isolates", "allow_confounds", "step_limit_margin",
     "budget_minutes", "legacy_images", "legacy_arms",
 }  # fmt: skip
@@ -526,6 +542,13 @@ def load_plan(path):
                 f"{path}: {where}: image {d['image']!r} is not "
                 f"ghcr.io/<owner>/<name>@sha256:<64 hex>{hint}"
             )
+    deps = plan.get("dependencies")
+    if "dependencies" in plan and not (
+        isinstance(deps, dict)
+        and deps
+        and all(isinstance(v, str) and SHA_RE.fullmatch(v) for v in deps.values())
+    ):
+        sys.exit(f"{path}: dependencies is a mapping module -> 40-char commit, not {deps!r}")
     for arm in pins:
         if arm not in plan["arms"]:
             sys.exit(f"{path}: pins names arm '{arm}', which the plan does not define")
@@ -1093,6 +1116,11 @@ def dispatch_run(repo, wf, ref, inputs, title):
     raise RuntimeError(f"dispatched {wf} '{title}', but no new run appeared")
 
 
+def campaign_ref(plan, state):
+    """Where the campaign's caller is read now: the tag it recorded, else its ref."""
+    return (state.get("ref") or {}).get("tag") or plan["ref"]
+
+
 def frozen_ref(plan, repo, state, dry_run):
     """The ref every cell of the campaign is dispatched at. The first dispatch
     tags the commit `plan['ref']` names then as `campaign/<generation>` in the
@@ -1187,10 +1215,18 @@ def read_caller(repo, wf, ref):
     `name=owner/repo@<commit>[:subdir]` it pins. The key covers the whole
     locators (path, subdir); ##PROV## names only name@commit. for_image() says
     which of it holds for a job. prebuilt: whether a job of it builds nothing."""
-    out = gh(f"repos/{repo}/contents/.github/workflows/{wf}?ref={ref}", "--jq", ".content")
-    text = base64.b64decode(out).decode()
-    if "inputs.key" not in text:
-        return None
+    text = read_file(repo, f".github/workflows/{wf}", ref)
+    return parse_caller(text) if "inputs.key" in text else None
+
+
+def read_file(repo, path, ref):
+    """The text of a file of `repo` at `ref`."""
+    out = gh(f"repos/{repo}/contents/{path}?ref={ref}", "--jq", ".content")
+    return base64.b64decode(out).decode()
+
+
+def parse_caller(text):
+    """read_caller()'s triple, of a caller's text."""
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
     m = MODULES_RE.search(code)  # one line, `modules: a=ns3 b=x`, maybe quoted or commented
     value = re.sub(r"\s+#.*$", "", m.group(1)).strip().strip("\"'") if m else ""
@@ -1226,6 +1262,52 @@ def for_image(caller, image):
     if prebuilt and not BASE_IMAGE_RE.match(image):
         return [], []
     return own, deps
+
+
+def built_deps(caller, image):
+    """{module: commit} of the dependencies a job on `image` builds."""
+    return {name: commit for _spec, name, commit in for_image(caller, image)[1]}
+
+
+def caller_problems(plan, caller, images):
+    """Why the caller builds other dependencies than the plan names ([]: it does
+    not, the plan names none, or every image is prebuilt)."""
+    if not plan.get("dependencies"):
+        return []
+    sets = [built_deps(caller, image) for image in images]
+    whys = [deps_problem(got, plan["dependencies"]) for got in sets if got]
+    return list(dict.fromkeys(why for why in whys if why))
+
+
+def lock_of(repo, ref):
+    """(repository, commit) `repo`'s swarm-core.lock names at `ref`."""
+    lock = dict(
+        ln.split("=", 1) for ln in read_file(repo, "swarm-core.lock", ref).splitlines() if "=" in ln
+    )
+    return lock.get("SWARM_CORE_REPO"), lock.get("SWARM_CORE_COMMIT")
+
+
+def lock_problem(repo, sha, caller, image):
+    """Why the swarm-core `sha` locks is not the one its cells build, "" when it
+    is or when they build none. A lock that cannot be read (a commit older than
+    the file, another repository out of the session's reach) is said, not failed."""
+    deps = [d for d in for_image(caller, image)[1] if d[1] == "swarm-core"]
+    if not deps:
+        return ""
+    spec, _name, builds = deps[0]
+    module = spec.split("=", 1)[1].split("@")[0]
+    via = ""
+    try:
+        core, want = lock_of(repo, sha)
+        if core and core != module:  # an adapter, which locks its own swarm-core
+            via = f" through {module}@{builds[:12]}"
+            builds = lock_of(module, builds)[1]
+    except RuntimeError as e:
+        print(f"source_sha {sha[:12]}: swarm-core not compared, no lock{via}: {e}")
+        return ""
+    if want and want == builds:
+        return ""
+    return f"source_sha {sha[:12]} locks swarm-core {want or '-'}, its cells build {builds or '-'}{via}"
 
 
 def cell_modules(repo, sha, caller):
@@ -1324,6 +1406,39 @@ def write_log(work, log):
 
 
 # --- commands -----------------------------------------------------------------
+
+
+def cmd_validate(plan, a):
+    """The plan's commits against what the caller builds at the campaign's ref (#454)."""
+    repo, wf = target(plan, a)
+    ref = campaign_ref(plan, load_state(work_dir(plan, a)))
+    pins = {arm: pin(plan, arm) for arm in sorted({j[2] for j in selected(plan, a)})}
+    try:
+        caller = parse_caller(read_file(repo, f".github/workflows/{wf}", ref))
+    except RuntimeError as e:
+        sys.exit(f"validate: {repo} {wf} at {ref} not read: {e}")
+    where = f"{repo} {wf} at {ref}"
+    bad = []
+    for sha, image in dict.fromkeys(pins.values()):
+        arms = ",".join(arm for arm, p in pins.items() if p == (sha, image))
+        deps = built_deps(caller, image)
+        if not deps:
+            print(f"{arms}\tbuilds no dependency on {image}: nothing to compare")
+            continue
+        for name, commit in deps.items():
+            print(f"{arms}\t{name}\t{commit}\t{where}")
+        why = lock_problem(repo, sha, caller, image)
+        if why:
+            bad.append(f"{arms}: {why}")
+    bad += [
+        f"the plan's dependencies: {where} builds {why}"
+        for why in caller_problems(plan, caller, [image for _sha, image in pins.values()])
+    ]
+    if bad:
+        sys.exit("validate: " + "\nvalidate: ".join(bad))
+    if not plan.get("dependencies"):
+        print("the plan names no dependencies: not compared with the caller's")
+    print(f"{plan['_path']}: ok")
 
 
 def cmd_plan(plan, a):
@@ -1438,6 +1553,15 @@ def cmd_dispatch(plan, a):
         logged[arm] = [sha, image]
     state.update(pins=logged, repo=repo, workflow=wf)
     state.setdefault("date", datetime.datetime.now(datetime.timezone.utc).date().isoformat())
+    if plan.get("dependencies"):  # what it pre-registered, before any tag, state or run
+        at = campaign_ref(plan, state)
+        built = parse_caller(read_file(repo, f".github/workflows/{wf}", at))
+        why = caller_problems(plan, built, [image for _sha, image in pins.values()])
+        if why:
+            sys.exit(
+                f"dispatch refused: the plan's dependencies: {repo} {wf} at {at} "
+                f"builds {'; '.join(why)}"
+            )
     ref = frozen_ref(plan, repo, state, a.dry_run)
     if not a.dry_run:
         save_state(work, state)
@@ -1784,12 +1908,13 @@ def cmd_collect(plan, a):
             why = prov_problem(prov, sha, image)
             deps = None if why else deps_of(prov, sha)
             if deps is not None:  # one dependency set per campaign (#148)
-                if "deps" not in state:
+                named = plan.get("dependencies")  # the plan's own (#454)
+                if not named and "deps" not in state:
                     state["deps"] = deps
                     save_state(work, state)
-                why = deps_problem(deps, state["deps"])
+                why = deps_problem(deps, named or state["deps"])
                 if why:
-                    why = f"dependencies {why} (state.json deps)"
+                    why = f"dependencies {why} ({'the plan' if named else 'state.json deps'})"
             if why:
                 rejected.append((label, rid, why))
                 continue
@@ -1820,8 +1945,13 @@ def cmd_collect(plan, a):
         if any(why.startswith("dependencies ") for _l, _r, why in rejected):
             print(
                 "  (a re-dispatch builds the caller's dependencies as they are at "
-                f"{state.get('ref', {}).get('tag') or plan['ref']}: if they moved, start a new generation, or set deps in {work}/state.json "
-                "to the commits the caller names now and collect --redispatch)",
+                f"{campaign_ref(plan, state)}: if they moved, start a new generation"
+                + (
+                    ")"
+                    if plan.get("dependencies")
+                    else f", or set deps in {work}/state.json "
+                    "to the commits the caller names now and collect --redispatch)"
+                ),
                 file=sys.stderr,
             )
         if a.redispatch:
@@ -1921,6 +2051,7 @@ def reference_verdicts(plan, a):
 
 
 COMMANDS = {
+    "validate": cmd_validate,
     "plan": cmd_plan,
     "dispatch": cmd_dispatch,
     "recover": cmd_recover,
@@ -1940,9 +2071,9 @@ def main(argv=None):
         # NST-003 (#488): wherever campaign.py's parser takes it, so one
         # command line serves both kinds of plan; `plan` reaches no GitHub
         # API here and accepts it without effect.
-        if name in ("plan", "dispatch", "recover", "status", "collect"):
+        if name in ("validate", "plan", "dispatch", "recover", "status", "collect"):
             add_dispatcher(s)
-        if name in ("dispatch", "recover", "status", "collect"):
+        if name in ("validate", "dispatch", "recover", "status", "collect"):
             s.add_argument("--work", help="state directory (default .campaign/<generation>)")
             s.add_argument(
                 "--repo",

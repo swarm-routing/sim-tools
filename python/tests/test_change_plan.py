@@ -134,6 +134,7 @@ class FakeGh:
         self.heads = {"main": "a" * 40}  # branch -> the commit it names now
         self.tags = {}  # tag -> commit (git refs created through the API)
         self.annotated = {}  # tag -> (tag object sha, commit): an annotated tag
+        self.locks = {}  # (repo, ref) -> swarm-core.lock
         self.callers = {}  # ref -> caller text, when it differs from self.caller
 
     def __call__(self, *args, stdin=None, binary=False):
@@ -141,6 +142,11 @@ class FakeGh:
         if "/contents/.github/workflows/" in url:
             text = self.callers.get(url.split("?ref=")[1], self.caller)
             return base64.encodebytes(text.encode()).decode()
+        if "/contents/swarm-core.lock?ref=" in url:
+            repo, ref = url.removeprefix("repos/").split("/contents/swarm-core.lock?ref=")
+            if (repo, ref) not in self.locks:
+                raise RuntimeError(f"gh api {url}: HTTP 404: Not Found")
+            return base64.encodebytes(self.locks[repo, ref].encode()).decode()
         if "/commits/" in url:
             return self.heads[url.split("/commits/")[1]] + "\n"
         if "/git/ref/tags/" in url:
@@ -1028,6 +1034,122 @@ def _collect_deps_resumed():
                   f"##PROV## commit={SHA} ref=main run_id=1 attempt=1 image={IMAGE}\n")  # fmt: skip
         code, err = collect(plan, work, src, out, arm="quiet")
         expect(code == 0 and os.listdir(out) == ["sat-vtest-quiet.txt"], "no-modules", (code, err))
+
+
+ADAPTER = "swarm-routing/swarm-adapter-ns3"
+PIN_CALLER = f"""
+jobs:
+  cell:
+    uses: swarm-routing/.github/.github/workflows/reusable-benchmark-cell.yml@main
+    with:
+      image: ${{{{ inputs.image }}}}
+      key: ${{{{ inputs.key }}}}
+      modules: anthocnet=ns3/anthocnet
+      dependencies: |
+        swarm-core={ADAPTER}@{CORE}
+        routing-bench=swarm-routing/sim-tools@{BENCH}:ns3/routing-bench
+"""
+PINS = {"swarm-core": CORE, "routing-bench": BENCH}
+
+
+def lock(repo, commit):
+    return f"# a comment\nSWARM_CORE_REPO={repo}\nSWARM_CORE_COMMIT={commit}\n"
+
+
+def validate(plan, fake, **kw):
+    cp.gh, out = fake, io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            cp.cmd_validate(plan, ns(**kw))
+        except SystemExit as e:
+            return e.code, out.getvalue()
+    return 0, out.getvalue()
+
+
+@case("validate: the plan's dependencies and lock against the caller's (#454)")
+def _validate():
+    with tempfile.TemporaryDirectory() as d:
+        work = os.path.join(d, "w")
+        core = "7" * 40
+        locks = {
+            ("swarm-routing/AntHocNet", SHA): lock("swarm-routing/swarm-core", core),
+            (ADAPTER, CORE): lock("swarm-routing/swarm-core", core),
+        }
+
+        def go(plan, caller=PIN_CALLER, locks=locks, **kw):
+            fake = FakeGh(caller=caller)
+            fake.locks = locks
+            return validate(plan, fake, work=work, **kw)
+
+        code, out = go(plan_of(d, dependencies=PINS))
+        expect(code == 0 and f"control,quiet\tswarm-core\t{CORE}" in out and ": ok" in out,
+               "in-step", (code, out))  # fmt: skip
+        code, out = go(plan_of(d))
+        expect(code == 0 and "names no dependencies" in out, "none-named", (code, out))
+        code, _ = go(plan_of(d, dependencies=dict(PINS, **{"swarm-core": CORE2})))
+        expect(f"builds swarm-core {CORE}, not {CORE2}" in str(code), "stale", code)
+        code, _ = go(plan_of(d, dependencies={"swarm-core": CORE}))
+        expect(f"routing-bench {BENCH}, not -" in str(code), "one-missing", code)
+        # the source_sha's own lock against the swarm-core its cells would build
+        old = dict(locks)
+        old["swarm-routing/AntHocNet", SHA] = lock("swarm-routing/swarm-core", "8" * 40)
+        code, _ = go(plan_of(d, dependencies=PINS), locks=old)
+        expect(f"locks swarm-core {'8' * 40}, its cells build {core} through {ADAPTER}"
+               in str(code), "stale-lock", code)  # fmt: skip
+        old["swarm-routing/AntHocNet", SHA] = lock(ADAPTER, CORE)  # locks the module itself
+        expect(go(plan_of(d), locks=old)[0] == 0, "same-repository", "")
+        code, out = go(plan_of(d), locks={})  # a commit older than the file: said
+        expect(code == 0 and "swarm-core not compared" in out, "no-lock", (code, out))
+        own = {k: v for k, v in locks.items() if k[0] != ADAPTER}  # another repository's: said
+        code, out = go(plan_of(d), locks=own)
+        expect(code == 0 and "swarm-core not compared" in out, "adapter-unreadable", (code, out))
+        # one arm of two on a stale commit: named
+        both = dict(locks)
+        both["swarm-routing/AntHocNet", SHA2] = lock("swarm-routing/swarm-core", "8" * 40)
+        code, _ = go(plan_of(d, pins={"quiet": {"source_sha": SHA2}}), locks=both)
+        expect("quiet: source_sha" in str(code) and "control:" not in str(code), "arm", code)
+        if not no_yaml():  # a prebuilt image: the caller builds nothing for it
+            wrong = plan_of(d, dependencies={"swarm-core": CORE2})
+            code, out = go(wrong, caller=BOTH_CALLER, locks={})
+            expect(code == 0 and "nothing to compare" in out, "prebuilt", (code, out))
+        for bad in ({}, [], {"swarm-core": "abc"}, {"swarm-core": 1}, None):
+            try:
+                plan_of(d, dependencies=bad)
+            except SystemExit as e:
+                expect("dependencies is a mapping" in str(e), "format", e)
+            else:
+                expect(False, "format-accepted", bad)
+        # a frozen campaign is compared at its tag, not at the branch
+        cp.save_state(work, {"ref": {"tag": "campaign/vtest"}})
+        fake = FakeGh(caller=PIN_CALLER.replace(CORE, CORE2))
+        fake.callers["campaign/vtest"], fake.locks = PIN_CALLER, locks
+        code, _ = validate(plan_of(d, freeze=True, dependencies=PINS), fake, work=work)
+        expect(code == 0, "frozen", code)
+
+
+@case("dispatch, collect: a plan's dependencies are held (#454)")
+def _held_dependencies():
+    with tempfile.TemporaryDirectory() as d:
+        stale = plan_of(d, freeze=True, dependencies=dict(PINS, **{"swarm-core": CORE2}))
+        for kw in ({}, {"dry_run": True}):
+            fake, work = FakeGh(caller=PIN_CALLER), os.path.join(d, "w")
+            err = dispatch(stale, work, fake, **kw)
+            expect("dispatch refused: the plan's dependencies" in err and not fake.dispatched
+                   and not fake.tags and not os.path.exists(work), "refused", err)  # fmt: skip
+        plan = plan_of(d, dependencies=PINS)
+        fake = FakeGh(caller=PIN_CALLER, modules=f"anthocnet@{SHA},{DEPS.rstrip(',')}")
+        err = dispatch(plan, os.path.join(d, "ok"), fake)
+        expect(len(fake.dispatched) == 2, "sent", err)
+        # the first collected cell does not decide: the plan does
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "c"))
+        log_file(work, "quiet/sat\t13\n")
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n" + prov(deps=DEPS2))
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 1 and f"swarm-core {CORE2}, not {CORE} (the plan)" in err
+               and "state.json" not in err and not os.listdir(out), "collect", err)  # fmt: skip
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n" + prov(deps=DEPS))
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 0 and len(os.listdir(out)) == 1, "collect-ok", err)
 
 
 @case("collect: a timed-out run's stub, or no ##PROV##, is not a result")
