@@ -79,6 +79,16 @@ docker run --rm -v "$PWD/docs/ns3-rcapa:/repro:ro" ghcr.io/swarm-routing/ns3-dev
    (`ns3-scenario-check results`) covers `leo-walker` only, and no committed
    SAGIN cell runs `aodv`.
 
+## Effect on recorded rows
+
+Measured with one binary, the skipped deliveries counted or not (`aodv`, 300 s,
+3 seeds): `isl-grid` sat-base 99.93 / 99.90 / 99.93 % becomes 100.00 %, sat-seam
+99.82 / 99.89 / 99.84 % becomes 100.00 %, and the mean delay rises, because the
+skipped packets are the ones that waited. AntHocNet's committed `isl-grid`
+`aodv` rows (99.95 to 99.98 %) print no books, so whether they miss packets for
+this reason is not known; they were not rerun. Its committed `leo-walker` and
+SAGIN rows agree with their books.
+
 ## Diagrams
 
 ### Failing call chain
