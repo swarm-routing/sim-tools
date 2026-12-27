@@ -324,6 +324,10 @@ struct World {
     bool sagin = false;
     Ptr<bench::Arm> arm;
     bench::RunContext* run = nullptr;
+    /// #550: the unpredicted link events so far, and per ISL that had one the
+    /// newest each node has been told of (by FloodLsa's node index).
+    uint32_t linkEvents = 0;
+    std::map<Ptr<Channel>, std::vector<uint32_t>> heard;
 };
 
 /// RunContext::position (#581). Greedy forwarding on raw Earth-centred
@@ -449,8 +453,11 @@ constexpr uint32_t kLsaBytes = 120;
 /// physically up, so each node learns at origin + the propagation delay of
 /// its fastest path; each node that receives it forwards it once on every
 /// other up link, and every one of those transmissions is counted as this
-/// arm's routing control (NRL, NRL bytes).
-void FloodLsa(World* w, uint32_t origin, std::vector<Ptr<Channel>> channels, bool down) {
+/// arm's routing control (NRL, NRL bytes). `event` orders the changes: after a
+/// short outage the repair's flood can overtake the failure's, and a node that
+/// knows the newer state ignores the older LSA (RFC 2328, 13.1; #550).
+void FloodLsa(World* w, uint32_t event, uint32_t origin, std::vector<Ptr<Channel>> channels,
+              bool down) {
     const uint32_t nSat = w->sats.GetN();
     const uint32_t nAcc = w->access.GetN();
     // Satellites, access nodes, then (with --sagin) the stations behind them.
@@ -496,6 +503,7 @@ void FloodLsa(World* w, uint32_t origin, std::vector<Ptr<Channel>> channels, boo
             }
         }
     }
+    for (const Ptr<Channel>& ch : channels) w->heard[ch].resize(n);
     g_meas.AddLinkStateFlood();
     for (uint32_t u = 0; u < n; ++u) {
         if (at[u] < 0) continue;
@@ -506,8 +514,11 @@ void FloodLsa(World* w, uint32_t origin, std::vector<Ptr<Channel>> channels, boo
         Ptr<Node> node = u < nSat          ? w->sats.Get(u)
                          : u < nSat + nAcc ? w->access.Get(u - nSat)
                                            : w->ground.Get(u - nSat - nAcc);
-        Simulator::Schedule(Seconds(at[u]), [w, node, channels, down] {
+        Simulator::Schedule(Seconds(at[u]), [w, event, u, node, channels, down] {
             for (const Ptr<Channel>& ch : channels) {
+                uint32_t& newest = w->heard[ch][u];
+                if (event < newest) continue;
+                newest = event;
                 w->arm->LearnLinkState(*w->run, node, ch, down);
             }
         });
@@ -520,11 +531,12 @@ void IslFail(World* w, uint32_t i, bool down, double meanDown, double meanUp,
     // #707: unpredicted, so a Scheduled arm learns it from both endpoints'
     // floods rather than at IP.
     const bool live = w->satUp[l.a] && w->satUp[l.b];
+    const uint32_t event = ++w->linkEvents;
     if (down) {
         if (live) SetLink(l, false, false);
         if (g_links == bench::LinkKnowledge::Scheduled && live) {
-            FloodLsa(w, l.a, {l.channel}, true);
-            FloodLsa(w, l.b, {l.channel}, true);
+            FloodLsa(w, event, l.a, {l.channel}, true);
+            FloodLsa(w, event, l.b, {l.channel}, true);
         }
         g_events.emplace_back(Simulator::Now().GetSeconds(), 3);
         g_eventGs.push_back(-1);
@@ -535,8 +547,8 @@ void IslFail(World* w, uint32_t i, bool down, double meanDown, double meanUp,
     } else {
         if (live) SetLink(l, true, false);
         if (g_links == bench::LinkKnowledge::Scheduled && live) {
-            FloodLsa(w, l.a, {l.channel}, false);
-            FloodLsa(w, l.b, {l.channel}, false);
+            FloodLsa(w, event, l.a, {l.channel}, false);
+            FloodLsa(w, event, l.b, {l.channel}, false);
         }
         Simulator::Schedule(Seconds(upVar->GetValue(meanUp, 0)), &IslFail, w, i, true, meanDown,
                             meanUp, downVar, upVar);
@@ -561,7 +573,8 @@ void MassFail(World* w, std::vector<uint32_t> victims) {
         }
     }
     if (g_links == bench::LinkKnowledge::Scheduled) {
-        for (const auto& [origin, channels] : lost) FloodLsa(w, origin, channels, true);
+        const uint32_t event = ++w->linkEvents;
+        for (const auto& [origin, channels] : lost) FloodLsa(w, event, origin, channels, true);
     }
     g_events.emplace_back(Simulator::Now().GetSeconds(), 4);
     g_eventGs.push_back(-1);

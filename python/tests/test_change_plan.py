@@ -26,6 +26,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -360,19 +361,24 @@ def _budget():
             # A logged job is not counted again; with none left there is nothing to guard.
             err = dispatch(keyed, logged, FakeGh())
             expect("refused" not in err, "budget-logged", err)
-            # A label dropped from the log after the guard read it is not sent unestimated.
-            real, reads, fake = cp.read_log, [], FakeGh()
+            # A label dropped from the log after the guard read it is not sent
+            # unestimated, and the last line says so; without a budget it is sent.
+            real = cp.read_log
+            for plan, sends in ((keyed, 0), (plain, 1)):
+                reads, fake = [], FakeGh()
 
-            def dropped(work):
-                reads.append(work)
-                return real(work) if len(reads) == 1 else {}
+                def dropped(work, reads=reads):
+                    reads.append(work)
+                    return real(work) if len(reads) == 1 else {}
 
-            cp.read_log = dropped
-            try:
-                err = dispatch(keyed, logged, fake)
-            finally:
-                cp.read_log = real
-            expect(len(reads) > 1 and not fake.dispatched, "budget-dropped-label", err)
+                cp.read_log = dropped
+                try:
+                    err = dispatch(plan, logged, fake)
+                finally:
+                    cp.read_log = real
+                last = "all 1 job(s) dispatched" if sends else "0 of 1 job(s) dispatched; dropped"
+                expect(len(reads) > 1 and len(fake.dispatched) == sends and last in err,
+                       f"budget-dropped-label-{sends}", err)  # fmt: skip
             # The elapsed time is at the cap in force, the total is not.
             two = {"cells": {c: PLAN["cells"]["grid"] for c in ("grid", "grid2")},
                    "jobs": [dict(only["jobs"][0], cells="*")]}  # fmt: skip
@@ -410,7 +416,10 @@ def _unknown_keys():
         "block": {"cells": dict(PLAN["cells"], grid=dict(grid, block=[1]))},
         "input": {"jobs": [dict(PLAN["jobs"][0], input={})]},
         "seeds": {"cells": dict(PLAN["cells"], grid=dict(grid, inputs={"seeds": 20}))},
-        "runs": {"cells": dict(PLAN["cells"], unused=dict(cell, inputs={"runs": 20}))},
+        "runs": {
+            "cells": {"grid": grid, "unused": dict(cell, inputs={"runs": 20})},
+            "jobs": [dict(jobs[0], cells="grid")],
+        },
         "protocols": {"cells": {"c": cell}, "jobs": [dict(jobs[0], inputs={"protocols": "aodv"})]},
         "budget_minutes": {"budget_minutes": "600"},
     }
@@ -670,7 +679,8 @@ def _dispatch_key():
         (f"swarm-core=swarm-routing/ns3-swarm-core@{DEP1}", "swarm-core", DEP1),
         (f"routing-bench=swarm-routing/ns3-tools@{DEP2}:ns3/routing-bench", "routing-bench", DEP2),
     ]
-    expect(caller == (["ara=ns3"], want_deps), "caller", caller)
+    expect(caller == (["ara=ns3"], want_deps, False), "caller", caller)
+    caller = cp.for_image(caller, IMAGE)  # its one job builds on any image
     expect(cp.prov_modules(SHA, caller) == set(KEY_MODULES.split(",")), "prov-modules", caller)
     # the key covers the locators: another subdir at the same commit is another cell
     other = (caller[0], [(want_deps[0][0] + ":other", *want_deps[0][1:]), want_deps[1]])
@@ -695,6 +705,100 @@ def _dispatch_key():
         expect(
             all("key" not in b["inputs"] for _u, b in plain.dispatched), "no-key", plain.dispatched
         )
+
+
+# AntHocNet's shape (#559): a prebuilt job for campaign images, a build job for bases.
+
+
+def no_yaml():
+    """True, said on stdout, when PyYAML is missing: a caller's jobs are then unknown."""
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        print("     (skipped: needs PyYAML)")
+        return True
+    return False
+
+
+BOTH_CALLER = f"""
+jobs:
+  cell:
+    uses: swarm-routing/.github/.github/workflows/reusable-benchmark-cell.yml@main
+    with:
+      image: ${{{{ inputs.image }}}}
+      key: ${{{{ inputs.key }}}}
+  cell-build:
+    uses: swarm-routing/.github/.github/workflows/reusable-benchmark-cell.yml@main
+    with:
+      image: ${{{{ inputs.image }}}}
+      key: ${{{{ inputs.key }}}}
+      modules: anthocnet=ns3/anthocnet
+      dependencies: |
+        swarm-core=swarm-routing/swarm-adapter-ns3@{DEP1}
+"""
+
+
+@case("dispatch: a caller with a prebuilt and a build job reuses cells of both (#559)")
+def _dispatch_both_modes():
+    if no_yaml():
+        return
+    bumped = BOTH_CALLER.replace(DEP1, "e" * 40)
+    base = "ghcr.io/swarm-routing/ns3-dev@sha256:" + "b" * 64
+    built = f"anthocnet@{SHA},swarm-core@{DEP1}"
+    with tempfile.TemporaryDirectory() as d:
+        for name, image, modules, same_key in (
+            ("prebuilt", IMAGE, f"anthocnet@{SHA},swarm-core@{SHA}", True),
+            ("build", base, built, False),
+        ):
+            plan, fake = plan_of(d, image=image), FakeGh(caller=BOTH_CALLER, modules=modules)
+            dispatch(plan, os.path.join(d, name), fake, cap=10)
+            keys = [b["inputs"]["key"] for _u, b in fake.dispatched]
+            err = dispatch(plan, os.path.join(d, name + "2"), fake, cap=10)
+            expect(len(fake.dispatched) == 7 and "(7 reused)" in err, f"{name}-reused", err)
+            other = FakeGh(caller=bumped, modules=modules)
+            dispatch(plan, os.path.join(d, name + "3"), other, cap=10)
+            moved = [b["inputs"]["key"] for _u, b in other.dispatched]
+            expect((moved == keys) == same_key, f"{name}-key-on-bump", (keys, moved))
+        # A build cell whose ##PROV## names another dependency commit is refused.
+        fake = FakeGh(caller=BOTH_CALLER, modules=built.replace(DEP1, "e" * 40))
+        dispatch(plan, os.path.join(d, "stale"), fake, cap=10)
+        err = dispatch(plan, os.path.join(d, "stale2"), fake, cap=10)
+        expect("reuse: control/grid: run 101" in err and "modules" in err, "build-stale", err)
+
+
+@case("read_caller: a caller's jobs, whatever their comments and indentation (#559)")
+def _caller_jobs():
+    def prebuilt(text):
+        cp.gh = FakeGh(caller=text)
+        return cp.read_caller("o/r", "benchmark-cell.yml", "main")[2]
+
+    if no_yaml():  # unknown: every dependency stays in the key
+        expect(not prebuilt(BOTH_CALLER), "no-yaml", "")
+        return
+    expect(prebuilt(BOTH_CALLER), "both", "")
+    build_only = "jobs:\n" + BOTH_CALLER[BOTH_CALLER.index("  cell-build:") :]
+    expect(not prebuilt(build_only), "build-only", "")
+    # another job that only names the reusable workflow does not call it
+    summary = """  summary:
+    runs-on: ubuntu-latest  # mirrors /reusable-benchmark-cell.yml@main
+    steps:
+      - run: echo "uses: /reusable-benchmark-cell.yml@main"
+"""
+    expect(not prebuilt(build_only + summary), "named-in-a-comment", "")
+    # a comment after a job's name, and four-space jobs, still split the jobs
+    expect(prebuilt(BOTH_CALLER.replace("  cell-build:", "  cell-build:  # builds")), "comment", "")
+    wide = BOTH_CALLER.replace("\n  ", "\n    ")
+    expect(wide != BOTH_CALLER and prebuilt(wide), "four-spaces", "")
+    quoted = re.sub(r"uses: (\S+)", r'"uses": "\1"  # the cell', BOTH_CALLER)
+    expect(prebuilt(quoted), "quoted", "")
+    # quoted build inputs still build; empty ones build nothing, as in the cell
+    keys = re.sub(r"^( +)(modules|dependencies):", r'\1"\2":', build_only, flags=re.M)
+    expect(keys != build_only and not prebuilt(keys), "quoted-inputs", keys)
+    script = summary.replace('echo "uses:', "|\n          uses:").replace('main"', "main")
+    expect(script != summary and not prebuilt(build_only + script), "in-a-script", script)
+    empty = re.sub(r"^( +)(image: .*)$", r'\1\2\n\1modules: ""', BOTH_CALLER, count=1, flags=re.M)
+    expect(empty != BOTH_CALLER and prebuilt(empty), "empty-modules", empty)
+    expect(not prebuilt("jobs: [inputs.key"), "not-yaml", "")
 
 
 @case("dispatch: an unchanged plan re-dispatched reuses every cell; --dry-run shows it (#155)")
