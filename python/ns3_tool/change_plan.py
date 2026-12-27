@@ -163,6 +163,12 @@ key, modules in build mode, ##ARGS##) and logs that run for the label
 reused or run, and dispatches nothing. A caller without `key` gets neither the
 key nor reuse (artifacts live 7 days, so reuse spans a week of change tests).
 
+Finish a campaign with the ns3-campaign version that started it. What a key
+covers can change between versions (#559 took the dependencies out of a
+prebuilt job's key), and `dispatch` and `recover` look for this version's keys
+only: after an upgrade a cell already run under the old key is listed as
+missing and runs again. Runs already in runs.tsv are not affected.
+
 A cell naming the retired paper-benchmark.yml or satellite-benchmark.yml is
 translated into the command line those workflows built, flag for flag
 (legacy_command). A plan's `legacy_images` (AntHocNet#867's in-job builds in a

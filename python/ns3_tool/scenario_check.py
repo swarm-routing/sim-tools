@@ -1440,6 +1440,12 @@ def cmd_preflight_leo(a):
             print(
                 f"  mass failure: {100 * a.massFailFrac:g} % of the satellites at {a.massFailAt:g} s"
             )
+            if n * a.massFailFrac < 1:
+                report(
+                    "WARN",
+                    f"--massFailFrac={a.massFailFrac:g} fails less than one satellite of "
+                    f"{n} on average: a run may fail none",
+                )
     if not 0 <= a.islDown < 1:
         report("FAIL", f"--islDown={a.islDown:g} is a fraction of the time, in [0, 1)")
     if a.sagin:

@@ -213,6 +213,7 @@ def test_preflight_leo():
         (("--massFailAt", "299"), "FAIL", "not inside the traffic"),
         (("--massFailAt", "0"), "FAIL", "schedules no mass failure"),
         (("--massFailAt", "150", "--massFailFrac", "0"), "FAIL", "fails no satellite"),
+        (("--massFailAt", "150", "--massFailFrac", "0.001"), "WARN", "less than one satellite"),
         (("--planes", "2000", "--sats", "1000"), "FAIL", "only 1638344 have ISL addresses"),
         (("--planes", "3", "--sats", "546115"), "FAIL", "only 1638344 have ISL addresses"),
         (("--islDown", "1"), "FAIL", "fraction of the time"),
