@@ -103,6 +103,10 @@ for name, broken, want in (
 code, failed = verdict(lambda _command: "")
 expect(f"a harness that prints nothing fails every anchor ({failed})", failed == set(sat.ANCHORS))
 expect("--only runs the anchors named", verdict(harness(pdr=99.0), "--only", "S2,S3") == (0, set()))
+expect(
+    "S5 alone needs a result row",
+    verdict(lambda _c: "##CONFIG## x\n", "--only", "S5") == (1, {"S5"}),
+)
 for bad in ("S9", ""):
     try:
         with contextlib.redirect_stderr(io.StringIO()):

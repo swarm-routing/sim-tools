@@ -261,7 +261,10 @@ def s4(res):
 
 def s5(res):
     first, again = res.output(S2), res.run(S2)
-    res.check("S5", "the same seed twice", bool(first) and first == again, "stdout compared")
+    ok, detail = first == again, "stdout compared"
+    if not res.row(S2):
+        ok, detail = False, "no row"
+    res.check("S5", "the same seed twice", ok, detail)
 
 
 def s6(res):

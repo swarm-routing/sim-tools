@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The satellite grid's anchor with a PDR floor: S1 of docs/satellite-anchors.md.
+# The delay anchors (S2 to S4), determinism (S5) and the control floor (S8) are
+# not floors `ns3-scenario-check results --anchor` can judge;
+# tools/checks/check-sat-anchors.py enforces them, S1 included, on every PR.
+# Format: scenarios/README.md.
+schema = 1
+family = "isl-grid"
+
+[anchors.isl-single-link]
+kind = "analytic"
+flags = { rows = 1, cols = 2, torus = "false", flows = 1, time = 30, islDelayMs = 5 }
+arms = ["aodv", "dsdv"]
+expected = "PDR 100 %, delay 5.075 ms: one hop of propagation (5 ms) and serialisation (94 bytes at 10 Mbit/s, 0.0752 ms)"
+source = "derivation: a point-to-point link has no contention and no loss, and 4096 bit/s cannot fill 10 Mbit/s (docs/satellite-anchors.md, S1; swarm-routing/sim-tools#25)"
+measured = "100.00 % and 5.08 ms, both arms, seed 1, ns-3.49 (docs/satellite-anchors.md)"
+floors = { isl_single_link_pdr_min = 100.0 }
+margin = "none: nothing in the cell can lose a packet, so one lost packet is a defect"

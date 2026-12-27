@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The moving shell's anchor: the shell with its links and serving satellites frozen.
+# Format: scenarios/README.md.
+schema = 1
+family = "leo-walker"
+
+[anchors.leo-frozen-shell]
+kind = "analytic"
+flags = { planes = 8, sats = 8, phasing = 1, altitude = 2000, inclination = 53, minElevation = 10, delayUpdate = 1000, clock = 1000, clockOffset = 1000, islDown = 0, flows = 1, time = 200, cbrBps = 4096, runs = 2 }
+arms = ["aodv", "geo-greedy"]
+expected = "PDR 100 %: with no handover and no link failing, New York and London are one inter-satellite hop apart for the whole run"
+source = "derivation: --delayUpdate, --clock and --clockOffset longer than the run put off every delay update and scheduled handover. The satellites still move, and the harness hands over at once when a serving one sinks below --minElevation, but none can in 200 s: New York's starts 13.5 degrees of arc from the zenith and London's 1.5, orbit and Earth turn at most 10.3 degrees in that time, and 10 degrees of elevation is 31.5 degrees of arc away. The links are point-to-point, the ground segments carry one station each, and 4096 bit/s cannot fill 10 Mbit/s. The delay of this path is S6 of docs/satellite-anchors.md, which tools/checks/check-sat-anchors.py enforces (swarm-routing/sim-tools#25)"
+measured = "100.00 % for aodv and geo-greedy, seeds 1 and 2, ns-3.49; # handover prints scheduled=0 forced=0"
+floors = { leo_frozen_shell_pdr_min = 100.0 }
+margin = "none: nothing in the cell can lose a packet, so one lost packet is a defect"
