@@ -16,8 +16,8 @@ Protocol-agnostic diagnostics and comparison tooling for ns-3: the
 and statistics (`python/`) behind one CLI, `ns3-tool` (`compare`, `sweep`,
 `diagnose`, `scaffold`; `pip install swarm-sim-tools` from PyPI from v1.1.3 (`ns3-tools` for v1.1.0 to v1.1.2), or `pip install ./python`; then `ns3-tool --help`), the
 campaign driver `ns3-campaign`, and, planned, non-intrusive probes as their
-own module (#40). **Status:** v1.0.0 is released; it declares today's CLI and marker
-contract v1 stable ([docs/markers.md](docs/markers.md) "Stability").
+own module (#40). **Status:** v1.3.0 is released; the CLI and marker
+contract v1 are stable since v1.0.0 ([docs/markers.md](docs/markers.md) "Stability").
 
 **Moving from `ns3-tools` (PyPI, v1.1.0 to v1.1.2) to `swarm-sim-tools`:**
 both distributions install the same `ns3_tool` package and console scripts,
