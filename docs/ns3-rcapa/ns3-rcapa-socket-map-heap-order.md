@@ -68,6 +68,16 @@ depending only on what ran or allocated before it in the process.
    AntHocNet's committed ns-3.42 files disagree among themselves in the same
    way. So no harness can be held to a committed stock `aodv` satellite row,
    and swarm-routing/sim-tools#5's byte-for-byte criterion leaves them out.
+7. 2026-12-27, the size of the effect on the satellite cells
+   ([swarm-routing/sim-tools#301](https://github.com/swarm-routing/sim-tools/issues/301#issuecomment-8115374232)):
+   stock AODV, 20 seeds, one binary started from ten heap layouts. The 20-seed
+   mean PDR moves from 76.27 to 78.39 % on `leo-walker16` (interval ± 2.73 pp)
+   and from 10.52 to 19.89 % on `sagin-walker16` (± 4.03 pp); one seed moves by
+   up to 28.3 and 31.9 pp. PDR does not move on `isl-grid`'s failcell, seam and
+   corridor cells. So on the SAGIN cell the interval of one image's 20 seeds
+   understates the uncertainty of an `aodv` row, and a single seed says little
+   on either moving cell. No published PDR, delay99 or NRL comparison measured
+   is closer than the spread; the Starlink cells were not measured.
 
 ## Reproduction
 

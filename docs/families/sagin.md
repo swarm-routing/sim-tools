@@ -80,8 +80,9 @@ ns3-scenario-check results sagin-frozen-shell.txt \
 
 ## 6. Pitfalls
 
-- **Do not publish an `aodv` row here yet.** Its PDR can come out below the
-  packets its own `# account` lines say arrived (sim-tools#534).
+- **Do not publish an `aodv` row from sim-tools v1.3.0 or earlier.** Its PDR can
+  come out below the packets its own `# account` lines say arrived: FlowMonitor
+  skipped those AODV had queued ([NS3-009](../ns3-bugs.md), sim-tools#534).
   `ns3-scenario-check results` fails such a cell.
 - **The air layer never fails.** Only satellite links do, so the family says
   nothing about weather between a platform and the shell.

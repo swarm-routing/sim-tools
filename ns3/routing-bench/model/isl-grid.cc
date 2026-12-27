@@ -645,6 +645,7 @@ Result RunOne(const std::string& proto, const Params& P, const bench::RunContext
 
     FlowMonitorHelper fmHelper;
     Ptr<FlowMonitor> monitor = fmHelper.InstallAll();
+    CountRewrittenSources(monitor);
     // #641: no mobility here; the header names the torus so the player lays
     // out node r*cols+c on a grid.
     bool vizThisRun = false;
