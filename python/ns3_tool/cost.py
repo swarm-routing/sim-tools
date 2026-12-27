@@ -300,7 +300,7 @@ def read_samples(*paths):
         for line in lines:
             try:
                 s = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if usable(s):
                 out.append(s)

@@ -1569,6 +1569,17 @@ def test_shared_store():
                 err, again = limits(lambda *_a, _b=bad, **_kw: _b, d)
                 check(again == lines and "using its last copy" in err,
                       f"shared store: an unusable answer keeps the cached copy ({bad[:9]!r}: {err})")  # fmt: skip
+            cp.gh = served  # one shared row re-measured here, one fuller there, one only here
+            cp.SHARED = [{**rows[0], "wall_s": 3.0}, {**rows[1], "cpu_s": 3.0}]
+            mine = [{**rows[2], "wall_s": 5.0}, {**rows[0], "wall_s": 9.0}, rows[1]]
+            store = os.path.join(d, "own.jsonl")
+            os.environ["NS3_CAMPAIGN_PERF"] = store
+            cp.cost.append_samples(store, mine)
+            got = cp.perf_samples()[-3:]
+            check([(s["id"], s["wall_s"], s.get("cpu_s")) for s in got]
+                  == [("anthocnet2", 5.0, None), ("anthocnet0", 9.0, None), ("anthocnet1", 3.0, 3.0)],
+                  f"shared store: the local reading wins unless the shared one says more ({got})")  # fmt: skip
+            del os.environ["NS3_CAMPAIGN_PERF"]
             cp.gh = lambda *_a, **_kw: open(os.path.join(d, "no", "gh"))  # gh not installed
             check(cp.run_seconds(7) is None, "a run's duration without gh is unknown, not an error")
             cp.OFFLINE = True

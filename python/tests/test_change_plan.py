@@ -1018,6 +1018,35 @@ def _collect_meanwhile():
                (cp.read_log(work), err))  # fmt: skip
 
 
+@case("collect: --redispatch drops the rejected runs whatever state the cost store is in (#575)")
+def _collect_damaged_store():
+    old = os.environ.get("NS3_CAMPAIGN_PERF")
+    good, bad = "11", "12"
+    try:
+        for name, content in (("bytes", b"\xff\xfe\n"), ("nested", b"[" * 200000), ("dir", None)):
+            with tempfile.TemporaryDirectory() as d:
+                store = os.environ["NS3_CAMPAIGN_PERF"] = os.path.join(d, "perf.jsonl")
+                if content is None:
+                    os.mkdir(store)
+                else:
+                    with open(store, "wb") as f:
+                        f.write(content)
+                plan, work = plan_of(d), os.path.join(d, "w")
+                log_file(work, f"quiet/sat\t{good}\nquiet/vanet-s1\t{bad}\n")
+                runs = os.path.join(work, "artifacts")
+                row = "##PERF## s x 1 2 2 10 -\n##RUN## 1 anthocnet 40\n"
+                write_run(runs, good, row + prov())
+                write_run(runs, bad, row + prov(sha=SHA2))
+                code, err = collect(plan, work, None, os.path.join(d, "out"), redispatch=True)
+                expect(code == 1 and cp.read_log(work) == {"quiet/sat": good},
+                       f"damaged-store-{name}", (code, cp.read_log(work), err))  # fmt: skip
+    finally:
+        if old is None:
+            os.environ.pop("NS3_CAMPAIGN_PERF", None)
+        else:
+            os.environ["NS3_CAMPAIGN_PERF"] = old
+
+
 @case("collect: one dependency set passes and is recorded in state.json (#148)")
 def _collect_deps():
     with tempfile.TemporaryDirectory() as d:

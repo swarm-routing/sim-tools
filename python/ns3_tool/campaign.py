@@ -176,7 +176,8 @@ NS3_CAMPAIGN_PERF_MAX lines, default 20000, are kept), and for each run it
 dispatched one overhead sample: the run's duration minus its ##PERF## wall
 times (image pull, setup, upload). A session that starts with an empty store
 reads the shared one (#467), campaigns/perf-samples.jsonl on sim-tools' `main`
-(from GitHub, else the copy its cache keeps); `cost.py share` merges the local
+(from GitHub, else the copy its cache keeps); of a sample in both, the local
+reading counts unless the shared one records more. `cost.py share` merges the local
 store into a checkout's file, which changes only through a PR. From those
 samples, never mixing two images in one fit, `plan` prints on stderr, only when a sample exists,
 per arm and in total: the cells, the reusable ones (free), the estimated
@@ -885,9 +886,11 @@ def shared_samples():
 
 
 def perf_samples():
-    """The samples `plan` and `dispatch` estimate from, the local ones last (newest)."""
-    local = cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE)
-    return cost.merge(shared_samples(), local)
+    """The samples `plan` and `dispatch` estimate from, the local ones last (newest).
+    Of a sample both stores have, the local reading, unless the shared one says more."""
+    local = cost.merge(cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE))
+    both = cost.merge(local, shared_samples())
+    return both[len(local) :] + both[: len(local)]
 
 
 def cost_lines(plan, todo):
@@ -946,23 +949,24 @@ def run_seconds(rid, repo=None):
 
 def record_samples(program, texts, repo=None):
     """Append the collected cells' ##PERF## samples and each dispatched run's
-    overhead to the store; a store that cannot be written only warns. `program`
-    is that of cells whose ##ARGS## name none, `repo` where the runs are."""
+    overhead to the store; whatever goes wrong only warns: the samples are
+    optional, and `collect` still has rejected runs to drop. `program` is that
+    of cells whose ##ARGS## name none, `repo` where the runs are."""
     new = []
     path = cost.store_path(CACHE)
-    timed = {s.get("id") for s in cost.read_samples(path) if s.get("kind") == "overhead"}
-    for rid, text, dispatched in texts:
-        src = f"run:{rid}" if dispatched else str(rid)  # a reused cell's rid is its source
-        new += cost.samples_of_text(text, "optimized", program, src)
-        secs = run_seconds(rid, repo) if dispatched and src not in timed else None
-        if secs is not None:
-            over = cost.overhead_sample(rid, secs, text)
-            if over:
-                new.append(over)
     try:
+        timed = {s.get("id") for s in cost.read_samples(path) if s.get("kind") == "overhead"}
+        for rid, text, dispatched in texts:
+            src = f"run:{rid}" if dispatched else str(rid)  # a reused cell's rid is its source
+            new += cost.samples_of_text(text, "optimized", program, src)
+            secs = run_seconds(rid, repo) if dispatched and src not in timed else None
+            if secs is not None:
+                over = cost.overhead_sample(rid, secs, text)
+                if over:
+                    new.append(over)
         n = cost.append_samples(path, new)
-    except OSError as e:
-        print(f"cost samples not recorded: {e}", file=sys.stderr)
+    except Exception as e:
+        print(f"cost samples not recorded: {type(e).__name__}: {e}", file=sys.stderr)
         return
     if n:
         print(
