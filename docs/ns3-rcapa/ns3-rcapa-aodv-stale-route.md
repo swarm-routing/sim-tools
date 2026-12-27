@@ -11,7 +11,7 @@
 | Last checked | 2026-12-27: the reproducer on ns-3.49 and on ns-3-dev `master` `da109f02` |
 | ns-3 versions | run: 3.49, `master` `da109f025915eee2b6369e2193fce996510c861d`; read: 3.20, 3.30, 3.42, 3.48, 3.49 and the same `master`; `Invalidate` first appears in `5baccd07d` (2009-07-23), which `git tag --contains` puts in 3.7 to 3.49 |
 | Modules | aodv (`RoutingTableEntry::Invalidate`, `RoutingTable::InvalidateRoutesWithDst`) |
-| Impact on our repositories | the stock `aodv` arm of every comparison. A pilot of 3 seeds per cell suggests a large effect (below); no verdict yet |
+| Impact on our repositories | the stock `aodv` arm of every comparison: on two cells it delivers about 4 points less, at more than twice the routing load, than with step 1 (below) |
 | Upstream | not yet reported |
 
 [RFC 3561 section 6.11](https://www.rfc-editor.org/rfc/rfc3561#section-6.11),
@@ -56,22 +56,32 @@ one that reaches B, while C sends another for each further packet from B. ns-3
 drops a packet that returns to its originator, so a packet from inside the loop
 makes one round; one that enters from outside can circle until its TTL ends.
 
-### Size of the effect: a pilot, not a verdict
+### Size of the effect on the `aodv` arm
 
-The harness's `aodv` arm, 50 nodes, 1500 x 300 m, 900 s, nakagami, seeds 1 to 3,
-stock against the number raised in `Invalidate` (range over the three seeds of
-the paired change). The variant is wider than section 6.11 step 1: it also
-raises the number when a route merely expires, which section 6.1 allows and
-does not require. A 20-seed run of step 1 alone is defined on
-[swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120080967).
+Stock ns-3.49 against section 6.11 step 1 alone, on the harness's `aodv` arm: 50
+nodes, 1500 x 300 m, 900 s, nakagami, seeds 4 to 23. The question and the
+analysis were [written down before the run](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120080967).
+Paired change by seed, with the 95 % interval; every seed is in
+[the result](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8123262966).
 
 | Cell | PDR, points | NRL | delay99, ms |
 |---|---|---|---|
-| rwp | +2.9 to +6.3 | -23.69 to -20.41 (stock 38.20 to 42.96) | +349 to +655 |
-| gaussmarkov | +2.1 to +4.6 | -29.13 to -25.18 (stock 48.82 to 51.55) | +1174 to +1368 |
+| rwp | +4.01 [+3.16, +4.87] (stock 74.02) | -21.68 [-22.45, -20.92] (stock 40.28) | +564 [+495, +635] (stock 759) |
+| gaussmarkov | +4.45 [+3.41, +5.49] (stock 65.95) | -26.73 [-27.59, -25.87] (stock 49.06) | +1059 [+923, +1194] (stock 965) |
 
-Why the routing load halves is not traced: the loop above is not shown to be
-the cause.
+- **PDR and routing load are better on both cells.** The mean delay does not
+  change on rwp (-1.4 ms, p = 0.50) and rises on gaussmarkov (+10.9 ms).
+- **The worse delay99 is partly real.** Of the packets both builds deliver, the
+  mean and the 95th percentile fall and the 99th rises, by 147 and 321 ms. The
+  packets only step 1 delivers have a longer tail still.
+- **The load falls because relays stop answering with old routes.** Relay
+  replies drop from about 39,600 to 7,300 per run on rwp and from 39,700 to
+  6,800 on gaussmarkov. The loop above is real and rare: on seed 1, 40 packets
+  on rwp where 12,106 were delivered
+  ([trace](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120391965)).
+
+The variant keeps NS3-010's reply rule, so it is not a fully conforming AODV.
+It covers one traffic load, one area and two mobility models.
 
 ## Root cause: five whys
 
@@ -129,7 +139,7 @@ sequenceDiagram
 
 | Action | Where | Status |
 |--------|-------|--------|
-| Decide whether the `aodv` arm changes, after a paired run of at least 20 seeds | [swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577) | open, the maintainer's |
+| Decide whether the `aodv` arm changes, and whether published readings against AODV need a sentence, from the 20-seed run above | [swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577) | open, the maintainer's |
 
 ## Preventive actions
 
@@ -140,8 +150,8 @@ sequenceDiagram
 ## Upstream report
 
 Status: not drafted. The maintainer files upstream reports under their own
-account. A fix must also copy the number from a received RERR, which the variant
-measured here does not do, and needs NS3-010's reply rule changed to the
+account. A fix must raise the number before the RERR is built, copy it from a
+received RERR when it is higher, and needs NS3-010's reply rule changed to the
 maximum: with step 1 in place some requests are two or more ahead.
 
 ## Timeline
@@ -154,6 +164,8 @@ maximum: with step 1 in place some requests are two or more ahead.
 | 2026-12-27 | Duplicate search: nothing upstream ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8119886478)) |
 | 2026-12-27 | The 20-seed question and analysis, before the run ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120080967)) |
 | 2026-12-27 | The reproducer on `master` ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8119888835)) |
+| 2026-12-27 | The mechanism, traced on one seed ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120391965)) |
+| 2026-12-27 | The 20-seed result ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8123262966)) |
 
 ## Links
 
