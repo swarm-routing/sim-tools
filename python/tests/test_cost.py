@@ -505,10 +505,18 @@ def test_shared():
                 {"cpu_s": float("nan")},
                 {"wall_s": float("inf")},
                 {"time": 10**400},
+                {"nNodes": -1},
+                {"wall_s": -1.0},
+                {"time": True},
                 {"arm": None},
             ):
                 f.write(json.dumps({**rows(one, 1, 1.0)[0], **bad}) + "\n")
-            for bad in ({}, {"seconds": float("nan")}, {"seconds": 1, "image": [1]}):
+            for bad in (
+                {},
+                {"seconds": -1},
+                {"seconds": float("nan")},
+                {"seconds": 1, "image": [1]},
+            ):
                 f.write(json.dumps({"kind": "overhead", "id": "run:1", **bad}) + "\n")
         check(cost.read_samples(path) == [], "read: a row the estimate cannot use is skipped")
         os.remove(path)
@@ -548,6 +556,14 @@ def test_bases():
     line = cost.report(est, 1, fitted, "p")[1]
     check("1 reusable\t~0.0" in line and "nothing to run" in line,
           f"estimate: an arm without samples, its jobs all reusable ({line})")  # fmt: skip
+
+
+def test_guard():
+    """A total that is not a finite number is unknown: refused."""
+    for total in (float("nan"), float("inf"), None):
+        why = cost.over_budget(total, 100)
+        check(why and "unknown" in why, f"budget: a total of {total} is refused ({why})")
+    check(cost.over_budget(99.0, 100) is None, "budget: a known total within it passes")
 
 
 def test_appends():
@@ -641,6 +657,7 @@ def test_refresh():
 
 if __name__ == "__main__":
     test_bases()
+    test_guard()
     test_appends()
     test_rate()
     test_refresh()

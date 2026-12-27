@@ -308,14 +308,14 @@ def read_samples(*paths):
 
 
 def usable(s):
-    """Whether an estimate can read `s`: its numbers are finite numbers and its
+    """Whether an estimate can read `s`: its numbers are finite, none negative, and its
     names strings (or absent), a perf sample names its arm and an overhead
     sample has its seconds."""
     if not isinstance(s, dict):
         return False
 
     def number(v):
-        return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e15
 
     if not all(isinstance(s.get(k), (str, type(None))) for k in ("program", "profile", "image")):
         return False
@@ -740,7 +740,7 @@ def budget_of(a, plan):
 
 def over_budget(total, budget):
     """Why an estimate of `total` runner-minutes (None: unknown) breaks `budget`, or None."""
-    if total is None:
+    if total is None or not math.isfinite(total):
         return f"no estimate (unknown cost) against the budget of {budget}"
     if total > budget:
         return f"estimated {total:.1f} runner-minutes, over the budget of {budget}"
