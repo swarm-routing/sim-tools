@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The leo-walker family's preflight: per cell, the ns3-scenario-check preflight knobs
+# (equal to the values the cell resolves to; check-scenarios.py checks it) and
+# the verdict line they give. Run one with
+#   ns3-scenario-check preflight --family leo-walker --cell leo-starlink1
+# Format: scenarios/README.md.
+schema = 1
+family = "leo-walker"
+
+[cells.leo-walker16]
+knobs = { harness = "leo-walker", planes = 16, sats = 16, phasing = 1, altitude = 1150, inclination = 53, minElevation = 25, clock = 15, clockOffset = 12, islDown = 0.01, massFailAt = -1, massFailFrac = 0.1, time = 300, flows = 4, cbrBps = 2048 }
+verdict = "OK (0 fail, 0 warn)"
+why = "a site sees several satellites on average, the clock ticks 20 times and nothing the harness refuses is asked for"
+
+[cells.leo-starlink1]
+knobs = { harness = "leo-walker", planes = 72, sats = 22, phasing = 39, altitude = 550, inclination = 53, minElevation = 25, clock = 15, clockOffset = 12, islDown = 0.01, massFailAt = -1, massFailFrac = 0.1, time = 300, flows = 4, cbrBps = 2048 }
+verdict = "OK (0 fail, 0 warn)"
+why = "as walker16's, on the shell of 1584 satellites"
+
+[cells.leo-starlink1-storm]
+knobs = { harness = "leo-walker", planes = 72, sats = 22, phasing = 39, altitude = 550, inclination = 53, minElevation = 25, clock = 15, clockOffset = 12, islDown = 0.01, massFailAt = 150, massFailFrac = 0.1, time = 300, flows = 4, cbrBps = 2048 }
+verdict = "OK (0 fail, 0 warn)"
+why = "as starlink1's, and the mass failure falls half-way through the traffic"

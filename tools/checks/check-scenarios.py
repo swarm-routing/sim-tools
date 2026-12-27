@@ -9,6 +9,8 @@ For every family, scenarios/<family>/{preset,preflight,anchors}.toml:
 - each file parses at schema 1 and names its family;
 - every preset value (and every fixed setting) has a value, a kind
   (sourced | chosen | assumption | harness) and a source;
+- the family's program is a harness program, and every cell's preflight
+  names its rules (`harness`);
 - every cell resolves on the preset, and cell names are unique across the
   catalogue (ns3-tool sweep --family runs them by name);
 - preflight.toml has exactly the preset's cells; every knob is an
@@ -26,10 +28,11 @@ For every family, scenarios/<family>/{preset,preflight,anchors}.toml:
   every anchor, and scenarios/README.md links it.
 
     check-scenarios.py [--catalogue DIR]        the checks above
-    check-scenarios.py --commands               each cell's routing-compare arguments
-    check-scenarios.py --configs DIR            DIR/<cell>.txt (routing-compare output of
-                                                --commands' line) prints the ##CONFIG##
-                                                the preset resolves to
+    check-scenarios.py --commands               each cell's program and arguments
+    check-scenarios.py --configs DIR            DIR/<cell>.txt (the output of --commands'
+                                                line) prints the ##CONFIG## the preset
+                                                resolves to (isl-grid, which has none:
+                                                its +Grid line)
 
 Prints one line per finding and a summary; exits 1 on any finding.
 """
@@ -38,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -89,14 +93,34 @@ CONFIG_KEYS = {
     "rxCurrentA": None,
     "idleCurrentA": None,
 }
-# The evidence run: one short seed of one stock arm, enough to print ##CONFIG##.
-EVIDENCE_FLAGS = "--runs=1 --protocols=dsdv"
+# leo-walker's (sim-tools#415): all on its ##CONFIG## line, the air layer's only
+# with --sagin.
+LEO_CONFIG_KEYS = {
+    **dict.fromkeys(("planes", "sats", "phasing", "altitude", "inclination", "flows", "cbrBps")),
+    **dict.fromkeys(("minElevation", "clock", "clockOffset", "islDown", "islMeanDown")),
+    **dict.fromkeys(("massFailAt", "massFailFrac", "delayUpdate", "oracleInterval")),
+    **{"pairs": "default", "sagin": 0},
+    **dict.fromkeys(("haps", "hapsAltitude", "hapsRing")),
+}
+# isl-grid prints no ##CONFIG## of its own; its summary line names the grid. The
+# number of links also shows what --removeLinks took out.
+ISL_GRID = re.compile(
+    r"^\+Grid (?P<torus>torus|\w+) (?P<rows>\d+)x(?P<cols>\d+) = \d+ satellites, (?P<links>\d+) ISLs "
+    r".*@ (?P<islDelayMs>[\d.]+) ms (?P<islRate>\S+), (?P<flows>\d+) flows"
+)
+# The evidence run: one short seed of one arm every build has, enough to print
+# the line.
+EVIDENCE_ARM = {"routing-compare": "dsdv", "isl-grid": "aodv", "leo-walker": "geo-greedy"}
 
 
 def evidence_time(values):
     """The evidence run's --time: 1 s, or 2 s past the last flow start of a
     --flowsFile (the harness refuses a flow that starts after --time, and
-    stops every flow 1 s before it)."""
+    stops every flow 1 s before it). isl-grid's flows start within 11 s, and
+    its scripted break and corridor load must fall inside the run."""
+    if "islDelayMs" in values:
+        load = values["corridorLoadAt"] if values["corridorLoad"] else 0
+        return int(max(11, values["breakAt"], load)) + 2
     path = values.get("flowsFile")
     if not path:
         return 1
@@ -160,7 +184,8 @@ class Checker:
                 preset = catalogue.load(self.base, family)["preset"]
             except catalogue.CatalogueError:
                 continue
-            self.presets.setdefault(preset.get("scenario"), preset)
+            key = (preset.get("program", "routing-compare"), preset.get("scenario"))
+            self.presets.setdefault(key, preset)
         for family in names:
             self.family(family, seen_cells, seen_floors)
         return self.findings
@@ -177,6 +202,11 @@ class Checker:
             if data.get("family") != family:
                 self.bad(f"{where}/{stem}.toml", f"family = {data.get('family')!r}")
         preset = fam["preset"]
+        try:
+            catalogue.program(preset)
+        except catalogue.CatalogueError as e:
+            self.bad(f"{where}/preset.toml", str(e))
+            return
         # scenario = "" is the harness without a preset (its built-in defaults);
         # a whitespace-only name is neither a preset nor "".
         scenario = preset.get("scenario")
@@ -231,6 +261,9 @@ class Checker:
             unknown = sorted(set(knobs) - set(self.preflight_defaults))
             if unknown:
                 self.bad(cw, f"unknown preflight knob(s): {', '.join(unknown)}")
+            harness = catalogue.PROGRAMS[catalogue.program(fam["preset"])]
+            if knobs.get("harness", "compare") != harness:
+                self.bad(cw, f"harness must be {harness!r}, the rules of the family's program")
             values = resolved.get(name)
             if values is None:
                 continue
@@ -276,7 +309,7 @@ class Checker:
             scenario = anchor.get("flags", {}).get("scenario", "")
             preset = fam["preset"]
             if preset.get("scenario") != scenario:
-                preset = self.presets.get(scenario)
+                preset = self.presets.get((catalogue.program(preset), scenario))
             if preset is None:
                 self.bad(aw, f"flags: no family's preset has scenario = {scenario!r}")
             else:
@@ -322,7 +355,7 @@ class Checker:
 
 
 def all_cells(base):
-    """(family, cell, resolved values, routing-compare arguments) of every cell."""
+    """(program, cell, resolved values, the program's arguments) of every cell."""
     for family in catalogue.families(base):
         fam = catalogue.load(base, family)
         for name, cell in catalogue.cells(fam).items():
@@ -330,25 +363,52 @@ def all_cells(base):
             # A fixture runs from wherever routing-compare does: absolute paths.
             values = catalogue.with_fixtures(base, family, values)
             flags = catalogue.with_fixtures(base, family, cell["flags"])
-            yield family, name, values, flag_args(flags)
+            yield catalogue.program(fam["preset"]), name, values, flag_args(flags)
+
+
+def config_line(program, text):
+    """({field: value} of the line that names the cell's configuration, the keys
+    to compare on it); (None, None) when TEXT has no such line."""
+    if program == "isl-grid":
+        for ln in text.splitlines():
+            m = ISL_GRID.match(ln)
+            if m:
+                fields = m.groupdict()
+                fields["torus"] = "true" if fields["torus"] == "torus" else "false"
+                return fields, dict.fromkeys(set(fields) - {"links"})
+        return None, None
+    start, keys = "##CONFIG## scenario=", CONFIG_KEYS
+    if program == "leo-walker":
+        start, keys = "##CONFIG## harness=leo-walker ", LEO_CONFIG_KEYS
+    for ln in text.splitlines():
+        if ln.startswith(start):
+            return dict(t.split("=", 1) for t in ln.split()[1:] if "=" in t), keys
+    return None, None
+
+
+def isl_links(values):
+    """The ISLs of an isl-grid cell: the +Grid's, less the removed ones."""
+    rows, cols = values["rows"], values["cols"]
+    links = scenario_check.sat_grid_links(rows, cols, values["torus"] == "true")
+    removed = [q for q in str(values["removeLinks"]).split(";") if q]
+    return len(links) - len(removed)
 
 
 def check_configs(base, configs):
     """Each cell's ##CONFIG## line in CONFIGS/<cell>.txt against its resolved values."""
     findings = []
-    for _family, name, values, _args in all_cells(base):
+    for program, name, values, _args in all_cells(base):
         path = Path(configs) / f"{name}.txt"
-        line = None
-        if path.is_file():
-            for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                if ln.startswith("##CONFIG## scenario="):
-                    line = ln
-                    break
-        if line is None:
-            findings.append(f"{path}: no ##CONFIG## scenario= line")
+        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+        fields, keys = config_line(program, text)
+        if fields is None:
+            findings.append(f"{path}: no line with {program}'s configuration")
             continue
-        fields = dict(t.split("=", 1) for t in line.split()[1:] if "=" in t)
-        for key, omitted in CONFIG_KEYS.items():
+        if program == "isl-grid" and int(fields["links"]) != isl_links(values):
+            findings.append(
+                f"{path}: {fields['links']} ISLs, the catalogue's grid has {isl_links(values)}"
+            )
+        for key, omitted in keys.items():
             if key not in values:
                 continue
             got = fields.get(key, omitted)
@@ -366,8 +426,9 @@ def main(argv=None):
     ap.add_argument("--configs", metavar="DIR", help="check routing-compare's ##CONFIG## lines")
     args = ap.parse_args(argv)
     if args.commands:
-        for _family, name, values, flags in all_cells(args.catalogue):
-            print(f"{name}\t{flags} --time={evidence_time(values)} {EVIDENCE_FLAGS}")
+        for program, name, values, flags in all_cells(args.catalogue):
+            tail = f"--time={evidence_time(values)} --runs=1 --protocols={EVIDENCE_ARM[program]}"
+            print(f"{name}\t{flags} {tail}\t{program}")
         return 0
     if args.configs:
         findings = check_configs(args.catalogue, args.configs)

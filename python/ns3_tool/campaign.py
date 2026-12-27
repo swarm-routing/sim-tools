@@ -62,7 +62,9 @@ then `status`, `collect` and `verdicts` run as in the first session, with the
 same ##PROV## checks. The image run is the newest successful campaign-image.yml
 run whose run-name is the plan's (`image campaigns/<name>.toml`, or the
 `--inline` name over the plan's text; `--image-run RID` picks one), and image
-and tag come from its artifact, ref from its branch. Each cell's run is the
+and tag come from its artifact, ref from its branch. An image whose tag is not
+of the plan's first module and pinned base is refused: another version of a
+committed plan has the same run-name (#554). Each cell's run is the
 newest one titled `<name>/<label>` that uploaded `campaign-cell-<key>`, the
 key over that image's digest, and date is the earliest cell run's creation
 date (UTC). A run still queued or running has no artifact yet, so nothing
@@ -326,7 +328,7 @@ def validate(plan):
     if not isinstance(cap, int) or not 1 <= cap <= 20:
         errs.append(f"cap {cap}: 1..20 (the account runs 20 jobs; leave PR CI some)")
     budget = plan.get("budget_minutes", 1)
-    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0:
+    if not cost.valid_budget(budget):
         errs.append(f"budget_minutes {budget}: runner-minutes > 0 (#95)")
     margin = plan.get("step_limit_margin", cost.STEP_MARGIN)
     if isinstance(margin, bool) or not isinstance(margin, (int, float)) or not 0 < margin <= 1:
@@ -454,6 +456,13 @@ def base_pin(plan):
 def image_tag(plan):
     """<commit7>-{base7}: the first module's commit (benchmarks' campaign tag)."""
     return f"{modules(plan)[0]['commit'][:7]}-{{base7}}"
+
+
+def tag_of_plan(plan, tag):
+    """The campaign image tag is one of the plan's: its first module's commit
+    and, when the plan pins its base, the pin. The tag names nothing else."""
+    base7 = base_pin(plan)[1].removeprefix("sha256:")[:7] or "[0-9a-f]{7}"
+    return bool(re.fullmatch(image_tag(plan).format(base7=base7) + "-optimized", tag))
 
 
 def expected_modules(plan):
@@ -1122,6 +1131,12 @@ def cmd_recover(plan, a):
             info = json.load(f)
     if not re.match(rf"^{re.escape(IMAGE)}@sha256:[0-9a-f]{{64}}$", info.get("image", "")):
         sys.exit(f"image run {rid} reported no image by digest: {info}")
+    if not tag_of_plan(plan, info["tag"]):  # a committed plan's run names its path only (#554)
+        want = image_tag(plan).format(base7=base_pin(plan)[1][7:14] or "<base7>")
+        sys.exit(
+            f"image run {rid} built {info['tag']}, not this plan's {want}-optimized: another "
+            "version of the plan; --image-run picks the run of this one"
+        )
     inline = run["display_title"].startswith("image inline ")
     path = plan["_path"]
     inputs = {"plan_toml": text, "label": run["display_title"].removeprefix("image ")}
@@ -1221,30 +1236,14 @@ def cmd_dispatch(plan, a):
     if not state.get("image"):
         sys.exit("no campaign image yet: run `build` first")
     done, reused = read_log(work), read_reused(work)
-    budget = a.budget_minutes if a.budget_minutes is not None else plan.get("budget_minutes")
-    if budget is not None and budget <= 0:
-        sys.exit(f"--budget-minutes {budget}: runner-minutes > 0")
+    budget = cost.budget_of(a, plan)
     if budget is not None:  # the guard (#95): only with a budget, before any cell is sent
         todo = [
             (label, args, False)
             for label, _cell, args in jobs(plan)
             if not (label in done or (a.reuse and label in reused))
         ]
-        lines, total = cost_lines(plan, todo)
-        if total is None or total > budget:
-            why = (
-                f"estimated {total:.1f} runner-minutes, over the budget of {budget}"
-                if total is not None
-                else f"no estimate (unknown cost) against the budget of {budget}"
-            )
-            breakdown = "\n".join(lines or ["estimate\t(no ##PERF## samples yet)"])
-            if not a.yes_over_budget:
-                sys.exit(
-                    f"dispatch refused: {why} runner-minutes for {len(todo)} cell(s) "
-                    f"not yet dispatched or reused\n{breakdown}\n"
-                    "(--yes-over-budget dispatches anyway; reusable cells are not subtracted)"
-                )
-            print(f"over budget, dispatching anyway: {why}\n{breakdown}", file=sys.stderr)
+        cost.budget_guard(budget, *cost_lines(plan, todo), len(todo), a.yes_over_budget)
     todo = [
         (label, args)
         for label, _cell, args in jobs(plan)
@@ -1617,18 +1616,7 @@ def main(argv=None):
             s.add_argument(
                 "--wait", action="store_true", help="sleep at the cap instead of exiting"
             )
-            s.add_argument(
-                "--budget-minutes",
-                type=float,
-                metavar="N",
-                help="refuse an estimate over N runner-minutes, or an unknown one "
-                "(default: the plan's budget_minutes, else no guard; #95)",
-            )
-            s.add_argument(
-                "--yes-over-budget",
-                action="store_true",
-                help="dispatch even when the estimate is over the budget or unknown",
-            )
+            cost.add_budget_args(s)
         if name == "status":
             s.add_argument(
                 "--brief", action="store_true", help="only the labels not yet successful"

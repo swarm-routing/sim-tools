@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The moving shell: Walker constellations serving ground stations, with
+# handovers and link failures, run by the leo-walker program (ns-3 >= 3.48; no
+# --scenario; every cell passes its values). The cells are
+# swarm-routing/AntHocNet's (docs/benchmarks/satellite/leo-walker.md,
+# tools/bench/campaigns/v2.2.0-phase2.yaml, GPL-2.0-only).
+# Format: scenarios/README.md.
+schema = 1
+family = "leo-walker"
+title = "Moving satellites: a Walker shell, handovers and link failures"
+program = "leo-walker"
+scenario = ""
+page = "docs/families/leo-walker.md"
+
+[values.planes]
+value = 16
+kind = "chosen"
+source = "the small shell of the family (swarm-routing/AntHocNet docs/benchmarks/satellite/leo-walker.md, walker16): 256 satellites, the size that still runs 20 seeds of a flooding protocol; the Starlink cells use 72"
+
+[values.sats]
+value = 16
+kind = "chosen"
+source = "as planes; the Starlink cells use 22"
+
+[values.phasing]
+value = 1
+kind = "chosen"
+source = "Walker's phasing factor F, 1 on the small shell; the Starlink cells use 39, an assumption (see the cell)"
+
+[values.altitude]
+value = 1150
+kind = "chosen"
+source = "km: high enough that 256 satellites cover the cities at 25 degrees; the Starlink cells use 550"
+
+[values.inclination]
+value = 53
+kind = "sourced"
+source = "Mohan et al. 2024 (https://doi.org/10.1145/3589334.3645328), table of Starlink's shells: 53 degrees for the 550 km shell; the small shell takes the same"
+
+[values.minElevation]
+value = 25
+kind = "sourced"
+source = "Tanveer et al. 2023 (https://doi.org/10.1145/3624354.3630586): a terminal connects to satellites more than 25 degrees above the horizon"
+
+[values.clock]
+value = 15
+kind = "sourced"
+source = "Tanveer et al. 2023 (https://doi.org/10.1145/3624354.3630586): Starlink reassigns satellites to terminals every 15 s, everywhere at once"
+
+[values.clockOffset]
+value = 12
+kind = "sourced"
+source = "Tanveer et al. 2023 (https://doi.org/10.1145/3624354.3630586): at the 12th, 27th, 42nd and 57th second of every minute"
+
+[values.islDown]
+value = 0.01
+kind = "assumption"
+source = "no source: each inter-satellite link is out 1 % of the time, so that a protocol meets failures no schedule predicts"
+
+[values.islMeanDown]
+value = 2
+kind = "harness"
+source = "leo-walker's default: a mean outage of 2 s; an assumption, as islDown"
+
+[values.massFailAt]
+value = -1
+kind = "harness"
+source = "leo-walker's default: no mass failure; the storm cells set 150 s, half-way"
+
+[values.massFailFrac]
+value = 0.1
+kind = "harness"
+source = "leo-walker's default: a tenth of the satellites, in the storm cells only; an assumption"
+
+[values.delayUpdate]
+value = 0.1
+kind = "harness"
+source = "leo-walker's default: link delays follow the satellites every 0.1 s"
+
+[values.oracleInterval]
+value = 0
+kind = "harness"
+source = "leo-walker's default: a delay-aware control arm recomputes at every delayUpdate; the Starlink cells use 1 s to bound its cost"
+
+[values.time]
+value = 300
+kind = "chosen"
+source = "20 handover clock ticks (swarm-routing/AntHocNet docs/benchmarks/satellite/leo-walker.md)"
+
+[values.flows]
+value = 4
+kind = "harness"
+source = "leo-walker's default and maximum: New York - London, London - Tokyo, Sao Paulo - Johannesburg, Tokyo - Sydney"
+
+[values.cbrBps]
+value = 2048
+kind = "harness"
+source = "leo-walker's default: four 64-byte packets a second"
+
+[values.pairs]
+value = "default"
+kind = "harness"
+source = "leo-walker's default: the six cities and four pairs of flows"
+
+[values.islRate]
+value = "10Mbps"
+kind = "assumption"
+source = "no source: a link rate far above the offered load, so delay is propagation, not queueing"
+
+[values.gslRate]
+value = "10Mbps"
+kind = "assumption"
+source = "as islRate, for the ground links"
+
+[values.runs]
+value = 1
+kind = "harness"
+source = "leo-walker's default; a comparison passes --runs=20 or more (golden rule 6)"
+
+[fixed.startWindow]
+value = "1-5 s"
+kind = "harness"
+source = "each flow starts uniformly within 1 to 5 s and stops 1 s before the end (leo-walker.cc)"
+
+[fixed.packetBytes]
+value = 64
+kind = "harness"
+source = "leo-walker.cc: 64-byte packets, as routing-compare"
+
+# A small shell: long links, long paths in time, cheap enough for any arm.
+[cells.leo-walker16]
+class = "handover / satellite"
+flags = { planes = 16, sats = 16, phasing = 1, altitude = 1150, inclination = 53, minElevation = 25, islDown = 0.01, time = 300, flows = 4, cbrBps = 2048 }
+
+# Starlink's first shell: 72 planes at 550 km and 53 degrees, 1584 satellites
+# filed, so 22 a plane (Mohan et al. 2024 (https://doi.org/10.1145/3589334.3645328)). The phasing of 39 is an assumption: it is
+# leo-walker's starlink1 preset, and no published source for it is recorded.
+[cells.leo-starlink1]
+class = "handover, scale / satellite"
+flags = { planes = 72, sats = 22, phasing = 39, altitude = 550, inclination = 53, minElevation = 25, islDown = 0.01, time = 300, flows = 4, cbrBps = 2048, oracleInterval = 1 }
+
+# The same shell loses a tenth of its satellites at 150 s, all at once.
+[cells.leo-starlink1-storm]
+class = "mass failure / satellite"
+flags = { planes = 72, sats = 22, phasing = 39, altitude = 550, inclination = 53, minElevation = 25, islDown = 0.01, time = 300, flows = 4, cbrBps = 2048, oracleInterval = 1, massFailAt = 150 }
