@@ -149,7 +149,7 @@ classDiagram
 
 | Action | Where | Status |
 |--------|-------|--------|
-| `isl-grid` and `leo-walker` report to FlowMonitor each delivery it skipped because only the source differs from the tagged one, so every column of the row covers the packets the application received. The arm itself stays stock; a run without such a packet is unchanged | `CountRewrittenSources()`, `ns3/routing-bench/model/satellite-common.cc` (swarm-routing/sim-tools#534) | done |
+| `isl-grid` and `leo-walker` report to FlowMonitor each delivery it skipped because only the source differs from the tagged one, so every column of the row covers the packets the application received. The arm itself stays stock; a run without such a packet is unchanged, and with `ChecksumEnabled` on none is counted, because UDP and TCP drop it | `CountRewrittenSources()`, `ns3/routing-bench/model/satellite-common.cc` (swarm-routing/sim-tools#573; found in swarm-routing/sim-tools#534) | done |
 
 ## Preventive actions
 
