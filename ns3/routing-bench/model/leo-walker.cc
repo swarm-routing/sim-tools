@@ -1121,6 +1121,7 @@ Result RunOne(const std::string& proto, const Params& P, const bench::RunContext
 
     FlowMonitorHelper fmHelper;
     Ptr<FlowMonitor> monitor = fmHelper.InstallAll();
+    CountRewrittenSources(monitor);
     // #641: positions are Earth-centred metres; written in km (scale 1000).
     bool vizThisRun = false;
     if (!P.vizTrace.empty()) {
