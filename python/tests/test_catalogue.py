@@ -212,6 +212,10 @@ def test_preflight_leo():
         (("--clockOffset", "-1", "--time", "14.5"), "WARN", "no handover clock tick"),
         (("--massFailAt", "299"), "FAIL", "not inside the traffic"),
         (("--massFailAt", "0"), "FAIL", "schedules no mass failure"),
+        (("--massFailAt", "150", "--massFailFrac", "0"), "FAIL", "fails no satellite"),
+        (("--massFailAt", "150", "--massFailFrac", "0.001"), "WARN", "less than one satellite"),
+        (("--planes", "2000", "--sats", "1000"), "FAIL", "only 1638344 have ISL addresses"),
+        (("--planes", "3", "--sats", "546115"), "FAIL", "only 1638344 have ISL addresses"),
         (("--islDown", "1"), "FAIL", "fraction of the time"),
         (("--sagin", "1", "--haps", "0"), "FAIL", "--sagin needs --haps >= 1"),
         (("--sagin", "1", "--haps", "10"), "FAIL", "60 access segments"),
@@ -220,6 +224,9 @@ def test_preflight_leo():
         rc, out, _err = run(sc, "preflight", *base, *argv)
         found = [ln for ln in out.splitlines() if ln.startswith(f"{level}: ") and msg in ln]
         check(len(found) == 1 and rc == (level == "FAIL"), f"{argv}: {rc} {out}")
+    # exactly the satellites that have addresses: no FAIL about them
+    rc, out, _err = run(sc, "preflight", *base, "--planes", "2", "--sats", "819172")
+    check(rc == 0 and "have ISL addresses" not in out, f"{rc} {out}")
 
 
 def test_results_toml_anchors():
