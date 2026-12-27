@@ -1138,8 +1138,10 @@ def dispatch_run(repo, wf, ref, inputs, title):
 
 
 def campaign_ref(plan, state):
-    """Where the campaign's caller is read now: the tag it recorded, else its ref."""
-    return (state.get("ref") or {}).get("tag") or plan["ref"]
+    """Where the campaign's caller is read now, as frozen_ref dispatches: the tag
+    it recorded, else (or once `freeze: true` is dropped from the plan) its ref."""
+    tag = (state.get("ref") or {}).get("tag")
+    return tag if tag and plan.get("freeze") is True else plan["ref"]
 
 
 def commit_of(repo, ref):
@@ -1969,8 +1971,9 @@ def prov_problem(prov, sha, image):
     return "; ".join(bad)
 
 
-def deps_of(prov, sha):
-    """{module: commit} of ##PROV## modules=, without the module under test (at sha).
+def deps_of(prov, sha, named=None):
+    """{module: commit} of ##PROV## modules=, without the module under test (at sha;
+    a dependency the plan names is kept there too: both may be of one repository).
 
     None when the line has no modules= field (nothing to check); {} when it
     names only the module under test.
@@ -1978,7 +1981,7 @@ def deps_of(prov, sha):
     if "modules" not in prov:
         return None
     pairs = (m.partition("@") for m in prov["modules"].split(",") if "@" in m)
-    return {name: commit for name, _at, commit in pairs if commit != sha}
+    return {name: commit for name, _at, commit in pairs if commit != sha or name in (named or {})}
 
 
 def prebuilt_cell(prov):
@@ -2041,8 +2044,8 @@ def cmd_collect(plan, a):
                 continue  # every label of the cell is checked
             prov = prov_of(text)
             why = prov_problem(prov, sha, image)
-            deps = None if why else deps_of(prov, sha)
             named = plan.get("dependencies")  # the plan's own (#454)
+            deps = None if why else deps_of(prov, sha, named)
             if named and not why:
                 if prebuilt_cell(prov):  # it built none of them
                     deps = None

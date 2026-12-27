@@ -105,7 +105,8 @@ SEED_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf-seed
 STORE_MAX = int(os.environ.get("NS3_CAMPAIGN_PERF_MAX", "20000"))  # lines kept, newest
 SHARED_FILE = "campaigns/perf-samples.jsonl"  # in swarm-routing/sim-tools (#467)
 SHARED_PER_POINT = 5  # samples kept per image, arm, configuration, nNodes and time
-SHARED_MAX = 2000  # lines; at some 400 bytes each, below the contents API's 1 MB
+SHARED_MAX = 2000  # lines
+SHARED_BYTES = 990_000  # and bytes: the contents API serves no file above 1 MB
 STEP_LIMIT_MIN = 340  # reusable-benchmark-cell.yml's run step, timeout-minutes (#460)
 STEP_MARGIN = 0.70  # flag a job above this share of the step limit
 K_GRID = [round(0.5 + 0.05 * i, 2) for i in range(51)]  # 0.50 .. 3.00
@@ -283,7 +284,7 @@ def _sample_id(s):
 
 
 def read_samples(*paths):
-    """Every sample of the JSON-line files that exist, in order (bad lines skipped)."""
+    """Every usable sample of the JSON-line files that exist, in order (bad lines skipped)."""
     out = []
     for path in paths:
         try:
@@ -296,9 +297,24 @@ def read_samples(*paths):
                 s = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(s, dict):
+            if usable(s):
                 out.append(s)
     return out
+
+
+def usable(s):
+    """Whether an estimate can read `s`: its numbers are numbers (or absent), a
+    perf sample names its arm and an overhead sample has its seconds."""
+    if not isinstance(s, dict):
+        return False
+
+    def number(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    if s.get("kind") == "overhead":
+        return number(s.get("seconds"))
+    keys = ("nNodes", "time", "wall_s", "cpu_s")
+    return isinstance(s.get("arm"), str) and all(s.get(k) is None or number(s[k]) for k in keys)
 
 
 def append_samples(path, new, limit=None):
@@ -339,17 +355,29 @@ def _keys(s):
 
 def thin(samples):
     """`samples` that name an image, bounded: the newest (last) SHARED_PER_POINT
-    of each point of a curve, then the newest SHARED_MAX."""
-    kept, count = [], {}
+    of each point of a curve, then the newest SHARED_MAX lines in SHARED_BYTES."""
+
+    def same(v):  # as _same compares: 30 is 30.0
+        n = _float(v)
+        return str(v) if n is None else n
+
+    kept, count, size = [], {}, 0
     for s in reversed(samples):
         if not s.get("image"):
             continue
         keys = ("kind", "image", "program", "arm", "profile", "nNodes", "time", *COST_KEYS)
-        point = tuple(str(s.get(k)) for k in keys)
+        point = tuple(same(s.get(k)) for k in keys)
         count[point] = count.get(point, 0) + 1
         if count[point] <= SHARED_PER_POINT:
+            size += len(_shared_line(s))
+            if len(kept) == SHARED_MAX or size > SHARED_BYTES:
+                break
             kept.append(s)
-    return kept[:SHARED_MAX][::-1]
+    return kept[::-1]
+
+
+def _shared_line(s):
+    return json.dumps(s, sort_keys=True, separators=(",", ":")) + "\n"  # ASCII: a byte each
 
 
 def share(path, new):
@@ -359,7 +387,7 @@ def share(path, new):
     known = {_sample_id(s) for s in old}
     with open(path, "w") as f:
         for s in kept:
-            f.write(json.dumps(s, sort_keys=True, separators=(",", ":")) + "\n")
+            f.write(_shared_line(s))
     return len(kept), sum(_sample_id(s) not in known for s in kept)
 
 
@@ -429,7 +457,7 @@ def image_fit(samples):
     `of`: RATE over its samples with cpu_s, WALL when it has none (#514)."""
     by = {}
     for s in samples:
-        if s.get("nNodes") and s.get("time") and s.get("wall_s") is not None:
+        if (s.get("nNodes") or 0) > 0 and (s.get("time") or 0) > 0 and s.get("wall_s") is not None:
             mine = by.pop(s.get("image"), [])  # re-inserted: the last key is the newest
             by[s.get("image")] = [*mine, s]
     if not by:
@@ -578,7 +606,7 @@ def estimate(jobs, arms, fitted, over, cap, program, profile="optimized"):
     run = [j for j in jobs if not j[4]]
     for arm in arms:
         row = {"cells": len(jobs), "reusable": len(jobs) - len(run), "basis": "fit"}
-        row["extrapolated"], row["fit"] = 0, None
+        row["extrapolated"], row["fit"], row["of"] = 0, None, []
         secs = []
         for label, nodes, time, n, *rest in run:
             config = rest[1] if len(rest) > 1 else None
@@ -590,8 +618,10 @@ def estimate(jobs, arms, fitted, over, cap, program, profile="optimized"):
                 row["extrapolated"] += 1
             elif basis != "fit":
                 row["basis"] = basis
-            if row["fit"] is None and basis in ("fit", "extrapolated"):
-                row["fit"] = arm_fit(fitted, program, arm, profile, config)[0]
+            if basis in ("fit", "extrapolated"):
+                f = arm_fit(fitted, program, arm, profile, config)[0]
+                row["fit"] = row["fit"] or f
+                row["of"] = sorted({*row["of"], f.get("of", WALL)})
             secs.append(w * n)
         if row["basis"] is None:
             row.update(minutes=None, elapsed=None)
@@ -630,7 +660,8 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
     for arm, r in est["arms"].items():
         if r["basis"] == "fit":
             f = r.get("fit") or fitted[(program, arm, profile)]
-            why = f"fit: {f.get('of', WALL)}, n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2g}"
+            of = ", ".join(r.get("of") or [f.get("of", WALL)])
+            why = f"fit: {of}, n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2g}"
             if r.get("extrapolated"):  # #504
                 why += (
                     f"; extrapolated for {r['extrapolated']} of {r['cells'] - r['reusable']} "

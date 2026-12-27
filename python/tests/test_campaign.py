@@ -1573,6 +1573,10 @@ def test_shared_store():
             check(cp.run_seconds(7) is None, "a run's duration without gh is unknown, not an error")
             cp.OFFLINE = True
             check(limits(served, d)[1] == lines and len(asked) == 1, "shared store: --offline")
+            cp.OFFLINE, cp.SHARED, cp.gh = False, None, served
+            err = run(["plan", plan_path, "--offline", "--work", os.path.join(d, "none")])[2]
+            check(cp.OFFLINE and len(asked) == 1 and lines[0] in err,
+                  f"plan --offline: a TOML plan asks GitHub nothing ({asked}, {err})")  # fmt: skip
     finally:
         cp.gh, cp.SHARED, cp.CACHE, cp.OFFLINE = old_gh, [], old_cache, False
         os.chdir(old)

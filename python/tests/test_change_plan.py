@@ -54,6 +54,8 @@ cp = _load("change_plan")
 sys.path.insert(0, PKG)  # change_plan imports campaign.py (cell_key) when it needs it
 cp.campaign_module().SHARED = []  # neither the committed shared store
 cp.campaign_module().CACHE = tempfile.mkdtemp(prefix="ns3-change-plan-cache-")  # nor ~/.cache
+os.environ.pop("NS3_CAMPAIGN_PERF", None)  # nor the developer's own store
+cp.campaign_module().run_seconds = lambda _rid, _repo=None: None  # no request for a made-up run
 cp.POLL = 0
 cp.time.sleep = lambda _s: None
 # The registry, for `plan`'s ns-3 column (#89): image -> ns-3 release, offline.
@@ -1268,6 +1270,17 @@ def _held_dependencies():
 
         err = dispatch(plan_of(d, freeze=True, dependencies=PINS), os.path.join(d, "mv2"), moving)
         expect(seen == ["a" * 40] and list(fake.tags.values()) == seen, "one-commit", (seen, err))
+        # freeze switched off mid-campaign: checked at the ref the cells are sent to
+        work = os.path.join(d, "thaw")
+        os.makedirs(work)
+        cp.save_state(work, {"ref": {"branch": "main", "sha": "a" * 40, "tag": "campaign/vtest"}})
+        fake = FakeGh(caller=PIN_CALLER.replace(CORE, CORE2))
+        fake.callers["campaign/vtest"] = PIN_CALLER
+        err = dispatch(plan, work, fake)
+        expect("dispatch refused" in err and "at main" in err and not fake.dispatched, "thaw", err)
+        # a declared dependency at the commit under test (a monorepo) is kept
+        got = cp.deps_of({"modules": f"anthocnet@{SHA},swarm-core@{SHA}"}, SHA, PINS)
+        expect(got == {"swarm-core": SHA}, "same-commit", got)
         # the first collected cell does not decide: the plan does
         src, out, work = (os.path.join(d, x) for x in ("src", "out", "c"))
         log_file(work, "quiet/sat\t13\n")
@@ -1308,7 +1321,8 @@ def _log_lock():
         with cp.log_lock(d):
             t = threading.Thread(target=cp.append_log, args=(d, "new", 2))
             t.start()
-            t.join(0.3)  # it waits for the lock
+            t.join(0.3)
+            expect(t.is_alive(), "append-waits", "the append did not wait for the lock")
             cp.write_log(d, {k: v for k, v in cp.read_log(d).items() if k != "gone"})
         t.join()
         expect(cp.read_log(d) == {"new": "2"}, "append-kept", cp.read_log(d))

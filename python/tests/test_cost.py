@@ -474,8 +474,35 @@ def test_shared():
 
     check(wall(rows(one, 3, 10.0) + rows(two, 4, 30.0)) == 30.0, "fit: the image with most samples")
     check(wall(rows(two, 3, 30.0) + rows(one, 3, 10.0)) == 10.0, "fit: the newest on a tie")
+    zero = [{**r, "nNodes": n} for n in (0, -1) for r in rows(two, 9, 30.0)]
+    check(wall(rows(one, 3, 10.0) + zero) == 10.0, "fit: a sample fit() drops does not count")
+    alike = [
+        {**r, "id": f"{p}-{r['id']}", "pause": p} for p in (30, 30.0) for r in rows(one, 5, 1.0)
+    ]
+    check(len(cost.thin(alike)) == cost.SHARED_PER_POINT, "share: 30 and 30.0 are one point")
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "shared.jsonl")
+        long = [
+            {**r, "id": f"{t:0600d}{r['seed']}"}
+            for t in range(1, 1001)
+            for r in rows(two, 2, 1.0, t)
+        ]
+        total, _new = cost.share(path, long)
+        check(0 < total < cost.SHARED_MAX and os.path.getsize(path) < 1e6
+              and cost.read_samples(path)[-1] == long[-1],
+              f"share: bounded in bytes, the newest kept ({total}, {os.path.getsize(path)})")  # fmt: skip
+        with open(path, "w") as f:
+            for bad in (
+                {"nNodes": "50"},
+                {"time": "x"},
+                {"wall_s": "1"},
+                {"cpu_s": [1]},
+                {"arm": None},
+            ):
+                f.write(json.dumps({**rows(one, 1, 1.0)[0], **bad}) + "\n")
+            f.write(json.dumps({"kind": "overhead", "id": "run:1"}) + "\n")
+        check(cost.read_samples(path) == [], "read: a row the estimate cannot use is skipped")
+        os.remove(path)
         check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
         check([x["seed"] for x in cost.read_samples(path)] == [4, 5, 6, 7, 8], "share: the newest")
         check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0), "share: again, nothing new")
@@ -495,6 +522,19 @@ def test_shared():
         and os.path.getsize(committed) < 1_000_000,
         f"{cost.SHARED_FILE}: bounded, no duplicate, every sample with its image ({len(kept)})",
     )
+
+
+def test_bases():
+    """An arm priced from both kinds of fit names both, whatever the job order."""
+    base = {"kind": "perf", "arm": "x", "program": "p", "profile": "optimized", "nNodes": 50,
+            "time": 300, "wall_s": 9.0}  # fmt: skip
+    fitted = cost.fits(
+        [{**base, "id": "a", "flows": 1, "cpu_s": 3.0}, {**base, "id": "b", "flows": 2}]
+    )
+    todo = [("a", 50, 300, 1, False, {"flows": 1}), ("b", 50, 300, 1, False, {"flows": 2})]
+    for order in (todo, todo[::-1]):
+        line = cost.report(cost.estimate(order, ["x"], fitted, None, 1, "p"), 1, fitted, "p")[0]
+        check("fit: cpu_s/sim_s, wall_s" in line, f"estimate: every basis named ({line})")
 
 
 def test_rate():
@@ -558,6 +598,7 @@ def test_refresh():
 
 
 if __name__ == "__main__":
+    test_bases()
     test_rate()
     test_refresh()
     test_shared()

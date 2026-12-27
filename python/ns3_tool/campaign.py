@@ -259,7 +259,7 @@ CACHE = os.environ.get("NS3_CAMPAIGN_CACHE") or os.path.join(
     os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ns3-campaign"
 )
 SHARED = None  # shared_samples(): read once per process
-OFFLINE = False  # change_plan's plan --offline: the cached copy only
+OFFLINE = False  # plan --offline: the cached copy only
 CACHE_BYTES = int(os.environ.get("NS3_CAMPAIGN_CACHE_MB", "1024")) * 1024 * 1024
 POLL = float(os.environ.get("NS3_TOOL_POLL", "15"))  # seconds between GitHub polls
 
@@ -831,6 +831,8 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
     if hit is None and benchmarks:
         found = benchmarks_cell(benchmarks, key)
         hit = (found[1], found[0]) if found else None
+    if hit is None and OFFLINE:
+        return None
     if hit is None:
         live, expired = artifact_runs(key)
         for rid in live:
@@ -868,12 +870,13 @@ def shared_samples():
         try:
             body = base64.b64decode(gh(url, "--jq", ".content"))
             rows = [json.loads(line) for line in body.splitlines()]
-            if not rows or not all(isinstance(r, dict) for r in rows):
+            if not rows or not all(cost.usable(r) for r in rows):
                 raise ValueError("no samples in GitHub's answer")  # keep the last copy
             os.makedirs(CACHE, exist_ok=True)
-            with open(copy + ".tmp", "wb") as f:
+            tmp = f"{copy}.{os.getpid()}.tmp"  # its own: another campaign may refresh too
+            with open(tmp, "wb") as f:
                 f.write(body)
-            os.replace(copy + ".tmp", copy)
+            os.replace(tmp, copy)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
             had = "its last copy" if os.path.exists(copy) else "the local store only"
             print(f"shared cost samples not read, using {had}: {e}", file=sys.stderr)
@@ -977,6 +980,8 @@ def cmd_validate(plan, _a):
 
 
 def cmd_plan(plan, a):
+    global OFFLINE
+    OFFLINE = OFFLINE or a.offline
     state = load_state(work_dir(plan, a))
     image = state.get("image") or f"{IMAGE}:{image_tag(plan)}-optimized (not built)"
     print(f"image\t{image}\tFROM ghcr.io/swarm-routing/ns3-dev:{plan['base']}")
@@ -1621,6 +1626,12 @@ def main(argv=None):
                 action="store_true",
                 help="send the plan's text (campaign-image.yml's plan_toml): a plan from "
                 "anywhere, no [install]",
+            )
+        if name == "plan":
+            s.add_argument(
+                "--offline",
+                action="store_true",
+                help="ask GitHub nothing: cached cells and cost samples only",
             )
         if name in ("plan", "dispatch"):
             s.add_argument(

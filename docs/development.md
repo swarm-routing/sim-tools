@@ -106,7 +106,7 @@ Read results with the CLI (`ns3-tool compare <cell file>` for paired per-seed
 deltas and the noise verdict). A campaign is a plan in `campaigns/`:
 
 ```bash
-ns3-campaign plan campaigns/anthocnet-aodv-smoke.toml   # offline: the image and every cell's command
+ns3-campaign plan campaigns/anthocnet-aodv-smoke.toml --offline   # no GitHub: the image and every cell's command
 ```
 
 `ns3-campaign build`, `dispatch`, `status` and `collect` run the plan on
