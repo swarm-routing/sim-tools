@@ -39,15 +39,20 @@ variables switch on the other builds of the table: `AODV_RAISE=1` the control,
 `AODV_MAX=1` the maximum of section 6.1. From a checkout of this repository:
 
 ```bash
-docker run --rm -v "$PWD:/src:ro" $IMAGE bash -c '
-    cd /opt/ns-3 && git apply /src/docs/ns3-rcapa/aodv-reply-seqno-probe.patch &&
-    ns3-build-contrib routing-bench=/src/ns3/routing-bench >/dev/null &&
+IMAGE=ghcr.io/swarm-routing/ns3-dev:latest-optimized@sha256:b031a4366ba7f66b8fbc01d948a498c1c31663e03d1af1ac9a5c0b4e4af59b02
+docker run --rm -v "$PWD:/src:ro" "$IMAGE" bash -c '
+    set -e
+    cd /opt/ns-3
+    git apply /src/docs/ns3-rcapa/aodv-reply-seqno-probe.patch
+    ns3-build-contrib routing-bench=/src/ns3/routing-bench >/dev/null
     for mobility in rwp gaussmarkov; do for seed in 1 2 3; do
         build/contrib/routing-bench/examples/ns3.49-routing-compare \
             --scenario=paper --protocols=aodv --runs=1 --firstRun=$seed \
             --nNodes=50 --time=900 --areaX=1500 --areaY=300 --speed=20 --range=300 --pause=30 \
-            --propagation=nakagami --mobility=$mobility --transport=udp --perf=0 2>&1 >/dev/null
-    done; done | grep AHEAD | sort | uniq -c'
+            --propagation=nakagami --mobility=$mobility --transport=udp --perf=0 2>>/tmp/ahead >/dev/null ||
+            { echo "$mobility seed $seed failed"; tail /tmp/ahead; exit 1; }
+    done; done
+    grep AHEAD /tmp/ahead | sort | uniq -c'
 ```
 
 Add `-e AODV_RAISE=1` or `-e AODV_MAX=1` to `docker run` for the other two.
