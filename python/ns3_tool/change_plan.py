@@ -183,7 +183,9 @@ Finish a campaign with the ns3-campaign version that started it. What a key
 covers can change between versions (#559 took the dependencies out of a
 prebuilt job's key), and `dispatch` and `recover` look for this version's keys
 only: after an upgrade a cell already run under the old key is listed as
-missing and runs again. Runs already in runs.tsv are not affected.
+missing and runs again. Runs already in runs.tsv are not affected. The same
+holds for PyYAML with a caller that has a prebuilt job beside a build one:
+without it that job's key keeps the dependencies, and stderr says so.
 
 A cell naming the retired paper-benchmark.yml or satellite-benchmark.yml is
 translated into the command line those workflows built, flag for flag
@@ -1250,6 +1252,10 @@ def has_prebuilt_job(text):
             for job in jobs
         )
     except ImportError:
+        if text.count(CELL_CALL) > 1:
+            print("PyYAML is not installed: whether the caller has a prebuilt job is not known, "
+                  "so the cell keys can differ from an environment that has it",
+                  file=sys.stderr)  # fmt: skip
         return False
     except (yaml.YAMLError, AttributeError, KeyError, TypeError):
         return False
@@ -1955,7 +1961,10 @@ def cmd_collect(plan, a):
                 file=sys.stderr,
             )
         if a.redispatch:
-            write_log(work, {k: v for k, v in log.items() if k not in {r[0] for r in rejected}})
+            # Read again: a dispatch may have logged runs since, a replacement of
+            # a rejected one included.
+            gone = {(label, rid) for label, rid, _why in rejected}
+            write_log(work, {k: v for k, v in read_log(work).items() if (k, v) not in gone})
             print(
                 f"dropped {len(rejected)} label(s) from {work}/runs.tsv; run dispatch again",
                 file=sys.stderr,

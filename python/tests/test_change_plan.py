@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(HERE, "..", "ns3_tool")
@@ -770,6 +771,20 @@ def _dispatch_both_modes():
         expect("reuse: control/grid: run 101" in err and "modules" in err, "build-stale", err)
 
 
+@case("read_caller: without PyYAML a caller of several jobs is said to be unknown (#566)")
+def _caller_no_yaml():
+    def read(text):
+        cp.gh = FakeGh(caller=text)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            return cp.read_caller("o/r", "benchmark-cell.yml", "main")[2], err.getvalue()
+
+    build_only = "jobs:\n" + BOTH_CALLER[BOTH_CALLER.index("  cell-build:") :]
+    with mock.patch.dict(sys.modules, {"yaml": None}):  # its import fails
+        known, err = read(BOTH_CALLER)
+        expect(not known and "PyYAML is not installed" in err, "both", err)
+        expect(read(build_only) == (False, ""), "one-job", "")  # nothing to tell apart
+
+
 @case("read_caller: a caller's jobs, whatever their comments and indentation (#559)")
 def _caller_jobs():
     def prebuilt(text):
@@ -950,6 +965,34 @@ def _collect_prov():
         dispatch(plan, work, fake, cap=20, arm="quiet")
         sent = [b["inputs"]["label"] for _u, b in fake.dispatched]
         expect(sent == ["vtest/quiet/sat", "vtest/quiet/vanet-s1"], "prov-resent", sent)
+
+
+@case("collect: --redispatch keeps the runs a dispatch logs meanwhile (#566)")
+def _collect_meanwhile():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d)
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "w"))
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\nquiet/sat\t13\n")
+        write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 40\n" + prov(sha=SHA2))
+        write_run(src, "quiet/vanet-s5", "##RUN## 5 anthocnet 41\n" + prov())
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n" + prov(sha=SHA2))
+        # While this collect reads, another one drops sat and a dispatch sends
+        # it again, with a cell nothing had sent.
+        after = {"quiet/vanet-s1": "11", "quiet/vanet-s5": "12", "quiet/sat": "99", "control/grid": "50"}  # fmt: skip
+        real = cp.prov_of
+
+        def meanwhile(text):
+            cp.write_log(work, after)
+            return real(text)
+
+        cp.prov_of = meanwhile
+        try:
+            _code, err = collect(plan, work, src, out, redispatch=True)
+        finally:
+            cp.prov_of = real
+        del after["quiet/vanet-s1"]
+        expect("quiet/sat\trun 13" in err and cp.read_log(work) == after, "meanwhile",
+               (cp.read_log(work), err))  # fmt: skip
 
 
 @case("collect: one dependency set passes and is recorded in state.json (#148)")
