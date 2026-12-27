@@ -248,8 +248,9 @@ overrides none runs as an ordinary protocol:
   global-knowledge bound, not a protocol. `Scheduled`: predicted changes
   (handovers) that way, and each unpredicted failure by a link-state flood the
   harness runs over the links that are up: `Arm::LearnLinkState()` is called at
-  each node when the flood reaches it, and every transmission of it counts in
-  the arm's NRL (120 bytes each).
+  each node when the flood reaches it, never with an older state than the node
+  already has, and every transmission of it counts in the arm's NRL (120 bytes
+  each).
 - **`RunContext::position`**: where a node is, for a protocol that routes on
   positions. A ground station's mobility model answers in local coordinates and
   a satellite's in Earth-centred ones, so `GetPosition()` cannot be used. The
