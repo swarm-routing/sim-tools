@@ -24,13 +24,19 @@ configuration, nNodes and time, and SHARED_MAX lines in all, below the 1 MB the
 API serves. Every sample in it names the image digest it ran on (from
 ##PROV##); one without a digest is not shared.
 
-The fit, per (program, arm, profile): wall_s ~ a + b * (nNodes^k * time), over
+The fit, per (program, arm, profile): the CPU seconds of one simulated second,
+cpu_s/time ~ a + b * nNodes^k (#514), times the simulated time asked for. It
+prices a run's wall time on a campaign runner, where the harness has a core of
+its own (over the committed cells wall_s is cpu_s); wall_s on a shared machine
+also counts the waiting. Where no sample of the image has cpu_s, the older
+curve is kept: wall_s ~ a + b * (nNodes^k * time). `fit` and the `estimate`
+and `limit` lines name the basis, cpu_s/sim_s or wall_s. Either is fitted over
 the samples of one image, never of several: the image with most samples (the
 newest on a tie), chosen again for each configuration below (#467).
 k is a least-squares grid search over 0.50..3.00 when the samples have two
 node counts or more, else 1. a and b are ordinary least squares; one distinct
 x, a < 0 or b <= 0 gives a fit through the origin (a = 0, b = sum wall /
-sum x). The error reported is n and the RMSE in seconds. An arm without
+sum x). The error reported is n and the RMSE, in the basis' unit. An arm without
 samples is unknown: it gets the slowest fitted arm's prediction as a stated
 upper bound, and with no fitted arm at all there is no number.
 
@@ -55,6 +61,9 @@ has no runs/, every .txt under it: a protocol repository's results/cells/,
 whose cells have no manifest (the harness program comes from each block's
 ##ARGS##). It prints the samples as JSON lines, or with --append adds them to
 the store (deduplicated and bounded as `collect` does), so `plan` uses them.
+A stored row it reads again is replaced when the new one names more: a store
+seeded by an older version (before #508: no propagation, pause, ...; before
+#467: no image) gains the keys by seeding again, and needs no fresh start.
 Before #460 a protocol repository's cells reached no fit: the ##PERF## rows
 of bee-anchor-2 (swarm-routing/BeeAdHoc) parse, but `fit` read only JSON
 lines and `seed` only a benchmarks checkout.
@@ -290,36 +299,39 @@ def read_samples(*paths):
 
 
 def append_samples(path, new, limit=None):
-    """Add the samples not yet stored (same kind, id, scenario, arm, seed), then
-    keep the newest `limit` lines (STORE_MAX). Returns how many were added."""
+    """Add the samples not yet stored (same kind, id, scenario, arm, seed), replace
+    a stored one by a fuller reading of it (merge), then keep the newest `limit`
+    lines (STORE_MAX). Returns how many were added."""
     limit = STORE_MAX if limit is None else limit
     old = read_samples(path)
-    seen = {_sample_id(s) for s in old}
-    added = []
-    for s in new:
-        sid = _sample_id(s)
-        if s.get("id") is not None and sid not in seen:
-            seen.add(sid)
-            added.append(s)
-    if not added and len(old) <= limit:
+    kept = merge(old, [s for s in new if s.get("id") is not None])
+    added = len(kept) - len(merge(old))
+    if kept == old and len(old) <= limit:
         return 0
-    kept = (old + added)[-limit:] if limit > 0 else []
+    kept = kept[-limit:] if limit > 0 else []
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         for s in kept:
             f.write(json.dumps(s, sort_keys=True) + "\n")
     os.replace(tmp, path)
-    return len(added)
+    return added
 
 
 def merge(*groups):
-    """The samples of every group, the first of each (_sample_id) kept."""
+    """The samples of every group, one of each (_sample_id): the first, or a
+    later one that names every key the first does and more (#514), in its place."""
     out = {}
     for group in groups:
         for s in group:
-            out.setdefault(_sample_id(s) if s.get("id") is not None else id(s), s)
+            sid = _sample_id(s) if s.get("id") is not None else id(s)
+            if sid not in out or _keys(out[sid]) < _keys(s):
+                out[sid] = s
     return list(out.values())
+
+
+def _keys(s):
+    return {k for k, v in s.items() if v is not None}
 
 
 def thin(samples):
@@ -349,6 +361,8 @@ def share(path, new):
 
 
 # --- the fit ------------------------------------------------------------------
+
+RATE, WALL = "cpu_s/sim_s", "wall_s"  # what a fit is of (#514)
 
 
 def _ols(xs, ys):
@@ -389,6 +403,9 @@ def fit(points):
 
 
 def predict(f, nodes, time):
+    """Seconds of one run of `time` simulated seconds on `nodes` nodes."""
+    if f.get("of") == RATE:
+        return time * predict({**f, "of": None}, nodes, 1)
     return max(0.0, f["a"] + f["b"] * nodes ** f["k"] * time)
 
 
@@ -405,17 +422,20 @@ class Fits(dict):
 
 def image_fit(samples):
     """fit() over the samples of one image, the one with most usable samples
-    (the newest, last recorded, on a tie), with its digest as `image` (#467)."""
+    (the newest, last recorded, on a tie), with its digest as `image` (#467) and
+    `of`: RATE over its samples with cpu_s, WALL when it has none (#514)."""
     by = {}
     for s in samples:
         if s.get("nNodes") and s.get("time") and s.get("wall_s") is not None:
-            pts = by.pop(s.get("image"), [])  # re-inserted: the last key is the newest
-            by[s.get("image")] = [*pts, (s["nNodes"], s["time"], s["wall_s"])]
+            mine = by.pop(s.get("image"), [])  # re-inserted: the last key is the newest
+            by[s.get("image")] = [*mine, s]
     if not by:
         return None
     image = max(reversed(by), key=lambda i: len(by[i]))
-    f = fit(by[image])
-    return f and {**f, "image": image}
+    rates = [(s["nNodes"], 1, s["cpu_s"] / s["time"]) for s in by[image]
+             if s.get("cpu_s") is not None]  # fmt: skip
+    f = fit(rates or [(s["nNodes"], s["time"], s["wall_s"]) for s in by[image]])
+    return f and {**f, "image": image, "of": RATE if rates else WALL}
 
 
 def fits(samples):
@@ -493,6 +513,12 @@ def arm_fit(fitted, program, arm, profile, config=None):
     if f:
         return f, ("extrapolated" if config else "fit")
     return None, None
+
+
+def priced_by(fitted, program, arms, profile, config=None):
+    """What the arms' fits are of: 'cpu_s/sim_s', 'wall_s' or both (#514)."""
+    of = [arm_fit(fitted, program, arm, profile, config)[0] for arm in arms]
+    return ", ".join(sorted({f.get("of", WALL) for f in of if f}))
 
 
 def overhead(samples):
@@ -601,7 +627,7 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
     for arm, r in est["arms"].items():
         if r["basis"] == "fit":
             f = r.get("fit") or fitted[(program, arm, profile)]
-            why = f"fit: n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2f} s"
+            why = f"fit: {f.get('of', WALL)}, n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2g}"
             if r.get("extrapolated"):  # #504
                 why += (
                     f"; extrapolated for {r['extrapolated']} of {r['cells'] - r['reusable']} "
@@ -711,9 +737,10 @@ def job_estimates(rows, samples, cap, profile="optimized"):
         b = basis not in ("fit", "extrapolated")
         bound = bound or b
         secs.append(per * seeds + (over or 0))
-        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if b else ""
+        of = priced_by(fitted, program, arms, profile, rest[0] if rest else None)
+        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if b else f"\t({of})"
         if basis == "extrapolated":
-            why = "\t(extrapolated: no samples of its configuration)"
+            why = f"\t({of}, extrapolated: no samples of its configuration)"
         lines.append(f"estimate\t{label}\t{_mins(secs[-1] / 60, b)} runner-min{why}")
     lines.append(_overhead_line(over, nover))
     total = None if unknown else sum(secs) / 60
@@ -780,9 +807,10 @@ def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized")
         bound = basis not in ("fit", "extrapolated")
         minutes = per * seeds / 60
         est = f"{'<=' if bound else '~'}{minutes:.1f} min"
-        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if bound else ""
+        of = priced_by(fitted, program, arms, profile, config)
+        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if bound else f"\t({of})"
         if basis == "extrapolated":  # #504
-            why = "\t(extrapolated: no samples of its configuration, the arm's curve over all its samples)"
+            why = f"\t({of}, extrapolated: no samples of its configuration, the arm's curve over all its samples)"
         if minutes <= cap:
             lines.append(f"limit\t{label}\t{est}\tok{why}")
             continue
@@ -912,8 +940,8 @@ def main(argv=None):
         samples = merge(read_samples(SEED_TABLE, shared_copy(cache), store_path(cache)))
     for (program, arm, profile), f in sorted(fits(samples).items(), key=str):
         print(
-            f"{program}\t{arm}\t{profile}\tn={f['n']}\ta={f['a']:.4g}\tb={f['b']:.4g}\t"
-            f"k={f['k']:.2f}\trmse={f['rmse']:.3g} s\timage={f['image'] or '-'}"
+            f"{program}\t{arm}\t{profile}\t{f['of']}\tn={f['n']}\ta={f['a']:.4g}\tb={f['b']:.4g}\t"
+            f"k={f['k']:.2f}\trmse={f['rmse']:.3g}\timage={f['image'] or '-'}"
         )
     over, n = overhead(samples)
     print(f"overhead\t{'-' if over is None else f'{over:.1f} s'}\t(median of {n} run(s))")

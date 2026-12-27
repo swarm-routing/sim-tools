@@ -173,7 +173,7 @@ def test_samples():
         with contextlib.redirect_stdout(out):
             cost.main(["fit", path])
         check(
-            "routing-compare\taodv\toptimized\tn=2\t" in out.getvalue()
+            "routing-compare\taodv\toptimized\tcpu_s/sim_s\tn=2\t" in out.getvalue()
             and "overhead\t-\t(median of 0 run(s))" in out.getvalue(),
             f"fit command: each fit and its error ({out.getvalue()!r})",
         )
@@ -303,9 +303,11 @@ def test_step_limit():
     most = int(0.7 * 340 * 60 // per)
     check(
         flagged == ["s8"]
-        and lines[0] == f"limit\ts4\t~{per * 4 / 60:.1f} min\tok"
+        and lines[0] == f"limit\ts4\t~{per * 4 / 60:.1f} min\tok\t(cpu_s/sim_s)"
         and lines[1].startswith(f"limit\ts8\t~{per * 8 / 60:.1f} min\tOVER 238 min (70% of")
-        and lines[1].endswith(f"8 seed(s) in the block, blocks of at most {most} seed(s) fit")
+        and lines[1].endswith(
+            f"8 seed(s) in the block, blocks of at most {most} seed(s) fit\t(cpu_s/sim_s)"
+        )
         and lines[-1] == "limit\t1 of 2 job(s) over 238 min (70% of the 340-min step limit)",
         f"step limit: a block over the margin, the largest that fits ({lines})",
     )
@@ -489,7 +491,69 @@ def test_shared():
     )
 
 
+def test_rate():
+    """#514: the price is CPU seconds per simulated second."""
+    base = {"kind": "perf", "program": "p", "arm": "x", "profile": "optimized", "flows": 10,
+            "nNodes": 50}  # fmt: skip
+    # Two cells of one configuration at 0.1 CPU s per simulated second (within
+    # 2 %); the 300 s one shared its machine, so its wall time is doubled.
+    rows = [{**base, "id": f"{t}", "seed": s, "time": t, "cpu_s": (c := 0.1 * t * e),
+             "wall_s": c * busy}
+            for t, busy in ((300, 2.0), (900, 1.0)) for s, e in enumerate((0.98, 1.0, 1.02))]  # fmt: skip
+    truth = 0.1 * 600
+    fitted = cost.fits(rows)
+    w, basis = cost.arm_wall(fitted, "p", "x", "optimized", 50, 600, {"flows": 10})
+    bare = [{k: v for k, v in s.items() if k != "cpu_s"} for s in rows]
+    wall = cost.arm_wall(cost.fits(bare), "p", "x", "optimized", 50, 600, {"flows": 10})[0]
+    check(
+        basis == "fit" and close(w, truth, 0.1) and abs(wall - truth) > 3 * abs(w - truth)
+        and not close(wall, truth, 0.1),
+        f"rate: 600 s from 300 s and 900 s: {w:.1f} s by CPU, {wall:.1f} s by wall, truth {truth}",
+    )  # fmt: skip
+    job = [("j", "p", ["x"], 50, 600, 1, {"flows": 10})]
+    for samples, of in ((rows, "cpu_s/sim_s"), (bare, "wall_s")):
+        for lines in (
+            cost.step_limit(job, samples, 0.7)[0],
+            cost.job_estimates(job, samples, 1)[0],
+        ):
+            check(lines[0].endswith(f"\t({of})"), f"rate: the line names its basis ({lines[0]})")
+        far = cost.step_limit([(*job[0][:6], {"flows": 3})], samples, 0.7)[0][0]
+        check(f"\t({of}, extrapolated: no samples" in far, f"rate: beside extrapolated ({far})")
+    sizes = [{**base, "id": f"n{n}", "seed": 1, "time": t, "nNodes": n, "wall_s": 9.0,
+              "cpu_s": 2e-4 * n**1.5 * t} for n in (25, 50, 100) for t in (60, 900)]  # fmt: skip
+    w = cost.arm_wall(cost.fits(sizes), "p", "x", "optimized", 200, 300)[0]
+    check(close(w, 2e-4 * 200**1.5 * 300, 0.02), f"rate: a function of nNodes ({w:.1f} s)")
+
+
+def test_refresh():
+    """#514: seeding again gives an old store's rows the keys they lack."""
+    new = cost.cells_samples(SMOKE)
+    since = ("propagation", "pause", "areaX", "areaY", "speed", "range", "mobility", "transport")
+    stale = [{k: v for k, v in s.items() if k not in (*since, "image")} for s in new]
+    arm, prog = new[0]["arm"], new[0]["program"]
+    config = {"propagation": new[0]["propagation"], "pause": new[0]["pause"]}
+
+    def basis(samples):
+        return cost.arm_wall(cost.fits(samples), prog, arm, "optimized", 50, 300, config)[1]
+
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "perf.jsonl")
+        other = {"kind": "overhead", "id": "run:1", "seconds": 5.0}
+        cost.append_samples(path, [*stale, other])
+        check(
+            basis(cost.read_samples(path)) == "extrapolated", "refresh: an old store extrapolates"
+        )
+        n = cost.append_samples(path, new)
+        got = cost.read_samples(path)
+        check(n == 0 and got == [*new, other], f"refresh: rows replaced in place, none added ({n})")
+        check(basis(got) == "fit", "refresh: the seeded configuration is fitted")
+        cost.append_samples(path, stale)
+        check(cost.read_samples(path) == got, "refresh: a poorer reading replaces nothing")
+
+
 if __name__ == "__main__":
+    test_rate()
+    test_refresh()
     test_shared()
     test_fit()
     test_config_fit()
