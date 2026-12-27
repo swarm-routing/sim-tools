@@ -818,6 +818,12 @@ def _caller_jobs():
     empty = re.sub(r"^( +)(image: .*)$", r'\1\2\n\1modules: ""', BOTH_CALLER, count=1, flags=re.M)
     expect(empty != BOTH_CALLER and prebuilt(empty), "empty-modules", empty)
     expect(not prebuilt("jobs: [inputs.key"), "not-yaml", "")
+    # a prebuilt job that never runs leaves its image to the build job (#566)
+    for off in ("false", "${{ false }}", "'false'"):
+        text = BOTH_CALLER.replace("  cell:\n", f"  cell:\n    if: {off}\n")
+        expect(text != BOTH_CALLER and not prebuilt(text), "disabled", text)
+    routed = BOTH_CALLER.replace("  cell:\n", "  cell:\n    if: ${{ !contains(inputs.image, 'ns3-dev') }}\n")  # fmt: skip
+    expect(routed != BOTH_CALLER and prebuilt(routed), "routed", routed)
 
 
 @case("dispatch: an unchanged plan re-dispatched reuses every cell; --dry-run shows it (#155)")

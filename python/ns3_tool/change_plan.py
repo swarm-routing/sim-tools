@@ -1238,14 +1238,16 @@ def parse_caller(text):
 def has_prebuilt_job(text):
     """Whether a job of the caller workflow calls the reusable cell and builds
     nothing: `modules`, `dependencies` and `stage` empty or absent, the cell's
-    own rule. Not known (no PyYAML, not a workflow) is False: the key then keeps
-    every dependency, which can repeat a cell and never reuses a wrong one."""
+    own rule. A job switched off (`if: false`) does not count. Not known (no
+    PyYAML, not a workflow) is False: the key then keeps every dependency,
+    which can repeat a cell and never reuses a wrong one."""
     try:
         import yaml
 
         jobs = yaml.safe_load(text)["jobs"].values()
         return any(
             CELL_CALL in str(job.get("uses", ""))
+            and str(job.get("if", "")).strip("${} ").lower() != "false"
             and not any(
                 (job.get("with") or {}).get(k) for k in ("modules", "dependencies", "stage")
             )
