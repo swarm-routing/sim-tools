@@ -706,6 +706,18 @@ def _dispatch_key():
 
 
 # AntHocNet's shape (#559): a prebuilt job for campaign images, a build job for bases.
+
+
+def no_yaml():
+    """True, said on stdout, when PyYAML is missing: a caller's jobs are then unknown."""
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        print("     (skipped: needs PyYAML)")
+        return True
+    return False
+
+
 BOTH_CALLER = f"""
 jobs:
   cell:
@@ -726,6 +738,8 @@ jobs:
 
 @case("dispatch: a caller with a prebuilt and a build job reuses cells of both (#559)")
 def _dispatch_both_modes():
+    if no_yaml():
+        return
     bumped = BOTH_CALLER.replace(DEP1, "e" * 40)
     base = "ghcr.io/swarm-routing/ns3-dev@sha256:" + "b" * 64
     built = f"anthocnet@{SHA},swarm-core@{DEP1}"
@@ -756,6 +770,9 @@ def _caller_jobs():
         cp.gh = FakeGh(caller=text)
         return cp.read_caller("o/r", "benchmark-cell.yml", "main")[2]
 
+    if no_yaml():  # unknown: every dependency stays in the key
+        expect(not prebuilt(BOTH_CALLER), "no-yaml", "")
+        return
     expect(prebuilt(BOTH_CALLER), "both", "")
     build_only = "jobs:\n" + BOTH_CALLER[BOTH_CALLER.index("  cell-build:") :]
     expect(not prebuilt(build_only), "build-only", "")
@@ -772,6 +789,14 @@ def _caller_jobs():
     expect(wide != BOTH_CALLER and prebuilt(wide), "four-spaces", "")
     quoted = re.sub(r"uses: (\S+)", r'"uses": "\1"  # the cell', BOTH_CALLER)
     expect(prebuilt(quoted), "quoted", "")
+    # quoted build inputs still build; empty ones build nothing, as in the cell
+    keys = re.sub(r"^( +)(modules|dependencies):", r'\1"\2":', build_only, flags=re.M)
+    expect(keys != build_only and not prebuilt(keys), "quoted-inputs", keys)
+    script = summary.replace('echo "uses:', "|\n          uses:").replace('main"', "main")
+    expect(script != summary and not prebuilt(build_only + script), "in-a-script", script)
+    empty = re.sub(r"^( +)(image: .*)$", r'\1\2\n\1modules: ""', BOTH_CALLER, count=1, flags=re.M)
+    expect(empty != BOTH_CALLER and prebuilt(empty), "empty-modules", empty)
+    expect(not prebuilt("jobs: [inputs.key"), "not-yaml", "")
 
 
 @case("dispatch: an unchanged plan re-dispatched reuses every cell; --dry-run shows it (#155)")

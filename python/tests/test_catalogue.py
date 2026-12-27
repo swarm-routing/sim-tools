@@ -225,8 +225,8 @@ def test_preflight_leo():
         found = [ln for ln in out.splitlines() if ln.startswith(f"{level}: ") and msg in ln]
         check(len(found) == 1 and rc == (level == "FAIL"), f"{argv}: {rc} {out}")
     # exactly the satellites that have addresses: no FAIL about them
-    _rc, out, _err = run(sc, "preflight", *base, "--planes", "2", "--sats", "819172")
-    check("have ISL addresses" not in out, out)
+    rc, out, _err = run(sc, "preflight", *base, "--planes", "2", "--sats", "819172")
+    check(rc == 0 and "have ISL addresses" not in out, f"{rc} {out}")
 
 
 def test_results_toml_anchors():
