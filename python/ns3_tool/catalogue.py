@@ -6,8 +6,8 @@
 A family is a directory `scenarios/<family>/` with three TOML files (schema 1;
 the format is `scenarios/README.md`):
 
-- `preset.toml`: the routing-compare preset (`--scenario=<name>`), every value
-  it resolves to with its `kind` and `source`, and the family's cells (named
+- `preset.toml`: the harness program (`program`, routing-compare when left
+  out) and its preset (`--scenario=<name>`), every value it resolves to with its `kind` and `source`, and the family's cells (named
   flag sets on top of it);
 - `preflight.toml`: per cell, the `ns3-scenario-check preflight` knobs and the
   verdict line they must give;
@@ -29,6 +29,9 @@ VALUE_KINDS = ("sourced", "chosen", "assumption", "harness")
 ANCHOR_KINDS = ("literature", "analytic", "regression")
 ENV = "NS3_TOOL_SCENARIOS"
 FILES = ("preset.toml", "preflight.toml", "anchors.toml")
+# The harness programs a family may run on, each with the preflight --harness
+# that judges its cells (sim-tools#415: the satellite programs).
+PROGRAMS = {"routing-compare": "compare", "isl-grid": "isl-grid", "leo-walker": "leo-walker"}
 
 # The preflight knob each preset value is checked against (scenario_check's
 # preflight option -> routing-compare's flag).
@@ -54,6 +57,17 @@ PREFLIGHT_FROM_PRESET = {
     "buildings": "buildings",
     "traceFile": "traceFile",
     "flowsFile": "flowsFile",
+    # The satellite programs' own flags (sim-tools#415), under their names.
+    **{
+        flag: flag
+        for flag in (
+            *("rows", "cols", "torus", "islDelayMs", "islRate", "breakLink", "breakAt"),
+            *("corridorLoad", "corridorLoadAt", "removeLinks"),
+            *("planes", "sats", "phasing", "altitude", "inclination", "minElevation"),
+            *("clock", "clockOffset", "islDown", "massFailAt", "massFailFrac"),
+            *("sagin", "haps", "hapsAltitude", "hapsRing"),
+        )
+    },
 }
 # Flags whose value is a fixture: a path relative to the family's directory,
 # made absolute (with_fixtures) wherever a cell is run or preflighted.
@@ -107,8 +121,16 @@ def load(base, family):
     return {f.removesuffix(".toml"): read_toml(os.path.join(base, family, f)) for f in FILES}
 
 
+def program(preset):
+    """The harness program PRESET's cells run on (default routing-compare)."""
+    name = preset.get("program", "routing-compare")
+    if name not in PROGRAMS:
+        raise CatalogueError(f"program = {name!r} is not one of {', '.join(PROGRAMS)}")
+    return name
+
+
 def resolve(preset, flags):
-    """The values routing-compare runs with for FLAGS on top of PRESET:
+    """The values the family's program runs with for FLAGS on top of PRESET:
     `scenario` must name the preset, `area` sets areaX and areaY (the
     harness's shorthand), any other flag replaces that value."""
     values = {k: v["value"] for k, v in preset["values"].items()}
