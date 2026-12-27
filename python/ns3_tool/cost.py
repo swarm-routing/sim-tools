@@ -212,9 +212,12 @@ def samples_of_text(text, profile="optimized", program=None, source=None):
 
 
 def overhead_sample(run_id, seconds, text):
-    """One run's overhead: its duration minus its ##PERF## wall times (None if < 0)."""
-    walls = sum(r["wall_s"] or 0 for r in bench_parse.parse_perf(text) if r["arm"] != "all")
-    over = seconds - walls
+    """One run's overhead: its duration minus its ##PERF## wall times. None if
+    < 0, or without a wall time for every arm: the simulation would count too."""
+    walls = [r["wall_s"] for r in bench_parse.parse_perf(text) if r["arm"] != "all"]
+    if not walls or None in walls:
+        return None
+    over = seconds - sum(walls)
     if over < 0:
         return None
     image = re.search(r"^##PROV## .*\bimage=(\S+)", text, re.M)

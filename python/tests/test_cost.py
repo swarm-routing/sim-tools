@@ -155,6 +155,12 @@ def test_samples():
     o = cost.overhead_sample(7, 600, CELL)
     check(o["seconds"] == round(600 - 5.0, 3), f"overhead: duration minus ##PERF## walls ({o})")
     check(cost.overhead_sample(7, 1, CELL) is None, "overhead: never negative")
+    for why, bad in (
+        ("a row without its wall time", CELL + "##PERF## paper x 1 2.0 - 10 -\n"),
+        ("no ##PERF## row at all", "##CONFIG## scenario=paper nNodes=50 time=300\n"),
+        ("only the per-process form", "##PERF## paper all 1 2.0 2.0 10 -\n"),
+    ):
+        check(cost.overhead_sample(7, 600, bad) is None, f"overhead: unknown with {why}")
 
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "perf.jsonl")

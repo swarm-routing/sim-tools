@@ -867,6 +867,9 @@ def shared_samples():
         url = f"repos/swarm-routing/sim-tools/contents/{cost.SHARED_FILE}"
         try:
             body = base64.b64decode(gh(url, "--jq", ".content"))
+            rows = [json.loads(line) for line in body.splitlines()]
+            if not rows or not all(isinstance(r, dict) for r in rows):
+                raise ValueError("no samples in GitHub's answer")  # keep the last copy
             os.makedirs(CACHE, exist_ok=True)
             with open(copy + ".tmp", "wb") as f:
                 f.write(body)
@@ -933,7 +936,7 @@ def run_seconds(rid, repo=None):
         r = json.loads(gh(f"repos/{repo or REPO}/actions/runs/{rid}"))
         start = datetime.datetime.fromisoformat(r["run_started_at"])
         end = datetime.datetime.fromisoformat(r["updated_at"])
-    except (RuntimeError, KeyError, TypeError, ValueError):
+    except (RuntimeError, OSError, KeyError, TypeError, ValueError):  # OSError: no gh
         return None
     return (end - start).total_seconds()
 

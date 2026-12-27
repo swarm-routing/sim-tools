@@ -1561,6 +1561,16 @@ def test_shared_store():
             err, again = limits(refused, d)
             check(again == lines and "using its last copy" in err,
                   f"shared store: GitHub gone, the cached copy ({err})")  # fmt: skip
+            for bad in (
+                "",
+                base64.b64encode(body[:-9]).decode(),
+                base64.b64encode(b"[1]\n").decode(),
+            ):
+                err, again = limits(lambda *_a, _b=bad, **_kw: _b, d)
+                check(again == lines and "using its last copy" in err,
+                      f"shared store: an unusable answer keeps the cached copy ({bad[:9]!r}: {err})")  # fmt: skip
+            cp.gh = lambda *_a, **_kw: open(os.path.join(d, "no", "gh"))  # gh not installed
+            check(cp.run_seconds(7) is None, "a run's duration without gh is unknown, not an error")
             cp.OFFLINE = True
             check(limits(served, d)[1] == lines and len(asked) == 1, "shared store: --offline")
     finally:
