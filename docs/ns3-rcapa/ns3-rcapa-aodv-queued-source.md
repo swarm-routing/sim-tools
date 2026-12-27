@@ -51,7 +51,7 @@ docker run --rm -v "$PWD/docs/ns3-rcapa:/repro:ro" ghcr.io/swarm-routing/ns3-dev
 
   (ns-3.42's control times differ by 0.01 s.) DSDV with TCP rewrites the source
   as well, then aborts on NS3-003.
-- Minimal program: [`aodv-queued-source.cc`](aodv-queued-source.cc)
+- Minimal program: [`aodv-queued-source.cc`](aodv-queued-source.cc), as run: [at `fb95433`](https://github.com/swarm-routing/sim-tools/blob/fb954333061c97818af32fde70f458ae508b6967/docs/ns3-rcapa/aodv-queued-source.cc)
 
 ## Root cause: five whys
 
