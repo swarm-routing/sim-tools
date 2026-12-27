@@ -27,6 +27,7 @@ format.
 | [`ns3-rcapa-aodv-queued-source.md`](ns3-rcapa-aodv-queued-source.md) | NS3-009: AODV and DSDV rewrite a queued packet's source address when its route is found | [swarm-routing/sim-tools#570](https://github.com/swarm-routing/sim-tools/issues/570) |
 | [`ns3-rcapa-aodv-reply-seqno.md`](ns3-rcapa-aodv-reply-seqno.md) | NS3-010: AODV's destination raises its sequence number only for a request exactly one ahead (not a bug) | [swarm-routing/sim-tools#576](https://github.com/swarm-routing/sim-tools/issues/576) |
 | [`ns3-rcapa-aodv-stale-route.md`](ns3-rcapa-aodv-stale-route.md) | NS3-011: AODV does not raise a lost destination's sequence number when a route breaks | [swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577) |
+| [`ns3-rcapa-aodv-bound-queue.md`](ns3-rcapa-aodv-bound-queue.md) | NS3-012: AODV stops sending its queue at the first packet bound to another interface | [swarm-routing/sim-tools#585](https://github.com/swarm-routing/sim-tools/issues/585) |
 | [`ns3-rcapa-upstream-report-tracking.md`](ns3-rcapa-upstream-report-tracking.md) | PROC-001 (process, ours): upstream reports have no owner after filing | [swarm-routing/ns3-tools#247](https://github.com/swarm-routing/ns3-tools/issues/247) |
 
 ## What an RCAPA answers

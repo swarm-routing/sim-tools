@@ -23,6 +23,7 @@
 // Stock ns-3 only (core, network, internet, applications, wifi, mobility,
 // propagation, aodv):
 //   cp aodv-stale-route.cc <ns-3>/scratch/
+//   cd <ns-3>
 //   ./ns3 build scratch/aodv-stale-route
 //   ./ns3 run scratch/aodv-stale-route
 
