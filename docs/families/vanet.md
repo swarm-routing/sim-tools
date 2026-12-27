@@ -68,8 +68,7 @@ The two cells have different jobs:
 - the streets are the block edges, border streets included;
 - each vehicle starts at a uniform point of the street network;
 - at each intersection a vehicle goes straight with probability 0.5 and
-  turns left or right with 0.25 each, the probabilities of
-  [Camp, Boleng & Davies 2002](https://doi.org/10.1002/wcm.72);
+  turns left or right with 0.25 each, the paper's probabilities;
 - each leg is driven at a speed drawn U(10, 20) m/s;
 - vehicles never pause.
 
@@ -89,7 +88,7 @@ The buildings are the blocks, inset by half the street width.
 
 | value | kind | source, in short |
 |---|---|---|
-| Manhattan, turns 0.5 / 0.25 / 0.25 | sourced | Bai, Sadagopan & Helmy 2003; Camp, Boleng & Davies 2002 |
+| Manhattan, turns 0.5 / 0.25 / 0.25 | sourced | Bai, Sadagopan & Helmy 2003 |
 | field 800 × 800 m | chosen | Shrunk from Bai & Helmy's 1000 × 1000 m. That field needs about 145 vehicles to clear 2·ln(n) under the urban channel; this one needs 95–100. |
 | 4 × 4 blocks of 200 m, 20 m streets | **assumption** | Neither source fixes a block length. A block stays shorter than the line-of-sight reach. |
 | 100 / 40 vehicles | chosen | For density: see the two degrees above. |
