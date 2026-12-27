@@ -300,7 +300,8 @@ public:
     /// How this arm learns that a link changed (leo-walker, sim-tools#5).
     virtual LinkKnowledge Links() const { return LinkKnowledge::Signalled; }
     /// LinkKnowledge::Scheduled only: a flood has just told `node` that the
-    /// link on `channel` went down (or came back).
+    /// link on `channel` went down (or came back). Per node and channel the
+    /// calls come in the order of the changes; one overtaken is not made.
     virtual void LearnLinkState(RunContext& /*run*/, Ptr<Node> /*node*/, Ptr<Channel> /*channel*/,
                                 bool /*down*/) {}
 
