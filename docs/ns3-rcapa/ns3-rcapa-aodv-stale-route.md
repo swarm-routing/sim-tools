@@ -36,11 +36,12 @@ hoc Wi-Fi nodes with a fixed loss per pair.
 
 ```bash
 cp docs/ns3-rcapa/aodv-stale-route.cc <ns-3>/scratch/
+cd <ns-3>
 ./ns3 build scratch/aodv-stale-route
 ./ns3 run --no-build "aodv-stale-route --lose=1"   # --lose=0: the RERR is received
 ```
 
-- Image: `ghcr.io/swarm-routing/ns3-dev:latest-optimized@sha256:b031a4366ba7f66b8fbc01d948a498c1c31663e03d1af1ac9a5c0b4e4af59b02` (ns-3.49); `master` built inside `ns3-dev:latest-debug`
+- Image: `ghcr.io/swarm-routing/ns3-dev:latest-optimized@sha256:b031a4366ba7f66b8fbc01d948a498c1c31663e03d1af1ac9a5c0b4e4af59b02` (ns-3.49); `master` built inside `ghcr.io/swarm-routing/ns3-dev:latest-debug@sha256:2423cff2a6314e8ef84cd11aa44fee1214b6bd0e014d964110ff076577f1f468`
 - Seed / RngRun: the defaults
 - Expected: C finds no route to D
 - Actual: C via E, E via A, A via B, B via C, a closed loop

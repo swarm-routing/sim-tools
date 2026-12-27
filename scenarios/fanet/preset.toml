@@ -68,7 +68,7 @@ source = "4 x 64-byte packets/s per flow, the AntHocNet thesis's rate (Ducatelle
 [values.mobility]
 value = "gaussmarkov"
 kind = "sourced"
-source = "the standard FANET entity model: Gauss-Markov in a 3-D box in ns-3 (Makkar, Singh & Singh 2018), in 2-D (Yang et al. 2024); Biomo et al. 2015 find (enhanced) Gauss-Markov best suited to UAV networks"
+source = "the standard FANET entity model: Gauss-Markov in a 3-D box in ns-3 (Makkar, Singh & Singh 2018), in 2-D (Yang et al. 2024); Biomo et al. 2015 find the enhanced Gauss-Markov model, a variant not used here, best suited to UAV networks"
 
 [values.propagation]
 value = "range"

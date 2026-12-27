@@ -1,0 +1,56 @@
+diff --git a/src/aodv/model/aodv-routing-protocol.cc b/src/aodv/model/aodv-routing-protocol.cc
+index 1452718..1d408f4 100644
+--- a/src/aodv/model/aodv-routing-protocol.cc
++++ b/src/aodv/model/aodv-routing-protocol.cc
+@@ -16,6 +16,9 @@
+ 
+ #include "aodv-routing-protocol.h"
+ 
++#include <cstdlib>
++#include <iostream>
++
+ #include "ns3/adhoc-wifi-mac.h"
+ #include "ns3/boolean.h"
+ #include "ns3/iana-internet-protocol-numbers.h"
+@@ -1588,6 +1591,16 @@ RoutingProtocol::SendReply(const RreqHeader& rreqHeader, const RoutingTableEntry
+      * RREQ packet is equal to that incremented value. Otherwise, the destination does not change
+      * its sequence number before generating the  RREP message.
+      */
++    if (!rreqHeader.GetUnknownSeqno())
++    {
++        const auto ahead = static_cast<int32_t>(rreqHeader.GetDstSeqno() - m_seqNo);
++        std::cerr << "AHEAD " << ahead << "\n";
++        static const bool useMax = std::getenv("AODV_MAX"); // RFC 3561, section 6.1
++        if (useMax && ahead > 1)
++        {
++            m_seqNo = rreqHeader.GetDstSeqno();
++        }
++    }
+     if (!rreqHeader.GetUnknownSeqno() && (rreqHeader.GetDstSeqno() == m_seqNo + 1))
+     {
+         m_seqNo++;
+diff --git a/src/aodv/model/aodv-rtable.cc b/src/aodv/model/aodv-rtable.cc
+index ac27945..8d2680b 100644
+--- a/src/aodv/model/aodv-rtable.cc
++++ b/src/aodv/model/aodv-rtable.cc
+@@ -16,6 +16,8 @@
+ 
+ #include "aodv-rtable.h"
+ 
++#include <cstdlib>
++
+ #include "ns3/log.h"
+ #include "ns3/simulator.h"
+ 
+@@ -163,6 +165,11 @@ RoutingTableEntry::Invalidate(Time badLinkLifetime)
+     m_flag = INVALID;
+     m_reqCount = 0;
+     m_lifeTime = badLinkLifetime + Simulator::Now();
++    static const bool raise = std::getenv("AODV_RAISE"); // the control
++    if (raise && m_validSeqNo)
++    {
++        m_seqNo++;
++    }
+ }
+ 
+ void

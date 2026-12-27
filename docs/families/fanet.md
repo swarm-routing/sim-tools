@@ -66,7 +66,7 @@ The two cells have different jobs:
 
 | value | kind | source, in short |
 |---|---|---|
-| Gauss-Markov, 3-D | sourced | The standard FANET entity model. Makkar, Singh & Singh (2018) use it in a 3-D box in ns-3. [Yang et al. 2024](https://doi.org/10.1038/s41598-024-64454-1) use it in 2-D. [Biomo et al. 2015](https://doi.org/10.3390/aerospace2030392) find (enhanced) Gauss-Markov the model best suited to UAV networks. |
+| Gauss-Markov, 3-D | sourced | The standard FANET entity model. Makkar, Singh & Singh (2018) use it in a 3-D box in ns-3. [Yang et al. 2024](https://doi.org/10.1038/s41598-024-64454-1) use it in 2-D. [Biomo et al. 2015](https://doi.org/10.3390/aerospace2030392) find the enhanced Gauss-Markov model, a variant this family does not use, best suited to UAV networks. |
 | 30 nodes, 1000 × 1000 × 300 m | chosen | Inside the AntHocNet #298 envelope (20–40 UAVs, about 1000 × 1000 × 300 m). Published fields bracket it. |
 | range 350 m / 250 m | chosen | For density: see the two degrees above. Published ranges run from 200 m to 1000 m, and air-to-air links are line of sight. |
 | speed U(10, 30) m/s | chosen | The #298 envelope. The 10 m/s floor (`--speedMin`) keeps the swarm from idling near hover. |

@@ -69,7 +69,7 @@ source = "Bai, Sadagopan & Helmy 2003: 4 packets/s of 64 bytes (also the AntHocN
 [values.mobility]
 value = "manhattan"
 kind = "sourced"
-source = "the Manhattan model of Bai, Sadagopan & Helmy 2003, with the turn probabilities 0.5 straight / 0.25 left / 0.25 right of Camp, Boleng & Davies 2002 (https://doi.org/10.1002/wcm.72); built in the harness from one pinned RNG stream, not imported as a BonnMotion trace"
+source = "the Manhattan model of Bai, Sadagopan & Helmy 2003 (https://doi.org/10.1109/infcom.2003.1208920), with its turn probabilities 0.5 straight / 0.25 left / 0.25 right; built in the harness from one pinned RNG stream, not imported as a BonnMotion trace"
 
 [values.propagation]
 value = "urban"
