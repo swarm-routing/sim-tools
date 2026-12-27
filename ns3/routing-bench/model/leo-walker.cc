@@ -590,7 +590,13 @@ void LocalDeliver(const Ipv4Header& ip, Ptr<const Packet> p, uint32_t) {
     if (it == g_dstAddrToFlow.end() || ip.GetProtocol() != 17) return;  // UDP only (not ICMP)
     Ptr<Packet> c = p->Copy();
     UdpHeader udp;
+    if (Node::ChecksumEnabled()) {
+        udp.EnableChecksums();
+        udp.InitializeChecksum(ip.GetSource(), ip.GetDestination(), ip.GetProtocol());
+    }
     if (!c->RemoveHeader(udp) || udp.GetDestinationPort() != kSatDataPort) return;
+    // UDP drops it, as it does one whose source was rewritten (NS3-009).
+    if (!udp.IsChecksumOk()) return;
     SeqTsHeader ts;
     if (c->GetSize() < ts.GetSerializedSize()) return;
     c->RemoveHeader(ts);

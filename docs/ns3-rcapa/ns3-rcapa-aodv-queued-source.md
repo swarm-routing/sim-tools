@@ -51,7 +51,7 @@ docker run --rm -v "$PWD/docs/ns3-rcapa:/repro:ro" ghcr.io/swarm-routing/ns3-dev
 
   (ns-3.42's control times differ by 0.01 s.) DSDV with TCP rewrites the source
   as well, then aborts on NS3-003.
-- Minimal program: [`aodv-queued-source.cc`](aodv-queued-source.cc)
+- Minimal program: [`aodv-queued-source.cc`](aodv-queued-source.cc), as run: [at `fb95433`](https://github.com/swarm-routing/sim-tools/blob/fb954333061c97818af32fde70f458ae508b6967/docs/ns3-rcapa/aodv-queued-source.cc)
 
 ## Root cause: five whys
 
@@ -149,7 +149,7 @@ classDiagram
 
 | Action | Where | Status |
 |--------|-------|--------|
-| `isl-grid` and `leo-walker` report to FlowMonitor each delivery it skipped because only the source differs from the tagged one, so every column of the row covers the packets the application received. The arm itself stays stock; a run without such a packet is unchanged | `CountRewrittenSources()`, `ns3/routing-bench/model/satellite-common.cc` (swarm-routing/sim-tools#534) | done |
+| `isl-grid` and `leo-walker` report to FlowMonitor each delivery it skipped because only the source differs from the tagged one, so every column of the row covers the packets the application received. The arm itself stays stock; a run without such a packet is unchanged, and with `ChecksumEnabled` on none is counted, because UDP and TCP drop it; `leo-walker`'s `# account` books leave it out then, too | `CountRewrittenSources()`, `ns3/routing-bench/model/satellite-common.cc`; `LocalDeliver()`, `ns3/routing-bench/model/leo-walker.cc` (swarm-routing/sim-tools#573, swarm-routing/sim-tools#579; found in swarm-routing/sim-tools#534) | done |
 
 ## Preventive actions
 
