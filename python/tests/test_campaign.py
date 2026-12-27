@@ -16,6 +16,7 @@ Run: python3 test_campaign.py     (no pytest dependency; exits non-zero on the
                                    first failure)
 """
 
+import base64
 import contextlib
 import copy
 import datetime
@@ -53,6 +54,7 @@ def _load(name):
 
 cp = _load("campaign")
 cp.POLL = 0
+cp.SHARED = []  # never the committed shared store; test_shared_store covers it
 cp.CACHE = tempfile.mkdtemp(prefix="ns3-campaign-cache-")  # never the user's ~/.cache
 REAL_IMAGE_GONE = cp.image_gone
 cp.image_gone = lambda image: False  # no registry here; test_image_gone covers it
@@ -1518,6 +1520,56 @@ def test_cost():
             os.environ["NS3_CAMPAIGN_PERF"] = old_env
 
 
+def test_shared_store():
+    """#467: an empty ~/.cache, and plan's limit line from the shared store."""
+    old, old_env = os.getcwd(), os.environ.pop("NS3_CAMPAIGN_PERF", None)
+    old_cache, old_gh = cp.CACHE, cp.gh
+    os.chdir(os.path.join(HERE, "..", ".."))
+    plan_path = "campaigns/anthocnet-aodv-smoke.toml"
+    args = cp.parameters(cp.load_plan(plan_path)["cells"]["grid-rwp"]["args"])
+    rows = [
+        {"kind": "perf", "id": f"{arm}{seed}", "arm": arm, "program": "routing-compare",
+         "profile": "optimized", "image": BASE, "nNodes": args["nNodes"], "time": args["time"],
+         "seed": seed, "wall_s": 3.0}
+        for arm in ("anthocnet", "aodv") for seed in range(3)
+    ]  # fmt: skip
+    body = "".join(json.dumps(r) + "\n" for r in rows).encode()
+    asked = []
+
+    def served(*a, **_kw):
+        asked.append(a)
+        return base64.encodebytes(body).decode()
+
+    def refused(*_a, **_kw):
+        raise RuntimeError("HTTP 404")
+
+    def limits(gh, d):
+        cp.gh, cp.SHARED, cp.CACHE = gh, None, os.path.join(d, "cache")
+        err = run(["plan", plan_path, "--work", os.path.join(d, "none")])[2]
+        return err, [ln for ln in err.splitlines() if ln.startswith("limit\tgrid-rwp")]
+
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            err, lines = limits(refused, d)
+            check(not lines and "using the local store only: HTTP 404" in err,
+                  f"shared store: unreachable and no copy, said and not fatal ({err})")  # fmt: skip
+            err, lines = limits(served, d)
+            check(lines and "~2.0 min\tok" in lines[0] and "not read" not in err,
+                  f"shared store: an empty cache has a limit line ({err})")  # fmt: skip
+            check(asked == [("repos/swarm-routing/sim-tools/contents/campaigns/perf-samples.jsonl",
+                             "--jq", ".content")], f"shared store: read once ({asked})")  # fmt: skip
+            err, again = limits(refused, d)
+            check(again == lines and "using its last copy" in err,
+                  f"shared store: GitHub gone, the cached copy ({err})")  # fmt: skip
+            cp.OFFLINE = True
+            check(limits(served, d)[1] == lines and len(asked) == 1, "shared store: --offline")
+    finally:
+        cp.gh, cp.SHARED, cp.CACHE, cp.OFFLINE = old_gh, [], old_cache, False
+        os.chdir(old)
+        if old_env is not None:
+            os.environ["NS3_CAMPAIGN_PERF"] = old_env
+
+
 def test_step_limit():
     """#460: plan's limit lines, the margin (flag, plan key), dispatch's refusal."""
     root = os.path.join(HERE, "..", "..")
@@ -1651,5 +1703,6 @@ if __name__ == "__main__":
         test_reuse()
         test_image_gone()
         test_cost()
-        test_step_limit()
+        test_shared_store()
+    test_step_limit()
     print("test_campaign: all ok")

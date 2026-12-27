@@ -31,6 +31,7 @@ import io
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 
@@ -440,7 +441,56 @@ def test_config_fit():
     check(lines == alone, "smoke: the anchor cells do not move its price")
 
 
+def test_shared():
+    """#467: the image of each sample, one image per fit, the bounded shared file."""
+    one, two = ("sha256:" + c * 64 for c in "12")
+    text = (
+        "##CONFIG## scenario=paper nNodes=50 time=300\n"
+        "##PERF## paper x 1 2.0 2.0 10 -\n"
+        f"##PROV## commit=c run_id=7 image=ghcr.io/o/i:tag@{one} key=k\n"
+    )
+    s = cost.samples_of_text(text)
+    over = cost.overhead_sample(7, 60, text)
+    check(len(s) == 1 and s[0]["image"] == one and over["image"] == one,
+          f"samples and overhead name their image digest ({s}, {over})")  # fmt: skip
+    bare = cost.samples_of_text(text.replace("@" + one, ""))
+    check(bare[0]["image"] is None, "an image named by tag only has no digest")
+
+    def rows(image, n, wall, time=300):
+        return [{"kind": "perf", "id": f"{image}-{time}-{i}", "arm": "x", "program": "p",
+                 "profile": "optimized", "image": image, "nNodes": 50, "time": time,
+                 "seed": i, "wall_s": wall} for i in range(n)]  # fmt: skip
+
+    def wall(samples):
+        return cost.arm_wall(cost.fits(samples), "p", "x", "optimized", 50, 300)[0]
+
+    check(wall(rows(one, 3, 10.0) + rows(two, 4, 30.0)) == 30.0, "fit: the image with most samples")
+    check(wall(rows(two, 3, 30.0) + rows(one, 3, 10.0)) == 10.0, "fit: the newest on a tie")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "shared.jsonl")
+        check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
+        check([x["seed"] for x in cost.read_samples(path)] == [4, 5, 6, 7, 8], "share: the newest")
+        check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0), "share: again, nothing new")
+        many = [r for t in range(1, cost.SHARED_MAX) for r in rows(two, 2, 1.0, t)]
+        total, _new = cost.share(path, many)
+        check(total == cost.SHARED_MAX and os.path.getsize(path) < 1e6,
+              f"share: bounded ({total} lines, {os.path.getsize(path)} bytes)")  # fmt: skip
+    committed = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "..", cost.SHARED_FILE
+    )
+    kept = cost.read_samples(committed)
+    check(
+        kept
+        and all(re.fullmatch("sha256:[0-9a-f]{64}", x["image"]) for x in kept)
+        and cost.thin(kept) == kept
+        and len({cost._sample_id(x) for x in kept}) == len(kept)
+        and os.path.getsize(committed) < 1_000_000,
+        f"{cost.SHARED_FILE}: bounded, no duplicate, every sample with its image ({len(kept)})",
+    )
+
+
 if __name__ == "__main__":
+    test_shared()
     test_fit()
     test_config_fit()
     test_estimate()

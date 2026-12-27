@@ -50,6 +50,8 @@ def _load(name):
 
 cp = _load("change_plan")
 sys.path.insert(0, PKG)  # change_plan imports campaign.py (cell_key) when it needs it
+cp.campaign_module().SHARED = []  # neither the committed shared store
+cp.campaign_module().CACHE = tempfile.mkdtemp(prefix="ns3-change-plan-cache-")  # nor ~/.cache
 cp.POLL = 0
 cp.time.sleep = lambda _s: None
 # The registry, for `plan`'s ns-3 column (#89): image -> ns-3 release, offline.
@@ -722,6 +724,19 @@ def _dispatch_reuse():
         # collect reads a reused cell's benchmark-cell-<key> artifact like any other
         code, cerr = collect(plan, os.path.join(d, "again"), None, os.path.join(d, "out"))
         expect(code == 0 and "wrote 5 file(s), skipped 0" in cerr, "reuse-collect", cerr)
+        # without ##PERF## rows no cost sample, with them one per row (#467)
+        expect("recorded" not in cerr, "reuse-no-samples", cerr)
+        fake.cells = {
+            rid: (name, "##PERF## s x 1 2 2 10 -\n" + text)
+            for rid, (name, text) in fake.cells.items()
+        }
+        log_file(os.path.join(d, "perf"), "".join(f"{k}\t{v}\n" for k, v in log.items()))
+        _code, cerr = collect(plan, os.path.join(d, "perf"), None, os.path.join(d, "out2"))
+        got = cp.campaign_module().cost.read_samples(
+            os.path.join(cp.campaign_module().CACHE, "perf.jsonl")
+        )
+        expect("recorded 7 cost sample(s)" in cerr and {s["arm"] for s in got} == {"x"},
+               "collect-samples", (cerr, got))  # fmt: skip
         # one job's flags changed: a new key, so only that job runs
         moved = plan_of(d, arms={"control": "", "quiet": "--Quiet=false"})
         with (
