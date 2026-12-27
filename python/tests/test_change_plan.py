@@ -1685,6 +1685,19 @@ def _gh_fails():
     expect(raised, "gh-fails", "no RuntimeError")
 
 
+@case("--dispatcher rest, change_plan.py run directly: campaign.py's calls use it too (#575)")
+def _dispatcher_shared():
+    before = cp.DISPATCHER
+    try:
+        for name in ("rest", "gh"):
+            cp.set_dispatcher(name)
+            got = cp.campaign_module().change_plan.DISPATCHER
+            expect(got == name, "dispatcher-shared", got)
+    finally:
+        cp.set_dispatcher(before)
+        cp.campaign_module()
+
+
 def plan_out(plan, offline=False):
     """(exit code, stdout, stderr) of cmd_plan."""
     code = 0

@@ -1234,6 +1234,7 @@ def campaign_module():
         from . import campaign
     except ImportError:
         import campaign
+    campaign.change_plan.DISPATCHER = DISPATCHER  # run directly, this file is another module
     return campaign
 
 

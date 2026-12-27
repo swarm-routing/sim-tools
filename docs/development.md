@@ -121,8 +121,9 @@ the standard library, authenticated by `GH_TOKEN`, else `GITHUB_TOKEN`
 samples, `plan` also prints the estimated runner-minutes and elapsed time per
 arm and in total, and `dispatch --budget-minutes N` refuses a larger estimate
 (`--yes-over-budget` to override; #95). A change-test plan takes the same
-`budget_minutes` key and flags, but its `collect` records no samples: seed the
-store with `cost.py seed DIR --append` first (#543). Profiling one cell (perf, heaptrack,
+`budget_minutes` key and flags (#543), and its `collect` records the samples of
+the cells it accepts; `cost.py seed DIR --append` adds those of results already
+on disk. Profiling one cell (perf, heaptrack,
 massif) is [profiling.md](profiling.md).
 
 ## Docker and dev containers

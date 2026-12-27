@@ -34,6 +34,8 @@ import random
 import re
 import sys
 import tempfile
+import threading
+import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(TESTS), "ns3_tool"))
@@ -497,10 +499,17 @@ def test_shared():
                 {"time": "x"},
                 {"wall_s": "1"},
                 {"cpu_s": [1]},
+                {"program": []},
+                {"profile": {}},
+                {"image": [1]},
+                {"cpu_s": float("nan")},
+                {"wall_s": float("inf")},
+                {"time": 10**400},
                 {"arm": None},
             ):
                 f.write(json.dumps({**rows(one, 1, 1.0)[0], **bad}) + "\n")
-            f.write(json.dumps({"kind": "overhead", "id": "run:1"}) + "\n")
+            for bad in ({}, {"seconds": float("nan")}, {"seconds": 1, "image": [1]}):
+                f.write(json.dumps({"kind": "overhead", "id": "run:1", **bad}) + "\n")
         check(cost.read_samples(path) == [], "read: a row the estimate cannot use is skipped")
         os.remove(path)
         check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
@@ -535,6 +544,39 @@ def test_bases():
     for order in (todo, todo[::-1]):
         line = cost.report(cost.estimate(order, ["x"], fitted, None, 1, "p"), 1, fitted, "p")[0]
         check("fit: cpu_s/sim_s, wall_s" in line, f"estimate: every basis named ({line})")
+    est = cost.estimate([("a", 50, 300, 1, True, {})], ["x", "new"], fitted, None, 1, "p")
+    line = cost.report(est, 1, fitted, "p")[1]
+    check("1 reusable\t~0.0" in line and "nothing to run" in line,
+          f"estimate: an arm without samples, its jobs all reusable ({line})")  # fmt: skip
+
+
+def test_appends():
+    """Collects at once: each keeps the others' samples."""
+    with tempfile.TemporaryDirectory() as d:
+        path, real = os.path.join(d, "perf.jsonl"), cost.read_samples
+
+        def slow(*paths):  # without a lock, all would read the same old file
+            got = real(*paths)
+            time.sleep(0.2)
+            return got
+
+        cost.read_samples = slow
+        try:
+            threads = [
+                threading.Thread(
+                    target=cost.append_samples,
+                    args=(path, [{"kind": "overhead", "id": f"run:{i}", "seconds": 1}]),
+                )
+                for i in range(3)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            cost.read_samples = real
+        ids = sorted(s["id"] for s in real(path))
+        check(ids == ["run:0", "run:1", "run:2"], f"append: nothing lost to another ({ids})")
 
 
 def test_rate():
@@ -599,6 +641,7 @@ def test_refresh():
 
 if __name__ == "__main__":
     test_bases()
+    test_appends()
     test_rate()
     test_refresh()
     test_shared()

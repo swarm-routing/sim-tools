@@ -96,6 +96,11 @@ import re
 import statistics
 import sys
 
+try:
+    import fcntl
+except ImportError:  # not a POSIX system: the store is not locked
+    fcntl = None
+
 try:  # as the ns3_tool package, or as a script beside its siblings
     from . import bench_parse
 except ImportError:
@@ -303,13 +308,17 @@ def read_samples(*paths):
 
 
 def usable(s):
-    """Whether an estimate can read `s`: its numbers are numbers (or absent), a
-    perf sample names its arm and an overhead sample has its seconds."""
+    """Whether an estimate can read `s`: its numbers are finite numbers and its
+    names strings (or absent), a perf sample names its arm and an overhead
+    sample has its seconds."""
     if not isinstance(s, dict):
         return False
 
     def number(v):
-        return isinstance(v, (int, float)) and not isinstance(v, bool)
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15
+
+    if not all(isinstance(s.get(k), (str, type(None))) for k in ("program", "profile", "image")):
+        return False
 
     if s.get("kind") == "overhead":
         return number(s.get("seconds"))
@@ -321,14 +330,20 @@ def append_samples(path, new, limit=None):
     """Add the samples not yet stored (same kind, id, scenario, arm, seed), replace
     a stored one by a fuller reading of it (merge), then keep the newest `limit`
     lines (STORE_MAX). Returns how many were added."""
-    limit = STORE_MAX if limit is None else limit
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path + ".lock", "w") as lock:  # two collects at once lose no sample
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released when it closes
+        return _append(path, new, STORE_MAX if limit is None else limit)
+
+
+def _append(path, new, limit):
     old = read_samples(path)
     kept = merge(old, [s for s in new if s.get("id") is not None])
     added = len(kept) - len(merge(old))
     if kept == old and len(old) <= limit:
         return 0
     kept = kept[-limit:] if limit > 0 else []
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         for s in kept:
@@ -659,7 +674,10 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
     lines = []
     for arm, r in est["arms"].items():
         if r["basis"] == "fit":
-            f = r.get("fit") or fitted[(program, arm, profile)]
+            f = r.get("fit") or fitted.get((program, arm, profile))
+        if r["basis"] == "fit" and not f:
+            why = "nothing to run"
+        elif r["basis"] == "fit":
             of = ", ".join(r.get("of") or [f.get("of", WALL)])
             why = f"fit: {of}, n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2g}"
             if r.get("extrapolated"):  # #504
