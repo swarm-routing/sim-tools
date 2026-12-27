@@ -298,7 +298,10 @@ RESULTS = ("results.txt", "paper-results.txt", "satellite-results.txt")
 IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
 # An ns-3 base image, which holds no module: a cell on it builds its own.
 BASE_IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/ns3(-dev)?[@:]")
-CELL_CALL = "/reusable-benchmark-cell.yml@"  # a caller's job that runs the cell
+# A caller's job that runs the cell: its `uses:`, never a comment or a script.
+CELL_CALL = re.compile(
+    r"""^\s+["']?uses["']?:\s*["']?[^\s"'#]+/reusable-benchmark-cell\.yml@""", re.M
+)
 # A rolling image (rolling_image: true): a tag, resolved once per campaign.
 TAG_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+:[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -1188,9 +1191,20 @@ def read_caller(repo, wf, ref):
     m = MODULES_RE.search(code)  # one line, `modules: a=ns3 b=x`, maybe quoted or commented
     value = re.sub(r"\s+#.*$", "", m.group(1)).strip().strip("\"'") if m else ""
     # Its jobs that call the reusable cell: does one build nothing (prebuilt)?
-    calls = [j for j in re.split(r"^  (?=[\w-]+:\s*$)", code, flags=re.M) if CELL_CALL in j]
+    calls = [j for j in caller_jobs(code) if CELL_CALL.search(j)]
     prebuilt = any(not re.search(r"^\s*(modules|dependencies|stage):", j, re.M) for j in calls)
     return value.split(), DEP_RE.findall(code), prebuilt
+
+
+def caller_jobs(code):
+    """The text of each job of a workflow: under `jobs:`, a line indented as the
+    first one starts a job, whatever the indentation and the comment after it."""
+    m = re.search(r"^jobs:[^\n]*\n\s*?(?=[ ]+\S)", code, re.M)
+    if not m:
+        return []
+    body = code[m.end() :]
+    indent = re.match(" +", body).group()
+    return re.split(rf"^{indent}(?=\S)", body, flags=re.M)[1:]
 
 
 def for_image(caller, image):

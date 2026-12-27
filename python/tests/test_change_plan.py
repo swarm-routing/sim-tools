@@ -26,6 +26,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -747,6 +748,30 @@ def _dispatch_both_modes():
         dispatch(plan, os.path.join(d, "stale"), fake, cap=10)
         err = dispatch(plan, os.path.join(d, "stale2"), fake, cap=10)
         expect("reuse: control/grid: run 101" in err and "modules" in err, "build-stale", err)
+
+
+@case("read_caller: a caller's jobs, whatever their comments and indentation (#559)")
+def _caller_jobs():
+    def prebuilt(text):
+        cp.gh = FakeGh(caller=text)
+        return cp.read_caller("o/r", "benchmark-cell.yml", "main")[2]
+
+    expect(prebuilt(BOTH_CALLER), "both", "")
+    build_only = "jobs:\n" + BOTH_CALLER[BOTH_CALLER.index("  cell-build:") :]
+    expect(not prebuilt(build_only), "build-only", "")
+    # another job that only names the reusable workflow does not call it
+    summary = """  summary:
+    runs-on: ubuntu-latest  # mirrors /reusable-benchmark-cell.yml@main
+    steps:
+      - run: echo "uses: /reusable-benchmark-cell.yml@main"
+"""
+    expect(not prebuilt(build_only + summary), "named-in-a-comment", "")
+    # a comment after a job's name, and four-space jobs, still split the jobs
+    expect(prebuilt(BOTH_CALLER.replace("  cell-build:", "  cell-build:  # builds")), "comment", "")
+    wide = BOTH_CALLER.replace("\n  ", "\n    ")
+    expect(wide != BOTH_CALLER and prebuilt(wide), "four-spaces", "")
+    quoted = re.sub(r"uses: (\S+)", r'"uses": "\1"  # the cell', BOTH_CALLER)
+    expect(prebuilt(quoted), "quoted", "")
 
 
 @case("dispatch: an unchanged plan re-dispatched reuses every cell; --dry-run shows it (#155)")
