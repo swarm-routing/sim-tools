@@ -522,6 +522,11 @@ def test_shared():
         os.remove(path)
         check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
         check([x["seed"] for x in cost.read_samples(path)] == [4, 5, 6, 7, 8], "share: the newest")
+        tag = rows("ghcr.io/o/i:latest", 3, 1.0)
+        check(cost.share(path, tag) == (5, 0), "share: a tag is no image digest")
+        with open(path, "ab") as f:
+            f.write(b"\xff\xfe\n")
+        check(len(cost.read_samples(path)) == 5, "read: a line that is not UTF-8 is skipped")
         check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0), "share: again, nothing new")
         many = [r for t in range(1, cost.SHARED_MAX) for r in rows(two, 2, 1.0, t)]
         total, _new = cost.share(path, many)
@@ -614,6 +619,9 @@ def test_rate():
         and not close(wall, truth, 0.1),
         f"rate: 600 s from 300 s and 900 s: {w:.1f} s by CPU, {wall:.1f} s by wall, truth {truth}",
     )  # fmt: skip
+    zero = cost.fits([{**s, "cpu_s": 0.0} for s in rows])
+    got = cost.arm_wall(zero, "p", "x", "optimized", 50, 600, {"flows": 10})[0]
+    check(got == wall > 0, f"rate: CPU readings of 0 are none, the wall time prices it ({got:.1f})")
     job = [("j", "p", ["x"], 50, 600, 1, {"flows": 10})]
     for samples, of in ((rows, "cpu_s/sim_s"), (bare, "wall_s")):
         for lines in (

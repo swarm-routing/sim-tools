@@ -293,7 +293,7 @@ def read_samples(*paths):
     out = []
     for path in paths:
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except OSError:
             continue
@@ -378,7 +378,7 @@ def thin(samples):
 
     kept, count, size = [], {}, 0
     for s in reversed(samples):
-        if not s.get("image"):
+        if not re.fullmatch("sha256:[0-9a-f]{64}", s.get("image") or ""):
             continue
         keys = ("kind", "image", "program", "arm", "profile", "nNodes", "time", *COST_KEYS)
         point = tuple(same(s.get(k)) for k in keys)
@@ -478,8 +478,8 @@ def image_fit(samples):
     if not by:
         return None
     image = max(reversed(by), key=lambda i: len(by[i]))
-    rates = [(s["nNodes"], 1, s["cpu_s"] / s["time"]) for s in by[image]
-             if s.get("cpu_s") is not None]  # fmt: skip
+    # A CPU time of 0 is no reading: fitted, it would price a job at nothing.
+    rates = [(s["nNodes"], 1, s["cpu_s"] / s["time"]) for s in by[image] if s.get("cpu_s")]
     f = fit(rates or [(s["nNodes"], s["time"], s["wall_s"]) for s in by[image]])
     return f and {**f, "image": image, "of": RATE if rates else WALL}
 
