@@ -49,17 +49,32 @@ def inspect(ref, field):
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Refused(f"cannot read {ref}: {e}") from e
     if p.returncode == 0:
-        return json.loads(p.stdout)
+        try:
+            found = json.loads(p.stdout)
+        except ValueError:
+            found = None
+        if not isinstance(found, dict):
+            raise Refused(
+                f"cannot read {ref}: docker printed {p.stdout.strip()[:80]!r}, no {field}"
+            )
+        return found
     if re.search(r"not found|manifest unknown", p.stderr, re.IGNORECASE):
         return None
     raise Refused(f"cannot read {ref}: {p.stderr.strip()}")
 
 
 def labels_of(image):
-    """The labels of an inspected image; an index holds one config per platform."""
+    """The labels of an inspected image; of an index, linux/amd64's (what
+    campaigns run on), none without that platform."""
     if "config" not in image:
-        image = next(iter(image.values()), {})
+        image = image.get("linux/amd64") or {}
     return (image.get("config") or {}).get("Labels") or {}
+
+
+def digest_of(tag, manifest):
+    if not isinstance(manifest.get("digest"), str):
+        raise Refused(f"cannot read {IMAGE}:{tag}: its manifest has no digest")
+    return manifest["digest"]
 
 
 def proof(version, pin, read=inspect):
@@ -67,7 +82,7 @@ def proof(version, pin, read=inspect):
 
     def names_pin(tag):
         manifest = read(f"{IMAGE}:{tag}", "Manifest")
-        return manifest is not None and manifest["digest"] == pin
+        return manifest is not None and digest_of(tag, manifest) == pin
 
     rolling = f"{version}-optimized"
     if names_pin(rolling):
