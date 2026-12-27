@@ -9,7 +9,7 @@
 | Status | open upstream; not reported; no workaround |
 | Found | 2026-12-27, while reading for [swarm-routing/sim-tools#576](https://github.com/swarm-routing/sim-tools/issues/576) |
 | Last checked | 2026-12-27: the reproducer on ns-3.49 and on ns-3-dev `master` `da109f02` |
-| ns-3 versions | run: 3.49, `master` `da109f025915eee2b6369e2193fce996510c861d`; read: 3.42, 3.48, 3.49 and the same `master`; earlier releases not checked |
+| ns-3 versions | run: 3.49, `master` `da109f025915eee2b6369e2193fce996510c861d`; read: 3.20, 3.30, 3.42, 3.48, 3.49 and the same `master`; `Invalidate` first appears in `5baccd07d` (2009-07-23), which `git tag --contains` puts in 3.7 to 3.49 |
 | Modules | aodv (`RoutingTableEntry::Invalidate`, `RoutingTable::InvalidateRoutesWithDst`) |
 | Impact on our repositories | the stock `aodv` arm of every comparison. A pilot of 3 seeds per cell suggests a large effect (below); no verdict yet |
 | Upstream | not yet reported |
@@ -60,7 +60,10 @@ makes one round; one that enters from outside can circle until its TTL ends.
 
 The harness's `aodv` arm, 50 nodes, 1500 x 300 m, 900 s, nakagami, seeds 1 to 3,
 stock against the number raised in `Invalidate` (range over the three seeds of
-the paired change):
+the paired change). The variant is wider than section 6.11 step 1: it also
+raises the number when a route merely expires, which section 6.1 allows and
+does not require. A 20-seed run of step 1 alone is defined on
+[swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120080967).
 
 | Cell | PDR, points | NRL | delay99, ms |
 |---|---|---|---|
@@ -138,7 +141,8 @@ sequenceDiagram
 
 Status: not drafted. The maintainer files upstream reports under their own
 account. A fix must also copy the number from a received RERR, which the variant
-measured here does not do.
+measured here does not do, and needs NS3-010's reply rule changed to the
+maximum: with step 1 in place some requests are two or more ahead.
 
 ## Timeline
 
@@ -148,6 +152,7 @@ measured here does not do.
 | 2026-12-27 | The pilot on the MANET cells ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8119825516)) |
 | 2026-12-27 | The source lines, in four versions ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8119883900)) |
 | 2026-12-27 | Duplicate search: nothing upstream ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8119886478)) |
+| 2026-12-27 | The 20-seed question and analysis, before the run ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8120080967)) |
 | 2026-12-27 | The reproducer on `master` ([comment](https://github.com/swarm-routing/sim-tools/issues/577#issuecomment-8119888835)) |
 
 ## Links

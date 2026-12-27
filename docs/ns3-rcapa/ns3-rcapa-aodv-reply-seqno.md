@@ -77,7 +77,7 @@ runs is byte-identical to stock.
 
 | Action | Where | Status |
 |--------|-------|--------|
-| Check this rule again with any fix of NS3-011: requests one ahead become common then (two thirds of the numbered ones in the control), and only the maximum also covers two breaks before an answer | [swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577) | open |
+| Check this rule again with any fix of NS3-011: requests one ahead become common then (two thirds of the numbered ones in the control), and with step 1 of section 6.11 as written some are two or more ahead, which only the maximum covers | [swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577) | open |
 
 ## Upstream report
 
