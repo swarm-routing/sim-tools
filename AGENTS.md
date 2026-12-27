@@ -7,7 +7,7 @@ before changing anything. Org-wide conventions:
 
 ## What this repo is
 
-**Status: v1.1.0 released (2026-11-15): per-arm process isolation (`--isolateArms`, #198) and `ns3-tools` on PyPI (#196), on the CLI and marker contract v1 (`docs/markers.md`) frozen since v1.0.0 (2026-11-13; `docs/roadmap.md`); v1.2.0 next (families and metrics, additive; re-plan 2026-11-15, re-scoped 2026-11-27 on #413), then v1.3.0 (the satellite family); contract v2 is v2.0.0.** On `main`, moved from AntHocNet: the `routing-bench` comparison harness (`ns3/routing-bench/`, #2) and the result readers (`python/`, #3), behind the `ns3-tool` CLI (`compare`, `sweep`, `diagnose`, `scaffold`, #39), plus the campaign driver `ns3-campaign` (#66, #81). Probes as their own module are planned (#40); update this file in the PR that adds each part.
+**Status: v1.3.0 released (2026-12-14): the WSN convergecast family (#478) and the energy source (#453), on the CLI and marker contract v1 (`docs/markers.md`) frozen since v1.0.0 (2026-11-13; `docs/roadmap.md`); v1.4.0 next (the satellite family, additive; its scope #5, #25, #415 is on `main`); contract v2 is v2.0.0.** On `main`, moved from AntHocNet: the `routing-bench` comparison harness (`ns3/routing-bench/`, #2) and the result readers (`python/`, #3), behind the `ns3-tool` CLI (`compare`, `sweep`, `diagnose`, `scaffold`, #39), plus the campaign driver `ns3-campaign` (#66, #81). Probes as their own module are planned (#40); update this file in the PR that adds each part.
 
 Protocol-agnostic diagnostics and comparison tooling: the comparison harness
 (`routing-compare`), which today holds the measurement itself (the topology
@@ -444,5 +444,5 @@ chat, not the record.
 | The org's invariants, labels, issue shape | [`swarm-routing/.github` CONTRIBUTING.md](https://github.com/swarm-routing/.github/blob/main/CONTRIBUTING.md) |
 | The reference implementation and its history | [`swarm-routing/AntHocNet`](https://github.com/swarm-routing/AntHocNet) (`AGENTS.md`, `CONTEXT.md`, `docs/adr/`) |
 | Decide where a new file or directory goes, or what a path ships as and who consumes it | [`docs/layout.md`](docs/layout.md): every path by simulator and kind, the packages, the published paths never to move, "Where a new file goes"; [ADR-0002](docs/adr/0002-sim-tools-layout-and-packages.md) (accepted), epic #375 |
-| Know which release a piece of work serves, or why something is not planned | [`docs/roadmap.md`](docs/roadmap.md): the ladder v0.1.0 → v0.2.0 → v1.0.0 (contract v1 frozen) → v1.1.0 → v2.0.0 (contract v2), per-release exit criteria, the non-goals; issues carry `release:` labels |
+| Know which release a piece of work serves, or why something is not planned | [`docs/roadmap.md`](docs/roadmap.md): the ladder v0.1.0 → v0.2.0 → v1.0.0 (contract v1 frozen) → v1.1.0 → v1.2.0 → v1.3.0 → v1.4.0 → v2.0.0 (contract v2), per-release exit criteria, the non-goals; issues carry `release:` labels |
 | Pick up open work | this repo's issues — highest open `priority:P*` first; newest open `handoff` issue for work in flight |
