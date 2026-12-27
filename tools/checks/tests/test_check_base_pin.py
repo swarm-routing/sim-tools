@@ -39,8 +39,9 @@ def check(ok, what):
     print(f"{'ok  ' if ok else 'FAIL'} {what}")
 
 
-def registry(tags, labels=LABELS, index=False):
-    """read(ref, field) over {tag: digest}, PIN's image carrying the labels."""
+def registry(tags, labels=LABELS, index=None):
+    """read(ref, field) over {tag: digest}, PIN's image carrying the labels;
+    index: {platform: labels}, for a multi-platform one."""
 
     def read(ref, field):
         name = ref.removeprefix(cbp.IMAGE)
@@ -49,8 +50,9 @@ def registry(tags, labels=LABELS, index=False):
             return digest and {"digest": digest}
         if name != f"@{PIN}" or labels is None:
             return None
-        image = {"config": {"Labels": labels}}
-        return {"linux/amd64": image} if index else image
+        if index:
+            return {p: {"config": {"Labels": own}} for p, own in index.items()}
+        return {"config": {"Labels": labels}}
 
     return read
 
@@ -79,7 +81,12 @@ def refused(what, read, reason):
 moved = {ROLLING: NOW, FIRST: PIN}
 accepted("the rolling tag names the pin", registry({ROLLING: PIN}, labels=None), ROLLING)
 accepted("the rolling tag moved, the commit's tag names the pin", registry(moved), FIRST)
-accepted("the same, from a multi-platform index", registry(moved, index=True), FIRST)
+DEBUG = {**LABELS, "io.github.swarm-routing.ns3.profile": "debug"}
+accepted(
+    "the same, by the linux/amd64 labels of a multi-platform image",
+    registry(moved, index={"linux/arm64": DEBUG, "linux/amd64": LABELS}),
+    FIRST,
+)
 accepted(
     "a later build of the commit, by its -r<run>-<attempt> tag",
     registry({ROLLING: NOW, FIRST: OTHER, RERUN: PIN}),
@@ -102,6 +109,16 @@ for key, value in (
     read = registry({**moved, RERUN: PIN}, without(**{key: value}))
     refused(f"{key} = {value}", read, f"{key} is '{value}'")
 refused("an image without labels", registry(moved, labels={}), "version is None")
+refused(
+    "a multi-platform image whose linux/amd64 labels are wrong",
+    registry(moved, index={"linux/arm64": LABELS, "linux/amd64": DEBUG}),
+    "profile is 'debug'",
+)
+refused(
+    "a multi-platform image without linux/amd64",
+    registry(moved, index={"linux/arm64": LABELS}),
+    "version is None",
+)
 refused("no revision label", registry(moved, without(cbp.REVISION)), "no immutable tag to look up")
 refused(
     "the right labels, but no tag names the image",
@@ -139,6 +156,11 @@ try:
     refused("nothing found anywhere", cbp.inspect, "has no image")
     subprocess.run = docker(1, err="ERROR: 503 Service Unavailable")
     refused("a registry error", cbp.inspect, "503 Service Unavailable")
+    for printed in ("", "not json", "null", "[]"):
+        subprocess.run = docker(0, printed)
+        refused(f"docker prints {printed!r}", cbp.inspect, "cannot read")
+    subprocess.run = docker(0, "{}")
+    refused("a manifest without a digest", cbp.inspect, "has no digest")
     subprocess.run = missing_docker
     refused("no docker", cbp.inspect, "cannot read")
 finally:
