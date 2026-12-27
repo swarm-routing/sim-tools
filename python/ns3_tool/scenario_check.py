@@ -1337,6 +1337,8 @@ def check_buildings(a, rects, urban, mobility):
 # window (1 to 5 s) are leo-walker.cc's; every flow stops 1 s before --time.
 LEO_EARTH_KM = 6371.0
 LEO_CITY_PAIRS = 4
+LEO_CITIES = 6  # of those pairs
+LEO_ACCESS_SEGMENTS = 56  # the /16s 10.200 to 10.255, one per access site
 LEO_LAST_START_S = 5.0
 
 
@@ -1348,6 +1350,15 @@ def leo_view(altitude_km, elevation_deg):
     centre = math.acos(LEO_EARTH_KM * math.cos(e) / radius) - e
     slant = math.sqrt(radius**2 - (LEO_EARTH_KM * math.cos(e)) ** 2) - LEO_EARTH_KM * math.sin(e)
     return (1 - math.cos(centre)) / 2, slant
+
+
+def leo_haps_link(haps, altitude_km, ring_km):
+    """(km between two neighbours on a city's HAPS ring, km to the limb between
+    them): leo-walker.cc's SaginAnchor."""
+    out = ring_km / LEO_EARTH_KM
+    half = math.sin(out) * math.sin(math.pi / haps) if haps > 1 else 0.0
+    limb = 2 * math.sqrt(2 * LEO_EARTH_KM * altitude_km)
+    return 2 * (LEO_EARTH_KM + altitude_km) * abs(half), limb
 
 
 def cmd_preflight_leo(a):
@@ -1402,17 +1413,20 @@ def cmd_preflight_leo(a):
         report(
             "FAIL", f"--time={time:g}s ends before every flow has started (1 to 5 s) and stopped"
         )
-    # The clock fires at clockOffset mod clock (or clock, when that is 0).
+    # The clock fires at clockOffset mod clock (or clock, when that is not above 0).
     if a.clock <= 0:
         report("FAIL", f"--clock={a.clock:g} must be above 0")
     else:
-        first = a.clockOffset % a.clock or a.clock
+        first = math.fmod(a.clockOffset, a.clock)  # C's remainder: the offset's sign
+        first = first if first > 0 else a.clock
         ticks = max(0, math.ceil((time - first) / a.clock))
         print(f"  handover clock: every {a.clock:g} s from {first:g} s, {ticks} tick(s)")
         if ticks == 0:
             report("WARN", "no handover clock tick inside the run: the cell measures no handover")
     if a.massFailAt >= 0:
-        if a.massFailAt >= time - 1:
+        if a.massFailAt == 0:
+            report("FAIL", "--massFailAt=0 schedules no mass failure: it must be above 0 s")
+        elif a.massFailAt >= time - 1:
             report(
                 "FAIL",
                 f"--massFailAt={a.massFailAt:g}s is not inside the traffic (--time={time:g}s)",
@@ -1434,6 +1448,21 @@ def cmd_preflight_leo(a):
                 f"  air layer: {a.haps} HAPS per city at {a.hapsAltitude:g} km, "
                 f"on a {a.hapsRing:g} km ring"
             )
+            segments = a.haps * LEO_CITIES
+            if segments > LEO_ACCESS_SEGMENTS:
+                report(
+                    "FAIL",
+                    f"--haps={a.haps}: {segments} access segments for {LEO_CITIES} cities, but "
+                    f"only {LEO_ACCESS_SEGMENTS} have addresses (harness abort)",
+                )
+            # Neighbours on the ring, 360 / haps degrees apart around the city.
+            ring, limb = leo_haps_link(a.haps, a.hapsAltitude, a.hapsRing)
+            if ring > limb:
+                report(
+                    "FAIL",
+                    f"the HAPS ring link ({ring:.0f} km) is beyond the limb at "
+                    f"{a.hapsAltitude:g} km ({limb:.0f} km) (harness abort)",
+                )
     return verdict()
 
 

@@ -94,10 +94,15 @@ that falls outside the run.
 
 | anchor | kind | cell | expected | floor (`anchors.toml`) |
 |---|---|---|---|---|
-| **leo-frozen-shell** | analytic | an 8 × 8 shell at 2000 km that stands still, 1 flow, 200 s, 2 seeds, arms `aodv`, `geo-greedy` | New York and London are one satellite link apart for the whole run and nothing fails, so PDR is 100 % | `leo_frozen_shell_pdr_min = 100.0` |
+| **leo-frozen-shell** | analytic | an 8 × 8 shell at 2000 km without a handover, 1 flow, 200 s, 2 seeds, arms `aodv`, `geo-greedy` | New York and London are one satellite link apart for the whole run and nothing fails, so PDR is 100 % | `leo_frozen_shell_pdr_min = 100.0` |
 
-`--delayUpdate`, `--clock` and `--clockOffset` longer than the run freeze the
-shell; the full command line is in `anchors.toml`.
+`--delayUpdate`, `--clock` and `--clockOffset` longer than the run put off every
+delay update and scheduled handover. The satellites still move, and one that
+sinks below `--minElevation` is handed over at once. None does here: in 200 s
+orbit and Earth turn at most 10.3° of arc. New York's satellite starts 13.5°
+from the zenith, London's 1.5°, and 10° of elevation is 31.5° away. The run
+prints it: `# handover … scheduled=0 forced=0`. The full command line is in
+`anchors.toml`.
 
 ```bash
 ns3-scenario-check results leo-frozen-shell.txt \

@@ -44,7 +44,8 @@ image only.
 
 **S6, how the two are made the same.** `--delayUpdate`, `--clock` and
 `--clockOffset` longer than the run keep the link lengths and the serving
-satellites of t = 0, so the shell stands still. The check computes the
+satellites of t = 0. The satellites still move, but in S6's 40 s none sinks to
+`--minElevation`, the one case that would change the path. The check computes the
 satellites' positions, the +grid links and the satellite highest over each city
 itself, from the orbit's definition, never from the harness. It takes two pairs
 with exactly one shortest path: New York to London (1 hop, 21.371 ms of

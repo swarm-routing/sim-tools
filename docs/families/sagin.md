@@ -71,7 +71,7 @@ Every cell passes (`verdict: OK (0 fail, 0 warn)`). The checks are the
 
 | anchor | kind | cell | expected | floor (`anchors.toml`) |
 |---|---|---|---|---|
-| **sagin-frozen-shell** | analytic | leo-frozen-shell with the air layer, arm `geo-greedy` | Nothing moves and nothing fails, so the path through the platforms holds and PDR is 100 % | `sagin_frozen_shell_pdr_min = 100.0` |
+| **sagin-frozen-shell** | analytic | leo-frozen-shell with the air layer, arm `geo-greedy` | No satellite is handed over and nothing fails, so the path through the platforms holds and PDR is 100 % | `sagin_frozen_shell_pdr_min = 100.0` |
 
 ```bash
 ns3-scenario-check results sagin-frozen-shell.txt \

@@ -209,9 +209,13 @@ def test_preflight_leo():
         (("--time", "6"), "FAIL", "ends before every flow"),
         (("--clock", "0"), "FAIL", "--clock=0 must be above 0"),
         (("--clock", "1000", "--clockOffset", "1000"), "WARN", "no handover clock tick"),
+        (("--clockOffset", "-1", "--time", "14.5"), "WARN", "no handover clock tick"),
         (("--massFailAt", "299"), "FAIL", "not inside the traffic"),
+        (("--massFailAt", "0"), "FAIL", "schedules no mass failure"),
         (("--islDown", "1"), "FAIL", "fraction of the time"),
         (("--sagin", "1", "--haps", "0"), "FAIL", "--sagin needs --haps >= 1"),
+        (("--sagin", "1", "--haps", "10"), "FAIL", "60 access segments"),
+        (("--sagin", "1", "--hapsAltitude", "1"), "FAIL", "beyond the limb"),
     ):
         rc, out, _err = run(sc, "preflight", *base, *argv)
         found = [ln for ln in out.splitlines() if ln.startswith(f"{level}: ") and msg in ln]
@@ -287,6 +291,22 @@ def test_sweep_family():
     # does not run them (its columns are routing-compare's).
     out = dry_run(["--family", "leo-walker", "--only", "leo-walker16", "--catalogue", CATALOGUE])
     check('./ns3 run "leo-walker --csv --planes=16 --sats=16 ' in out, out)
+    # Its arms and options are ones the program takes.
+    check("--protocols=aodv,olsr --" in out.replace('"', " --"), out)
+    leo = ["--family", "leo-walker", "--catalogue", CATALOGUE]
+    check("--firstRun=11 " in dry_run([*leo, "--run-first", "11"]), "leo-walker has --firstRun")
+    grid = ["--family", "isl-grid", "--catalogue", CATALOGUE]
+    check("--protocols=aodv " in dry_run([*grid, "--protocols", "aodv"]).replace('"', " "), "arms")
+    for argv, option in (
+        ([*grid, "--run-first", "11"], "isl-grid, which has no --run-first"),
+        ([*grid, "--propagation", "range"], "isl-grid, which has no --propagation"),
+        ([*leo, "--propagation", "range"], "leo-walker, which has no --propagation"),
+    ):
+        try:
+            dry_run(argv)
+            check(False, f"sweep accepted {argv}")
+        except SystemExit as e:
+            check(option in str(e), f"{argv}: {e}")
     try:
         sweep.main(["/opt/ns-3", "--family", "isl-grid", "--catalogue", CATALOGUE])
         check(False, "sweep ran a satellite family")

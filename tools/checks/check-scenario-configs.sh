@@ -29,10 +29,10 @@ n=0
 running=0
 while IFS=$'\t' read -r cell args program; do
     # Every cell is waited for once, so a failed one stops the check (set -e).
-    if [ "$running" -ge "$(nproc)" ]; then wait -n; running=$((running - 1)); fi
+    if [[ "$running" -ge "$(nproc)" ]]; then wait -n; running=$((running - 1)); fi
     run_cell "$cell" "$args" "$program" &
     n=$((n + 1)) running=$((running + 1))
 done < "$tmp/commands.tsv"
-while [ "$running" -gt 0 ]; do wait -n; running=$((running - 1)); done
+while [[ "$running" -gt 0 ]]; do wait -n; running=$((running - 1)); done
 echo "ran $n cell(s)"
 python3 -I "$checks/check-scenarios.py" --configs "$tmp"

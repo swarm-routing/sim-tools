@@ -244,6 +244,13 @@ RUN_COLUMNS = ["kind", "group", "x", "scenario", "protocol", "run"] + RUN_METRIC
 
 PROGRAM = "routing-compare"
 PROTOCOLS = "aodv,olsr,dsdv"  # the stock arms; no protocol of ours is a default
+# A satellite has several interfaces, which ns-3's DSDV refuses (AntHocNet#420).
+SATELLITE_PROTOCOLS = "aodv,olsr"
+# The sweep options a catalogue program has no flag for (its AddValue list).
+UNSUPPORTED = {
+    "isl-grid": ("--run-first", "--propagation"),
+    "leo-walker": ("--propagation",),
+}
 
 
 def build_args(flags, runs, time, protocols, propagation, extra_args="", run_first=1):
@@ -416,7 +423,11 @@ def main(argv=None):
         default=None,
         help="sim time (s) override; default uses each scenario's own",
     )
-    ap.add_argument("--protocols", default=PROTOCOLS)
+    ap.add_argument(
+        "--protocols",
+        default=None,
+        help=f"the arms (default {PROTOCOLS}; {SATELLITE_PROTOCOLS} for a satellite --family)",
+    )
     ap.add_argument(
         "--propagation",
         default=None,
@@ -472,10 +483,17 @@ def main(argv=None):
                 f"--family {args.family} runs on {program}, whose columns this sweep does not "
                 "read: use --dry-run and run the printed command lines"
             )
+        given = {"--run-first": args.run_first != 1, "--propagation": args.propagation is not None}
+        for option in UNSUPPORTED.get(program, ()):
+            if given[option]:
+                raise SystemExit(f"--family {args.family} runs on {program}, which has no {option}")
+        if program != PROGRAM:
+            args.protocols = args.protocols or SATELLITE_PROTOCOLS
         args.program = args.program or program
     elif args.catalogue:
         raise SystemExit("--catalogue needs --family")
     args.program = args.program or PROGRAM
+    args.protocols = args.protocols or PROTOCOLS
 
     if args.point is not None and args.only not in sweep_table:
         if args.family:
