@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(HERE, "..", "ns3_tool")
@@ -134,6 +135,7 @@ class FakeGh:
         self.heads = {"main": "a" * 40}  # branch -> the commit it names now
         self.tags = {}  # tag -> commit (git refs created through the API)
         self.annotated = {}  # tag -> (tag object sha, commit): an annotated tag
+        self.locks = {}  # (repo, ref) -> swarm-core.lock
         self.callers = {}  # ref -> caller text, when it differs from self.caller
 
     def __call__(self, *args, stdin=None, binary=False):
@@ -141,6 +143,11 @@ class FakeGh:
         if "/contents/.github/workflows/" in url:
             text = self.callers.get(url.split("?ref=")[1], self.caller)
             return base64.encodebytes(text.encode()).decode()
+        if "/contents/swarm-core.lock?ref=" in url:
+            repo, ref = url.removeprefix("repos/").split("/contents/swarm-core.lock?ref=")
+            if (repo, ref) not in self.locks:
+                raise RuntimeError(f"gh api {url}: HTTP 404: Not Found")
+            return base64.encodebytes(self.locks[repo, ref].encode()).decode()
         if "/commits/" in url:
             return self.heads[url.split("/commits/")[1]] + "\n"
         if "/git/ref/tags/" in url:
@@ -764,6 +771,20 @@ def _dispatch_both_modes():
         expect("reuse: control/grid: run 101" in err and "modules" in err, "build-stale", err)
 
 
+@case("read_caller: without PyYAML a caller of several jobs is said to be unknown (#566)")
+def _caller_no_yaml():
+    def read(text):
+        cp.gh = FakeGh(caller=text)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            return cp.read_caller("o/r", "benchmark-cell.yml", "main")[2], err.getvalue()
+
+    build_only = "jobs:\n" + BOTH_CALLER[BOTH_CALLER.index("  cell-build:") :]
+    with mock.patch.dict(sys.modules, {"yaml": None}):  # its import fails
+        known, err = read(BOTH_CALLER)
+        expect(not known and "PyYAML is not installed" in err, "both", err)
+        expect(read(build_only) == (False, ""), "one-job", "")  # nothing to tell apart
+
+
 @case("read_caller: a caller's jobs, whatever their comments and indentation (#559)")
 def _caller_jobs():
     def prebuilt(text):
@@ -797,6 +818,12 @@ def _caller_jobs():
     empty = re.sub(r"^( +)(image: .*)$", r'\1\2\n\1modules: ""', BOTH_CALLER, count=1, flags=re.M)
     expect(empty != BOTH_CALLER and prebuilt(empty), "empty-modules", empty)
     expect(not prebuilt("jobs: [inputs.key"), "not-yaml", "")
+    # a prebuilt job that never runs leaves its image to the build job (#566)
+    for off in ("false", "${{ false }}", "'false'"):
+        text = BOTH_CALLER.replace("  cell:\n", f"  cell:\n    if: {off}\n")
+        expect(text != BOTH_CALLER and not prebuilt(text), "disabled", text)
+    routed = BOTH_CALLER.replace("  cell:\n", "  cell:\n    if: ${{ !contains(inputs.image, 'ns3-dev') }}\n")  # fmt: skip
+    expect(routed != BOTH_CALLER and prebuilt(routed), "routed", routed)
 
 
 @case("dispatch: an unchanged plan re-dispatched reuses every cell; --dry-run shows it (#155)")
@@ -946,6 +973,34 @@ def _collect_prov():
         expect(sent == ["vtest/quiet/sat", "vtest/quiet/vanet-s1"], "prov-resent", sent)
 
 
+@case("collect: --redispatch keeps the runs a dispatch logs meanwhile (#566)")
+def _collect_meanwhile():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d)
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "w"))
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\nquiet/sat\t13\n")
+        write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 40\n" + prov(sha=SHA2))
+        write_run(src, "quiet/vanet-s5", "##RUN## 5 anthocnet 41\n" + prov())
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n" + prov(sha=SHA2))
+        # While this collect reads, another one drops sat and a dispatch sends
+        # it again, with a cell nothing had sent.
+        after = {"quiet/vanet-s1": "11", "quiet/vanet-s5": "12", "quiet/sat": "99", "control/grid": "50"}  # fmt: skip
+        real = cp.prov_of
+
+        def meanwhile(text):
+            cp.write_log(work, after)
+            return real(text)
+
+        cp.prov_of = meanwhile
+        try:
+            _code, err = collect(plan, work, src, out, redispatch=True)
+        finally:
+            cp.prov_of = real
+        del after["quiet/vanet-s1"]
+        expect("quiet/sat\trun 13" in err and cp.read_log(work) == after, "meanwhile",
+               (cp.read_log(work), err))  # fmt: skip
+
+
 @case("collect: one dependency set passes and is recorded in state.json (#148)")
 def _collect_deps():
     with tempfile.TemporaryDirectory() as d:
@@ -1028,6 +1083,220 @@ def _collect_deps_resumed():
                   f"##PROV## commit={SHA} ref=main run_id=1 attempt=1 image={IMAGE}\n")  # fmt: skip
         code, err = collect(plan, work, src, out, arm="quiet")
         expect(code == 0 and os.listdir(out) == ["sat-vtest-quiet.txt"], "no-modules", (code, err))
+
+
+ADAPTER = "swarm-routing/swarm-adapter-ns3"
+PIN_CALLER = f"""
+jobs:
+  cell:
+    uses: swarm-routing/.github/.github/workflows/reusable-benchmark-cell.yml@main
+    with:
+      image: ${{{{ inputs.image }}}}
+      key: ${{{{ inputs.key }}}}
+      modules: anthocnet=ns3/anthocnet
+      dependencies: |
+        swarm-core={ADAPTER}@{CORE}
+        routing-bench=swarm-routing/sim-tools@{BENCH}:ns3/routing-bench
+"""
+PINS = {"swarm-core": CORE, "routing-bench": BENCH}
+
+
+def lock(repo, commit):
+    return f"# a comment\nSWARM_CORE_REPO={repo}\nSWARM_CORE_COMMIT={commit}\n"
+
+
+def validate(plan, fake, **kw):
+    cp.gh, out = fake, io.StringIO()
+    with contextlib.redirect_stdout(out):
+        try:
+            cp.cmd_validate(plan, ns(**kw))
+        except SystemExit as e:
+            return e.code, out.getvalue()
+    return 0, out.getvalue()
+
+
+@case("validate: the plan's dependencies and lock against the caller's (#454)")
+def _validate():
+    if no_yaml():
+        return
+    with tempfile.TemporaryDirectory() as d:
+        work = os.path.join(d, "w")
+        core = "7" * 40
+        locks = {
+            ("swarm-routing/AntHocNet", SHA): lock("swarm-routing/swarm-core", core),
+            (ADAPTER, CORE): lock("swarm-routing/swarm-core", core),
+        }
+
+        def go(plan, caller=PIN_CALLER, locks=locks, **kw):
+            fake = FakeGh(caller=caller)
+            fake.locks = locks
+            return validate(plan, fake, work=work, **kw)
+
+        code, out = go(plan_of(d, dependencies=PINS))
+        expect(code == 0 and f"control,quiet\tswarm-core\t{CORE}" in out and ": ok" in out,
+               "in-step", (code, out))  # fmt: skip
+        code, out = go(plan_of(d))
+        expect(code == 0 and "names no dependencies" in out, "none-named", (code, out))
+        code, _ = go(plan_of(d, dependencies=dict(PINS, **{"swarm-core": CORE2})))
+        expect(f"builds swarm-core {CORE}, not {CORE2}" in str(code), "stale", code)
+        code, _ = go(plan_of(d, dependencies={"swarm-core": CORE}))
+        expect(f"routing-bench {BENCH}, not -" in str(code), "one-missing", code)
+        # the source_sha's own lock against the swarm-core its cells would build
+        old = dict(locks)
+        old["swarm-routing/AntHocNet", SHA] = lock("swarm-routing/swarm-core", "8" * 40)
+        code, _ = go(plan_of(d, dependencies=PINS), locks=old)
+        expect(f"locks swarm-core {'8' * 40}, its cells build {core} through {ADAPTER}"
+               in str(code), "stale-lock", code)  # fmt: skip
+        old["swarm-routing/AntHocNet", SHA] = lock(ADAPTER, CORE)  # locks the module itself
+        expect(go(plan_of(d), locks=old)[0] == 0, "same-repository", "")
+        code, out = go(plan_of(d), locks={})  # a commit older than the file: said
+        expect(code == 0 and "swarm-core not compared" in out, "no-lock", (code, out))
+        own = {k: v for k, v in locks.items() if k[0] != ADAPTER}  # another repository's: said
+        code, out = go(plan_of(d), locks=own)
+        expect(code == 0 and "swarm-core not compared" in out, "adapter-unreadable", (code, out))
+        # one arm of two on a stale commit: named
+        both = dict(locks)
+        both["swarm-routing/AntHocNet", SHA2] = lock("swarm-routing/swarm-core", "8" * 40)
+        code, _ = go(plan_of(d, pins={"quiet": {"source_sha": SHA2}}), locks=both)
+        expect("quiet: source_sha" in str(code) and "control:" not in str(code), "arm", code)
+        if not no_yaml():  # a prebuilt image: the caller builds nothing for it
+            wrong = plan_of(d, dependencies={"swarm-core": CORE2})
+            code, out = go(wrong, caller=BOTH_CALLER, locks={})
+            expect(code == 0 and "builds no dependency" in out, "prebuilt", (code, out))
+        for bad in ({}, [], {"swarm-core": "abc"}, {"swarm-core": 1}, None):
+            try:
+                plan_of(d, dependencies=bad)
+            except SystemExit as e:
+                expect("dependencies is a mapping" in str(e), "format", e)
+            else:
+                expect(False, "format-accepted", bad)
+        if not no_yaml():  # a module name YAML reads as a number
+            path = os.path.join(d, "number.yaml")
+            with open(path, "w") as f:
+                f.write(
+                    json.dumps(dict(PLAN, dependencies={"1": CORE})).replace('"1": "c', '1: "c')
+                )
+            try:
+                cp.load_plan(path)
+            except SystemExit as e:
+                expect("dependencies is a mapping" in str(e), "number", e)
+            else:
+                expect(False, "number-accepted", "")
+        # a build job that names no dependency is not a prebuilt one
+        none = PIN_CALLER.split("      dependencies:")[0]
+        code, _ = go(plan_of(d, dependencies=PINS), caller=none)
+        expect(f"swarm-core -, not {CORE}" in str(code), "build-without", code)
+        # a job switched off builds nothing: its other commits are not the caller's
+        old_job = PIN_CALLER.split("jobs:\n")[1].replace(CORE, CORE2)
+        for off in ("false", "${{ false }}", "'false'  # retired"):
+            job = old_job.replace("  cell:\n", f"  # the old one\n  old:\n    if: {off}\n")
+            code, out = go(plan_of(d, dependencies=PINS), caller=PIN_CALLER + job)
+            expect(code == 0 and CORE2 not in out, "job-off", (off, code, out))
+        # a step switched off leaves its job on
+        on = old_job.replace("  cell:\n", "  b:\n    steps:\n      - run: x\n        if: false\n")
+        code, _ = go(plan_of(d, dependencies=PINS), caller=PIN_CALLER + on)
+        expect("different dependencies" in str(code), "job-on", code)
+        # a caller that is not understood is refused, never taken as prebuilt
+        two = old_job.replace("  cell:\n", "  b:\n")
+        for name, text, want in (
+            ("not-a-workflow", "a: b", "not a workflow"),
+            ("no-active-job", PIN_CALLER.replace("  cell:\n", "  cell:\n    if: false\n"),
+             "no active job"),
+            ("not-a-locator", PIN_CALLER.replace(CORE, "main"), "is not name=owner/repo@<commit>"),
+            ("two-sets", PIN_CALLER + two, "name different dependencies"),
+        ):  # fmt: skip
+            code, _ = go(plan_of(d, dependencies=PINS), caller=text)
+            expect("nothing known" in str(code) and want in str(code), name, code)
+        kept, sys.modules["yaml"] = sys.modules["yaml"], None
+        try:
+            code, _ = go(plan_of(d, dependencies=PINS))
+            expect("PyYAML is not installed" in str(code), "no-yaml", code)
+        finally:
+            sys.modules["yaml"] = kept
+        # a frozen campaign is compared at its tag, not at the branch
+        cp.save_state(work, {"ref": {"tag": "campaign/vtest"}})
+        fake = FakeGh(caller=PIN_CALLER.replace(CORE, CORE2))
+        fake.callers["campaign/vtest"], fake.locks = PIN_CALLER, locks
+        code, _ = validate(plan_of(d, freeze=True, dependencies=PINS), fake, work=work)
+        expect(code == 0, "frozen", code)
+
+
+@case("dispatch, collect: a plan's dependencies are held (#454)")
+def _held_dependencies():
+    if no_yaml():
+        return
+    with tempfile.TemporaryDirectory() as d:
+        stale = plan_of(d, freeze=True, dependencies=dict(PINS, **{"swarm-core": CORE2}))
+        for kw in ({}, {"dry_run": True}):
+            fake, work = FakeGh(caller=PIN_CALLER), os.path.join(d, "w")
+            err = dispatch(stale, work, fake, **kw)
+            expect("dispatch refused: the plan's dependencies" in err and not fake.dispatched
+                   and not fake.tags and not os.path.exists(work), "refused", err)  # fmt: skip
+        plan = plan_of(d, dependencies=PINS)
+        fake = FakeGh(caller=PIN_CALLER, modules=f"anthocnet@{SHA},{DEPS.rstrip(',')}")
+        err = dispatch(plan, os.path.join(d, "ok"), fake)
+        expect(len(fake.dispatched) == 2, "sent", err)
+        # the commit the tag will name is the one checked, not the branch's file
+        fake = FakeGh(caller=PIN_CALLER)
+        fake.callers[fake.heads["main"]] = PIN_CALLER.replace(CORE, CORE2)
+        err = dispatch(plan_of(d, freeze=True, dependencies=PINS), os.path.join(d, "mv"), fake)
+        expect("dispatch refused" in err and not fake.tags and not fake.dispatched, "moved", err)
+        fake = FakeGh(caller=PIN_CALLER, modules=f"anthocnet@{SHA},{DEPS.rstrip(',')}")
+        real, seen = fake, []
+
+        def moving(*args, **kw):
+            out = real(*args, **kw)
+            if "/commits/" in args[0]:  # a push lands right after the commit is read
+                seen.append(out.strip())
+                fake.heads["main"] = "b" * 40
+            return out
+
+        err = dispatch(plan_of(d, freeze=True, dependencies=PINS), os.path.join(d, "mv2"), moving)
+        expect(seen == ["a" * 40] and list(fake.tags.values()) == seen, "one-commit", (seen, err))
+        # the first collected cell does not decide: the plan does
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "c"))
+        log_file(work, "quiet/sat\t13\n")
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n" + prov(deps=DEPS2))
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 1 and f"swarm-core {CORE2}, not {CORE} (the plan)" in err
+               and "state.json" not in err and not os.listdir(out), "collect", err)  # fmt: skip
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n" + prov(deps=DEPS))
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 0 and len(os.listdir(out)) == 1, "collect-ok", err)
+        # no modules=: a build cell is not shown to hold the plan's set
+        bare = f"##PROV## commit={SHA} ref=main run_id=1 attempt=1 image={IMAGE}"
+        write_run(src, "quiet/sat", f"##RUN## 1 anthocnet 99\n{bare}\n")
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 1 and "dependencies not named" in err and "renamed sat-vtest-quiet.txt.rejected" in err,
+               "collect-unnamed", (code, err))  # fmt: skip
+        # its image is not its base: prebuilt, exempt whatever its image was built from
+        base = "ghcr.io/swarm-routing/ns3-dev:t@sha256:" + "e" * 64
+        write_run(
+            src, "quiet/sat", f"##RUN## 1 anthocnet 99\n{bare} base={base} modules={DEPS2}x@{SHA}\n"
+        )
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 0, "collect-prebuilt", (code, err))
+        same = f"ghcr.io/swarm-routing/ns3-dev:t@{IMAGE.rpartition('@')[2]}"  # build mode
+        write_run(
+            src, "quiet/sat", f"##RUN## 1 anthocnet 99\n{bare} base={same} modules={DEPS2}x@{SHA}\n"
+        )
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 1 and f"swarm-core {CORE2}" in err, "collect-build-mode", (code, err))
+
+
+@case("runs.tsv: rows appended while a collect --redispatch rewrites it survive (#574)")
+def _log_lock():
+    import threading
+
+    with tempfile.TemporaryDirectory() as d:
+        log_file(d, "gone\t1\n")
+        with cp.log_lock(d):
+            t = threading.Thread(target=cp.append_log, args=(d, "new", 2))
+            t.start()
+            t.join(0.3)  # it waits for the lock
+            cp.write_log(d, {k: v for k, v in cp.read_log(d).items() if k != "gone"})
+        t.join()
+        expect(cp.read_log(d) == {"new": "2"}, "append-kept", cp.read_log(d))
 
 
 @case("collect: a timed-out run's stub, or no ##PROV##, is not a result")
