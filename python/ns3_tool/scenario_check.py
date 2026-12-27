@@ -1339,6 +1339,7 @@ LEO_EARTH_KM = 6371.0
 LEO_CITY_PAIRS = 4
 LEO_CITIES = 6  # of those pairs
 LEO_ACCESS_SEGMENTS = 56  # the /16s 10.200 to 10.255, one per access site
+LEO_MAX_SATS = 1638344  # two ISLs each, a /30 per ISL, below those /16s (kMaxSats)
 LEO_LAST_START_S = 5.0
 
 
@@ -1376,6 +1377,8 @@ def cmd_preflight_leo(a):
         report("FAIL", f"--altitude={a.altitude:g} must be above 0 km (ns-3 abort)")
         return verdict()
     n = a.planes * a.sats
+    if n > LEO_MAX_SATS:
+        report("FAIL", f"{n} satellites: only {LEO_MAX_SATS} have ISL addresses (harness abort)")
     radius = LEO_EARTH_KM + a.altitude
     chord = 2 * radius * math.sin(math.pi / a.sats)
     limb = 2 * math.sqrt(radius**2 - LEO_EARTH_KM**2)
@@ -1431,6 +1434,8 @@ def cmd_preflight_leo(a):
                 "FAIL",
                 f"--massFailAt={a.massFailAt:g}s is not inside the traffic (--time={time:g}s)",
             )
+        elif a.massFailFrac <= 0:
+            report("FAIL", f"--massFailFrac={a.massFailFrac:g} fails no satellite: above 0 needed")
         else:
             print(
                 f"  mass failure: {100 * a.massFailFrac:g} % of the satellites at {a.massFailAt:g} s"

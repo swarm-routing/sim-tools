@@ -212,6 +212,8 @@ def test_preflight_leo():
         (("--clockOffset", "-1", "--time", "14.5"), "WARN", "no handover clock tick"),
         (("--massFailAt", "299"), "FAIL", "not inside the traffic"),
         (("--massFailAt", "0"), "FAIL", "schedules no mass failure"),
+        (("--massFailAt", "150", "--massFailFrac", "0"), "FAIL", "fails no satellite"),
+        (("--planes", "2000", "--sats", "1000"), "FAIL", "only 1638344 have ISL addresses"),
         (("--islDown", "1"), "FAIL", "fraction of the time"),
         (("--sagin", "1", "--haps", "0"), "FAIL", "--sagin needs --haps >= 1"),
         (("--sagin", "1", "--haps", "10"), "FAIL", "60 access segments"),
