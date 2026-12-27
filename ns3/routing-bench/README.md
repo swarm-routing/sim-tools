@@ -31,7 +31,7 @@ it depends on none of them.
 | `model/isl-grid.cc`, `model/satellite-harness.h` | the ISL torus harness (`isl-grid`, sim-tools#5): the +Grid of point-to-point links, its traffic, its three cells (a scripted break, removed links, a loaded corridor) and its output: `bench::RunIslGrid()` |
 | `model/leo-walker.cc` | the moving constellation (`leo-walker`, sim-tools#5; ns-3 >= 3.48): a Walker shell serving ground stations, its handovers and failures, the space-air-ground layer (`--sagin`) and its output: `bench::RunLeoWalker()` |
 | `model/leo-geo-greedy.h/.cc` | `leo-walker`'s own control arm, `geo-greedy`, and the location service it reads; registered by that harness only |
-| `model/satellite-common.h/.cc` | what the satellite harnesses share: the measurement on wired links, the arm list from the registry and its refusals, the livelock watch around a run; not part of the API |
+| `model/satellite-common.h/.cc` | what the satellite harnesses share: the measurement on wired links, the arm list from the registry and its refusals, the livelock watch around a run, and the count of the deliveries FlowMonitor skips because AODV rewrote their source (NS3-009); not part of the API |
 | `model/icmp-error-guard-routing.h/.cc` | the ICMP no-route guard (NS3-001): a decorator around any `Ipv4RoutingProtocol` that applies nsnam/ns-3-dev!3101's suppression rules, or vetoes every no-route error (`IcmpNoRouteMode::VetoAll`, NS3-008) |
 | `helper/icmp-error-guard-helper.h/.cc` | `IcmpErrorGuardHelper`: wraps whatever another `Ipv4RoutingHelper` creates in the guard, and sums its counters |
 | `helper/stock-arms.h/.cc` | `RegisterStockArms()`: `aodv` (behind the ICMP no-route guard, every no-route error vetoed, NS3-008), `olsr`, `dsdv` and `hwmp` (with its 802.11s devices) |
@@ -248,8 +248,9 @@ overrides none runs as an ordinary protocol:
   global-knowledge bound, not a protocol. `Scheduled`: predicted changes
   (handovers) that way, and each unpredicted failure by a link-state flood the
   harness runs over the links that are up: `Arm::LearnLinkState()` is called at
-  each node when the flood reaches it, and every transmission of it counts in
-  the arm's NRL (120 bytes each).
+  each node when the flood reaches it, never with an older state than the node
+  already has, and every transmission of it counts in the arm's NRL (120 bytes
+  each).
 - **`RunContext::position`**: where a node is, for a protocol that routes on
   positions. A ground station's mobility model answers in local coordinates and
   a satellite's in Earth-centred ones, so `GetPosition()` cannot be used. The

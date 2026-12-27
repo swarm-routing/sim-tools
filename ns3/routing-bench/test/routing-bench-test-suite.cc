@@ -37,6 +37,7 @@
 #include "ns3/livelock-watch.h"
 #include "ns3/olsr-helper.h"
 #include "ns3/output-stream-wrapper.h"
+#include "ns3/pointer.h"
 #include "ns3/random-variable-stream.h"
 #include "ns3/routing-bench-arm.h"
 #include "ns3/satellite-harness.h"
@@ -294,17 +295,42 @@ public:
         }
     }
     void LearnLinkState(RunContext&, Ptr<Node> node, Ptr<Channel> channel, bool down) override {
-        if (node && channel) ++(down ? m_down : m_up);
+        if (!node || !channel) return;
+        ++(down ? m_down : m_up);
+        Belief& b = m_beliefs[{node->GetId(), channel}];
+        b.down = down;
+        ++b.told;
+        Simulator::Schedule(Seconds(1), &LeoProbeArm::CheckBelief, this, &b, channel, false, 0);
     }
     void EmitDiagnostics(RunContext& run, const Measurement& m, double, std::ostream& os) override {
         os << "# leo-probe nodes=" << run.nodes.GetN() << " addressed=" << m_addressed
            << " positive=" << m_positive << " period=" << run.linkDelayPeriod
            << " flooded=" << (m.LinkStateFloods() > 0)
            << " control=" << (m.ControlPackets() > 0) << " down=" << (m_down > 0)
-           << " up=" << (m_up > 0) << "\n";
+           << " up=" << (m_up > 0) << "\n"
+           << "# leo-probe-order down=" << (m_down > 0) << " wrong=" << m_wrong << "\n";
     }
 
 private:
+    struct Belief {
+        bool down = false;
+        uint64_t told = 0;
+    };
+    /// #550: a flood takes far less than 1 s, so a node that disagrees with
+    /// the link for 1 s and is told nothing in that time stays wrong.
+    void CheckBelief(const Belief* b, Ptr<Channel> channel, bool again, uint64_t told) {
+        PointerValue failed;  // the harness's failure: an error model on the devices
+        channel->GetDevice(0)->GetAttribute("ReceiveErrorModel", failed);
+        if (b->down == (failed.GetObject() != nullptr)) return;
+        if (!again) {
+            Simulator::Schedule(Seconds(1), &LeoProbeArm::CheckBelief, this, b, channel, true, b->told);
+        } else if (b->told == told) {
+            ++m_wrong;
+        }
+    }
+
+    std::map<std::pair<uint32_t, Ptr<Channel>>, Belief> m_beliefs;
+    uint64_t m_wrong = 0;
     uint32_t m_addressed = 0, m_positive = 0;
     uint64_t m_down = 0, m_up = 0;
 };
@@ -2248,7 +2274,9 @@ private:
             row >> marker >> seed >> name >> v;
             return v;
         };
-        NS_TEST_ASSERT_MSG_GT(pdr(res[0].output, "aodv"), 90.0, "aodv delivers on the torus");
+        // Every packet arrives, those AODV queued before it had a route included
+        // (NS3-009: it rewrites their source, and FlowMonitor alone skips them).
+        NS_TEST_ASSERT_MSG_EQ(pdr(res[0].output, "aodv"), 100.0, "aodv delivers on the torus");
         NS_TEST_ASSERT_MSG_GT(pdr(res[2].output, "olsr"), 50.0, "olsr delivers on the torus");
         NS_TEST_ASSERT_MSG_GT(pdr(res[4].output, "dsdv"), 0.0,
                               "dsdv runs with one link per satellite");
@@ -2361,6 +2389,12 @@ private:
             // The product wraps to 65536 in 32 bits.
             with({"--protocols=olsr", "--planes=65536", "--sats=65537"}),  // 11
             with({"--protocols=olsr", "--sagin", "--haps=10"}),            // 12
+            // #550: outages shorter than the floods' paths differ by.
+            with({"--protocols=leo-probe", "--islDown=0.002", "--islMeanDown=0.005",
+                  "--massFailAt=-1"}),  // 13
+            {"--planes=8", "--sats=8", "--altitude=2000", "--minElevation=10",  // 14
+             "--sagin", "--flows=4", "--time=40", "--delayUpdate=1000", "--clock=1000",
+             "--clockOffset=1000", "--protocols=aodv"},
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunLeoWalker, "leo-walker");
@@ -2401,8 +2435,27 @@ private:
             MarkerLines(res[5].output, "# leo-probe "),
             "# leo-probe nodes=88 addressed=88 positive=88 period=0.1 flooded=1 control=1 down=1 up=1\n",
             "the same through the air layer");
+        NS_TEST_ASSERT_MSG_EQ(res[13].status, 0, "run 13 exits cleanly:\n" << res[13].errors);
+        NS_TEST_ASSERT_MSG_EQ(MarkerLines(res[13].output, "# leo-probe-order "),
+                              "# leo-probe-order down=1 wrong=0\n",
+                              "#550: a repaired link is not reported down by an older flood");
         NS_TEST_ASSERT_MSG_NE(MarkerLines(res[5].output, "# anchor sagin "), "",
                               "the air layer's geometry line");
+
+        // #534: a city's packets leave through several interfaces, so stock AODV
+        // rewrites the source of those it queued (NS3-009): ##RUN## counts them
+        // as the books do.
+        NS_TEST_ASSERT_MSG_EQ(res[14].status, 0, "run 14; stderr:\n" << res[14].errors);
+        double offered = 0.0, delivered = 0.0;
+        std::istringstream books(MarkerLines(res[14].output, "# account aodv "));
+        for (std::string word; books >> word;) {
+            if (word.rfind("offered=", 0) == 0) offered += std::stod(word.substr(8));
+            if (word.rfind("delivered=", 0) == 0) delivered += std::stod(word.substr(10));
+        }
+        NS_TEST_ASSERT_MSG_GT(delivered, 0.0, "the books of run 14");
+        NS_TEST_ASSERT_MSG_EQ_TOL(field(res[14].output, "aodv", kPdr),
+                                  100.0 * delivered / offered, 0.005 + 1e-9,
+                                  "##RUN## PDR = the # account books");
 
         const std::array<std::pair<std::size_t, const char*>, 7> refused{{
             {6, "unknown protocol 'no-such-arm'"},

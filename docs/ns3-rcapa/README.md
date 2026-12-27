@@ -24,6 +24,9 @@ format.
 | [`ns3-rcapa-wifi-energy-early-off.md`](ns3-rcapa-wifi-energy-early-off.md) | NS3-006: WifiRadioEnergyModel switches itself OFF before its BasicEnergySource depletes | [swarm-routing/sim-tools#480](https://github.com/swarm-routing/sim-tools/issues/480) |
 | [`ns3-rcapa-wifi-off-mid-tx.md`](ns3-rcapa-wifi-off-mid-tx.md) | NS3-007: `WifiPhy::SetOffMode` during a no-ack transmission aborts on a null MPDU | [swarm-routing/sim-tools#481](https://github.com/swarm-routing/sim-tools/issues/481) |
 | [`ns3-rcapa-aodv-icmp-flood.md`](ns3-rcapa-aodv-icmp-flood.md) | NS3-008: ns-3.49's no-route ICMP errors flood route discoveries under AODV | [swarm-routing/sim-tools#510](https://github.com/swarm-routing/sim-tools/issues/510) |
+| [`ns3-rcapa-aodv-queued-source.md`](ns3-rcapa-aodv-queued-source.md) | NS3-009: AODV and DSDV rewrite a queued packet's source address when its route is found | [swarm-routing/sim-tools#570](https://github.com/swarm-routing/sim-tools/issues/570) |
+| [`ns3-rcapa-aodv-reply-seqno.md`](ns3-rcapa-aodv-reply-seqno.md) | NS3-010: AODV's destination raises its sequence number only for a request exactly one ahead (not a bug) | [swarm-routing/sim-tools#576](https://github.com/swarm-routing/sim-tools/issues/576) |
+| [`ns3-rcapa-aodv-stale-route.md`](ns3-rcapa-aodv-stale-route.md) | NS3-011: AODV does not raise a lost destination's sequence number when a route breaks | [swarm-routing/sim-tools#577](https://github.com/swarm-routing/sim-tools/issues/577) |
 | [`ns3-rcapa-upstream-report-tracking.md`](ns3-rcapa-upstream-report-tracking.md) | PROC-001 (process, ours): upstream reports have no owner after filing | [swarm-routing/ns3-tools#247](https://github.com/swarm-routing/ns3-tools/issues/247) |
 
 ## What an RCAPA answers

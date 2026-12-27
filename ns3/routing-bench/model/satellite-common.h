@@ -113,6 +113,14 @@ std::string KeepMarkerFields(const std::string& text, const std::string& marker,
 /// of nodes that took it.
 uint32_t SetHopTime(const ns3::NodeContainer& nodes, double seconds);
 
+/// Make `monitor` count the deliveries it skips because the packet's source
+/// address changed under way. Stock AODV and DSDV rewrite the source of a packet
+/// they queued for a route (NS3-009), which only a node with several interfaces
+/// shows; FlowMonitor takes such a packet for an encapsulated one, so the row
+/// was lower than what the application received (sim-tools#534). Call after
+/// FlowMonitorHelper::InstallAll(). A run without such a packet is unchanged.
+void CountRewrittenSources(ns3::Ptr<ns3::FlowMonitor> monitor);
+
 /// Simulator::Run() under the livelock watch (NS3-001): a run whose simulated
 /// time stands still for `limit` events ends the process with kLivelockExit and
 /// a message naming `arm` and `seed`. 0: no watch.
