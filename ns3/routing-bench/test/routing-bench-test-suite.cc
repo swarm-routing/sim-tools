@@ -2274,7 +2274,9 @@ private:
             row >> marker >> seed >> name >> v;
             return v;
         };
-        NS_TEST_ASSERT_MSG_GT(pdr(res[0].output, "aodv"), 90.0, "aodv delivers on the torus");
+        // Every packet arrives, those AODV queued before it had a route included
+        // (NS3-009: it rewrites their source, and FlowMonitor alone skips them).
+        NS_TEST_ASSERT_MSG_EQ(pdr(res[0].output, "aodv"), 100.0, "aodv delivers on the torus");
         NS_TEST_ASSERT_MSG_GT(pdr(res[2].output, "olsr"), 50.0, "olsr delivers on the torus");
         NS_TEST_ASSERT_MSG_GT(pdr(res[4].output, "dsdv"), 0.0,
                               "dsdv runs with one link per satellite");
@@ -2390,6 +2392,9 @@ private:
             // #550: outages shorter than the floods' paths differ by.
             with({"--protocols=leo-probe", "--islDown=0.002", "--islMeanDown=0.005",
                   "--massFailAt=-1"}),  // 13
+            {"--planes=8", "--sats=8", "--altitude=2000", "--minElevation=10",  // 14
+             "--sagin", "--flows=4", "--time=40", "--delayUpdate=1000", "--clock=1000",
+             "--clockOffset=1000", "--protocols=aodv"},
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunLeoWalker, "leo-walker");
@@ -2436,6 +2441,21 @@ private:
                               "#550: a repaired link is not reported down by an older flood");
         NS_TEST_ASSERT_MSG_NE(MarkerLines(res[5].output, "# anchor sagin "), "",
                               "the air layer's geometry line");
+
+        // #534: a city's packets leave through several interfaces, so stock AODV
+        // rewrites the source of those it queued (NS3-009): ##RUN## counts them
+        // as the books do.
+        NS_TEST_ASSERT_MSG_EQ(res[14].status, 0, "run 14; stderr:\n" << res[14].errors);
+        double offered = 0.0, delivered = 0.0;
+        std::istringstream books(MarkerLines(res[14].output, "# account aodv "));
+        for (std::string word; books >> word;) {
+            if (word.rfind("offered=", 0) == 0) offered += std::stod(word.substr(8));
+            if (word.rfind("delivered=", 0) == 0) delivered += std::stod(word.substr(10));
+        }
+        NS_TEST_ASSERT_MSG_GT(delivered, 0.0, "the books of run 14");
+        NS_TEST_ASSERT_MSG_EQ_TOL(field(res[14].output, "aodv", kPdr),
+                                  100.0 * delivered / offered, 0.005 + 1e-9,
+                                  "##RUN## PDR = the # account books");
 
         const std::array<std::pair<std::size_t, const char*>, 7> refused{{
             {6, "unknown protocol 'no-such-arm'"},

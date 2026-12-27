@@ -7,15 +7,19 @@
 
 #include "ns3/abort.h"
 #include "ns3/double.h"
+#include "ns3/flow-monitor.h"
+#include "ns3/ipv4-l3-protocol.h"
 #include "ns3/ipv4-routing-protocol.h"
 #include "ns3/ipv4.h"
 #include "ns3/livelock-watch.h"
+#include "ns3/node-list.h"
 #include "ns3/simulator.h"
 #include "ns3/udp-header.h"
 
 #include <algorithm>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 
 using namespace ns3;
@@ -157,6 +161,52 @@ uint32_t SetHopTime(const NodeContainer& nodes, double seconds) {
         if (rp && rp->SetAttributeFailSafe("HopTime", DoubleValue(seconds))) ++took;
     }
     return took;
+}
+
+namespace {
+
+/// One local delivery: FlowMonitor's own probe reports it unless the source or
+/// the destination differs from those it tagged the packet with; report it here
+/// when only the source does. The tag's class is private to ipv4-flow-probe.cc,
+/// so it is made from its TypeId and read as it serializes itself: flow id,
+/// packet id, packet size, source, destination.
+void ReportRewrittenSource(Ptr<FlowMonitor> monitor, const Ipv4Header& ip, Ptr<const Packet> p,
+                           uint32_t) {
+    static const TypeId tid = TypeId::LookupByName("ns3::Ipv4FlowProbeTag");
+    for (ByteTagIterator it = p->GetByteTagIterator(); it.HasNext();) {
+        ByteTagIterator::Item item = it.Next();
+        if (item.GetTypeId() != tid) continue;
+        std::unique_ptr<ObjectBase> made(tid.GetConstructor()());
+        Tag* tag = dynamic_cast<Tag*>(made.get());
+        NS_ABORT_MSG_IF(!tag, "ns3::Ipv4FlowProbeTag is no longer a Tag");
+        item.GetTag(*tag);
+        std::vector<uint8_t> bytes(tag->GetSerializedSize());
+        NS_ABORT_MSG_IF(bytes.size() != 20, "ns3::Ipv4FlowProbeTag has another layout");
+        tag->Serialize(TagBuffer(bytes.data(), bytes.data() + bytes.size()));
+        TagBuffer in(bytes.data(), bytes.data() + bytes.size());
+        const uint32_t flowId = in.ReadU32(), packetId = in.ReadU32();
+        in.ReadU32();  // the size at the first send; the probe reports the received one
+        uint8_t src[4], dst[4];
+        in.Read(src, sizeof src);
+        in.Read(dst, sizeof dst);
+        if (Ipv4Address::Deserialize(dst) == ip.GetDestination() &&
+            Ipv4Address::Deserialize(src) != ip.GetSource()) {
+            monitor->ReportLastRx(monitor->GetAllProbes().front(), flowId, packetId,
+                                  p->GetSize() + ip.GetSerializedSize());
+        }
+        return;  // the first tag, as the probe reads it
+    }
+}
+
+}  // namespace
+
+void CountRewrittenSources(Ptr<FlowMonitor> monitor) {
+    for (uint32_t i = 0; i < NodeList::GetNNodes(); ++i) {
+        if (Ptr<Ipv4L3Protocol> l3 = NodeList::GetNode(i)->GetObject<Ipv4L3Protocol>()) {
+            l3->TraceConnectWithoutContext("LocalDeliver",
+                                           MakeBoundCallback(&ReportRewrittenSource, monitor));
+        }
+    }
 }
 
 void RunWatched(uint64_t limit, const std::string& arm, uint32_t seed) {
