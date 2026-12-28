@@ -443,15 +443,21 @@ def unlisted(s):
 
 
 def share(path, new):
-    """Merge `new` into the shared file at `path`; (samples now, how many new). A
-    sample of an unlisted repository is written without the name."""
+    """Merge `new` into the shared file at `path`; (samples now, how many new, how
+    many of them written without the name of their unlisted repository)."""
     old = read_samples(path)
-    kept = thin([{**s, "repo": None} if unlisted(s) else s for s in merge(old, new)])
+    rows = [({**s, "repo": None} if unlisted(s) else s, unlisted(s)) for s in merge(old, new)]
+    kept = thin([s for s, _bare in rows])
+    bare = {id(s) for s, bare in rows if bare}
     known = {_sample_id(s) for s in old}
     with open(path, "w") as f:
         for s in kept:
             f.write(_shared_line(s))
-    return len(kept), sum(_sample_id(s) not in known for s in kept)
+    return (
+        len(kept),
+        sum(_sample_id(s) not in known for s in kept),
+        sum(id(s) in bare for s in kept),
+    )
 
 
 # --- the fit ------------------------------------------------------------------
@@ -517,8 +523,9 @@ class Fits(dict):
 
 def image_fit(samples, own=None, nodes=None):
     """fit() over the samples of one image: `own`, the reference of the image the
-    job runs, when the samples its fit uses reach the job's `nodes` (#580), else
-    the one with most (the newest, last recorded, on a tie), with its digest as `image` (#467), `of`:
+    job runs, when the samples its fit uses reach the job's `nodes` (#580), else,
+    of the images whose samples do (of all, when none does), the one with most
+    (the newest, last recorded, on a tie), with its digest as `image` (#467), `of`:
     RATE over its samples with cpu_s, WALL when it has none (#514), and `other`:
     what to say when `own` is given and the fit is not of it ('' otherwise)."""
     by = {}
@@ -531,10 +538,10 @@ def image_fit(samples, own=None, nodes=None):
     # A CPU time of 0 is no reading: fitted, it would price a job at nothing.
     read = {i: [s for s in group if s.get("cpu_s")] for i, group in by.items()}
     image = image_digest(own)
-    fitted = read.get(image) or by.get(image, []) if image else []  # what the fit would use
-    reach = max((s["nNodes"] for s in fitted), default=0)
-    if not reach or reach < (nodes or 0):
-        image = max(reversed(by), key=lambda i: len(by[i]))
+    # The images whose fit covers the job's size, by the samples that it would use.
+    reach = [i for i in by if max(s["nNodes"] for s in read[i] or by[i]) >= (nodes or 0)]
+    if not image or image not in reach:
+        image = max(reversed(reach or list(by)), key=lambda i: len(by[i]))
     other = ""
     if own and (image is None or image != image_digest(own)):
         other = "of another image" if image else "of an image not recorded"
@@ -1071,9 +1078,8 @@ def main(argv=None):
         return
     if a.cmd == "share":
         new = path_samples(*(a.paths or [store_path(cache)]))
-        total, added = share(a.file, new)
+        total, added, unnamed = share(a.file, new)
         bare = sum(not s.get("image") for s in new)
-        unnamed = sum(map(unlisted, new))
         print(
             f"{len(new)} sample(s) read, {added} added, {total} in {a.file}"
             + (f"; {bare} without an image digest not shared" if bare else "")

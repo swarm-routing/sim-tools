@@ -491,7 +491,7 @@ def test_shared():
             for t in range(1, 1001)
             for r in rows(two, 2, 1.0, t)
         ]
-        total, _new = cost.share(path, long)
+        total, *_ = cost.share(path, long)
         check(0 < total < cost.SHARED_MAX and os.path.getsize(path) < 1e6
               and cost.read_samples(path)[-1] == long[-1],
               f"share: bounded in bytes, the newest kept ({total}, {os.path.getsize(path)})")  # fmt: skip
@@ -522,16 +522,18 @@ def test_shared():
                 f.write(json.dumps({"kind": "overhead", "id": "run:1", **bad}) + "\n")
         check(cost.read_samples(path) == [], "read: a row the estimate cannot use is skipped")
         os.remove(path)
-        check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
+        check(
+            cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5, 0), "share: 5 a point, none bare"
+        )
         check([x["seed"] for x in cost.read_samples(path)] == [4, 5, 6, 7, 8], "share: the newest")
         tag = rows("ghcr.io/o/i:latest", 3, 1.0)
-        check(cost.share(path, tag) == (5, 0), "share: a tag is no image digest")
+        check(cost.share(path, tag) == (5, 0, 0), "share: a tag is no image digest")
         with open(path, "ab") as f:
             f.write(b"\xff\xfe\n")
         check(len(cost.read_samples(path)) == 5, "read: a line that is not UTF-8 is skipped")
-        check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0), "share: again, nothing new")
+        check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0, 0), "share: again, nothing new")
         many = [r for t in range(1, cost.SHARED_MAX) for r in rows(two, 2, 1.0, t)]
-        total, _new = cost.share(path, many)
+        total, *_ = cost.share(path, many)
         check(total == cost.SHARED_MAX and os.path.getsize(path) < 1e6,
               f"share: bounded ({total} lines, {os.path.getsize(path)} bytes)")  # fmt: skip
     committed = os.path.join(
@@ -594,6 +596,13 @@ def test_own_first():
             w, b = cost.arm_wall(fitted, *job, n, 300, config)
             says = cost.priced_by(fitted, "routing-compare", ["a"], "optimized", config, n)
             check(close(w, secs, 1e-3) and b == basis and says == of, f"reach {n}: {w} {b} {says}")
+    # Its own image has most samples and does not reach the job: an image that does.
+    most = grown + [{**s, "id": f"again{i}{s['id']}"} for i in range(4) for s in grown[:6]]
+    for arm, basis in (("a", "fit"), ("none", "bound:a")):
+        w, b = cost.arm_wall(
+            cost.fits(most, mine), "routing-compare", arm, "optimized", 100, 300, None
+        )
+        check(close(w, 36.0, 1e-3) and b == basis, f"most samples, no reach: {w} {b}")
     alone = cost.arm_wall(cost.fits(grown[:6], mine), "routing-compare", "a", "optimized", 100, 300)
     check(close(alone[0], 5.0, 1e-3), f"no other image: its own, beyond its reach ({alone})")
 
@@ -680,6 +689,10 @@ def test_own_first():
                   and "; 1 without their repository's name" in err.getvalue(),
                   f"share: an unlisted repository is not named ({text}, {err.getvalue()})")  # fmt: skip
         check(cost.read_samples(local) == named, "share: the local store keeps the name")
+        many = [{**s, "image": cost.image_digest(mine), "id": f"run:{n}"}
+                for n, s in enumerate(runs("o/secret", *range(9)))]  # fmt: skip
+        check(cost.share(os.path.join(d, "x"), many + runs("o/secret", 1.0)) == (5, 5, 5),
+              "share: counts the unnamed rows it writes, not those it reads")  # fmt: skip
     total = cost.job_estimates(jobs[:1], both + stored, 2, repo="o/two")[1]
     check(
         close(total, 12.0, 1e-9),

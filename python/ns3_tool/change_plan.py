@@ -1723,6 +1723,7 @@ def cmd_dispatch(plan, a):
     budget = cost.budget_of(a, plan)
     sent = read_log(work)
     state = load_state(work)
+    refresh = False
     if rolling_tags(plan):  # one digest per tag for the campaign's whole life
         # before the guard, which prices the image the jobs will run (#580); saved after it
         refresh = not a.reuse and not sent
@@ -1765,6 +1766,11 @@ def cmd_dispatch(plan, a):
                 f"dispatch refused: the plan's dependencies: {repo} {wf} at {at} "
                 f"builds {'; '.join(why)}"
             )
+    # The guard takes time: a parallel dispatch may have run on the old digest since.
+    if refresh and read_log(work):
+        sys.exit(
+            f"dispatch: {work}/runs.tsv logs cells since: the recorded digest stays, run again"
+        )
     ref = frozen_ref(plan, repo, state, a.dry_run, tagged)
     if not a.dry_run:
         save_state(work, state)

@@ -2283,6 +2283,21 @@ def _rolling_refresh():
         expect(f"image {TAG} = {ROLL1} (what the tag names now" in err
                and cp.load_state(work)["images"] == {TAG: ROLL2}, "rolling-refresh-dry-run",
                err)  # fmt: skip
+        # A parallel dispatch logs a cell on the old digest while the guard runs.
+        race, fake, real = os.path.join(d, "race"), FakeGh(), cp.budget_lines
+        shutil.copytree(work, race)
+
+        def slow(*args):
+            log_file(race, "control/grid\t7\n")
+            return ["estimate"], 1.0
+
+        cp.budget_lines = slow
+        try:
+            err = dispatch(rolling_of(d, budget_minutes=5), race, fake, cap=10, reuse=False)
+        finally:
+            cp.budget_lines = real
+        expect("the recorded digest stays, run again" in err and not fake.dispatched
+               and cp.load_state(race)["images"] == {TAG: ROLL2}, "rolling-race", err)  # fmt: skip
         fake = FakeGh()
         dispatch(rolling_of(d), work, fake, cap=10, reuse=False)
         expect({b["inputs"]["image"] for _u, b in fake.dispatched} == {ROLL1}
