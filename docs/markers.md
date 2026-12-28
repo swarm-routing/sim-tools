@@ -224,8 +224,9 @@ Where the fields sit depends on whether the arm asked for the book
 - **Every other arm** has them appended at the end of the line, after the
   hop fields, without `recovered=`/`recoveredPkts=`; its drop book, `overlap`
   and every other line keep their event meaning, byte for byte. A packet lost
-  twice counts twice there, so `# drops` can sum to more than 100 %:
-  `ns3-scenario-check` WARNs when the fates of every seed close, and FAILs
+  twice counts twice there, so `# drops` can sum to more than 100 %. Above
+  105 %, or with one column above 100 %, `ns3-scenario-check` WARNs when every
+  seed that `##CONFIG##` declares for the arm has fates that close, and FAILs
   otherwise (#589).
 
 **An arm may book a packet's fate itself** (sim-tools#501). A protocol that

@@ -1899,6 +1899,7 @@ def _termite_761():
 # #589: an arm that did not ask for the per-packet book, so its columns count
 # loss events (mac 45 %) while the fates on ##DROPID## count packets (20 %).
 EVENTS_589 = """\
+##CONFIG## scenario=paper nNodes=50 time=100 runs=1 firstRun=1 transport=udp protocols=hopnet
 ##DROPID## 1 hopnet hopTx=9000 hopRx=8000 ackedHops=8000 macDrops=450 reinjected=0 macTerminal=450 macLost=450 queue=0 hopLoss=600 overlap=-150 unackedRx=0 hopsMean=2.1000 hopsN=600 hopsDup=0 delivered=600 termMac=200 termRoute=50 termTtl=0 termOther=0 termTx=150 termAtNode=0 unseen=0
 ##RUN## 1 hopnet 60.0 100.0 1000.0 4.77 0.81 50.00 inf inf 0.4563
 AntHocNet protocol comparison (mean of 1 run(s))
@@ -1934,7 +1935,9 @@ def _drop_events_589():
 
 @case("#589 the drop columns still FAIL when the fates do not vouch for the cell")
 def _drop_events_589_fail():
-    fates = EVENTS_589[EVENTS_589.index(" delivered=") : EVENTS_589.index("\n")]
+    dropid = next(ln for ln in EVENTS_589.splitlines() if ln.startswith("##DROPID##"))
+    fates = dropid[dropid.index(" delivered=") :]
+    config = EVENTS_589.splitlines(keepends=True)[0]
     second_seed = EVENTS_589.replace(
         "##RUN## 1 hopnet",
         "##RUN## 2 hopnet 60.0 100.0 1000.0 4.77 0.81 50.00 inf inf 0.4563\n##RUN## 1 hopnet",
@@ -1944,6 +1947,10 @@ def _drop_events_589_fail():
         "a packet no hook saw": EVENTS_589.replace("unseen=0", "unseen=7"),
         "columns made from the fates": EVENTS_589.replace(" delivered=", " recovered=9 delivered="),
         "a seed without fates": second_seed,
+        "a declared seed the text lost": EVENTS_589.replace("runs=1 ", "runs=2 "),
+        "a seed block the text lost": EVENTS_589 + config.replace("firstRun=1", "firstRun=11"),
+        "no declared seeds": EVENTS_589.replace(config, ""),
+        "an arm no block declares": EVENTS_589.replace("protocols=hopnet", "protocols=aodv"),
         "a shortfall": EVENTS_589.replace("mac=45.00", "mac=10.00"),
         "a negative column": EVENTS_589.replace("chan=15.00", "chan=-1.00"),
     }.items():

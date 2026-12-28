@@ -2328,14 +2328,24 @@ def event_count_arms(path):
     loss of a packet that was sent again, so the columns can pass 100 % on a
     correct cell. The terminal fates on ##DROPID## (sim-tools#475) count each
     packet once: where every seed of the arm has them and they close
-    (unseen=0), the excess is that count and not a broken book. An arm with
-    `recovered=` asked for the book, its columns come from the fates, and an
-    excess there is a fault.
+    (unseen=0), the excess is that count and not a broken book. The seeds are
+    those ##CONFIG## declares for the arm (runs, firstRun, protocols; one line
+    per seed block), so an excerpt that lost some, or the line, vouches for
+    nothing. An arm with `recovered=` asked for the book, its columns come from
+    the fates, and an excess there is a fault.
     """
     with open(path) as fh:
         text = fh.read()
-    seeds, sound = {}, {}
+    declared, seeds, sound = {}, {}, {}
     for line in text.splitlines():
+        if line.startswith("##CONFIG## "):
+            cfg = dict(re.findall(r"\b(runs|firstRun|protocols)=(\S+)", line))
+            if len(cfg) == 3:
+                first = int(cfg["firstRun"])
+                for proto in cfg["protocols"].split(","):
+                    block = map(str, range(first, first + int(cfg["runs"])))
+                    declared.setdefault(proto, set()).update(block)
+            continue
         m = re.match(r"^\s*##(RUN|DROPID)##\s+(\d+)\s+([A-Za-z][\w-]*)\s", line)
         if not m:
             continue
@@ -2345,7 +2355,9 @@ def event_count_arms(path):
             fate = DROPID_FATE.match(line)
             closes = bool(fate) and int(fate.group(3)) == 0 and " recovered=" not in line
             sound.setdefault(proto, {})[seed] = closes and sound.get(proto, {}).get(seed, True)
-    return {p for p, by in sound.items() if all(by.values()) and set(by) == seeds[p]}
+    return {
+        p for p, by in sound.items() if all(by.values()) and set(by) == seeds[p] == declared.get(p)
+    }
 
 
 def check_drop_identity(path):
