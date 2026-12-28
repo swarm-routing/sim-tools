@@ -1929,6 +1929,9 @@ def _drop_events_589():
         f"expected one WARN naming the event count\n{out}",
     )
     # One column alone above 100 % is the same count, not a second fault.
+    # A key is a whole field: `runs=` inside another value is not the seed count.
+    _levels, out = run_cell(EVENTS_589.replace("transport=udp", "buildings=in/runs=a/b.txt"))
+    expect(drop_verdicts(out) == ["WARN"], "drop-events-key", out)
     _levels, out = run_cell(EVENTS_589.replace("mac=45.00", "mac=145.00"))
     expect(drop_verdicts(out) == ["WARN", "WARN"], "drop-events-column", out)
 
@@ -1946,6 +1949,9 @@ def _drop_events_589_fail():
         "no fates": EVENTS_589.replace(fates, ""),
         "only the closing field": EVENTS_589.replace(fates, " unseen=0"),
         "one fate field missing": EVENTS_589.replace(" termTx=150", ""),
+        "a fate field without its value": EVENTS_589.replace("termTx=150", "termTx="),
+        "a fate that is no count": EVENTS_589.replace("unseen=0", "unseen=0.5"),
+        "a seed count that is no number": EVENTS_589.replace("runs=1 ", "runs=x "),
         "a packet no hook saw": EVENTS_589.replace("unseen=0", "unseen=7"),
         "columns made from the fates": EVENTS_589.replace(" delivered=", " recovered=9 delivered="),
         "a seed without fates": second_seed,
