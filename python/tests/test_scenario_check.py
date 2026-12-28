@@ -1981,6 +1981,8 @@ def _drop_events_589_fail():
         "a fate that is no count": EVENTS_589.replace("unseen=0", "unseen=0.5"),
         "a fate int() cannot read": EVENTS_589.replace("unseen=0", "unseen=\u00b2"),
         "a seed count int() cannot read": EVENTS_589.replace("runs=1 ", "runs=\u00b2 "),
+        "a second block with no readable seed count": EVENTS_589
+        + config.replace("runs=1 ", "runs=x "),
         "a seed count that is no number": EVENTS_589.replace("runs=1 ", "runs=x "),
         "a packet no hook saw": EVENTS_589.replace("unseen=0", "unseen=7"),
         "columns made from the fates": EVENTS_589.replace(" delivered=", " recovered=9 delivered="),

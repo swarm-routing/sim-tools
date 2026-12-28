@@ -1532,6 +1532,13 @@ def _collect_undeclared():
     for args in ("", "--runs=2", "--protocols=aodv", "--runs=0 --protocols=aodv"):
         expect(cp.declared_seeds(args, config + rows) == want, "config-seeds", args)
         expect(cp.declared_seeds(args, rows) is None, "no-seeds", args)
+    # In plain numbers, not from the function every_seed() also uses; the harness
+    # skips an empty name.
+    flags = "--runs=4 --firstRun=5 --protocols=anthocnet,,aodv,"
+    want = cp.declared_seeds(flags, "")
+    expect(want == {"anthocnet": {5, 6, 7, 8}, "aodv": {5, 6, 7, 8}}, "seeds", want)
+    ran = "".join(f"##RUN## {s} {p} 1\n" for s in (5, 6, 7, 8) for p in ("anthocnet", "aodv"))
+    expect(cp.seeds_problem(want, ran) == "", "seeds-whole", ran)
     expect(cp.declared_seeds("--runs=1 --protocols=dsdv", config) == {"dsdv": {1}}, "flags-win", "")
     cells = {"old": {"workflow": "benchmark-cell.yml", "inputs": {"args": "--time=9"}}}
     for text, problem in ((rows, "warning"), (config + rows + "##RUN## 5 olsr 1\n", "olsr has seeds that are not the job's (5)"), (config + rows, ""), ("##BENCH## aodv 1\n", "warning"),
@@ -1552,7 +1559,9 @@ def _collect_conclusion():
 
     def fake(*args, **_k):
         rid = args[0].rsplit("/", 1)[1]
-        if rid not in states:  # nothing is downloaded: run 13 has no artifact
+        if args[0].endswith("/runs/13/artifacts"):
+            return json.dumps({"artifacts": []})
+        if rid not in states:  # nothing is downloaded
             raise AssertionError(args[0])
         return json.dumps(dict(zip(("status", "conclusion"), states[rid])))
 
@@ -1565,11 +1574,38 @@ def _collect_conclusion():
                   job="quiet/vanet-s1")  # fmt: skip
         code, err = collect(plan, work, None, out, redispatch=True)
         expect(code == 1 and os.listdir(out) == [], "conclusion", (code, err))
-        expect("quiet/vanet-s1\trun 11\tthe run is failure, not success: seeds 1 to 4 are missing\n" in err
-               and "quiet/sat\trun 13\tthe run is timed_out, not success: seeds 1 to 3 are missing\n" in err
+        expect("quiet/vanet-s1\trun 11\tthe run is failure, not success\n" in err
+               and "quiet/sat\trun 13\tthe run is timed_out, not success; anthocnet lacks 3 of 3 "
+               "seeds (1, 2, 3); aodv lacks" in err
                and "smaller seed blocks" in err
                and "quiet/vanet-s5: run 12 is in_progress\n" in err, "conclusion-why", err)  # fmt: skip
         expect(cp.read_log(work) == {"quiet/vanet-s5": "12"}, "conclusion-log", cp.read_log(work))
+        # A block that is not ready does not hide the next one, nor keep the
+        # file an earlier collect wrote for the cell.
+        states.update({"11": ("in_progress", None), "12": ("completed", "failure")})
+        old = os.path.join(out, "vanet-vtest-quiet.txt")
+        for first in ("quiet/vanet-s1\t11\n", ""):  # still running; not sent
+            log_file(work, first + "quiet/vanet-s5\t12\n")
+            open(old, "w").close()
+            write_run(os.path.join(work, "artifacts"), "12",
+                      "##RUN## 5 anthocnet 1\n##RUN## 6 anthocnet 1\n" + prov(), whole=False)  # fmt: skip
+            code, err = collect(plan, work, None, out, redispatch=True)
+            expect("run 12\tthe run is failure, not success; anthocnet lacks 2 of 4 seeds (7, 8)" in err
+                   and not os.path.exists(old) and "quiet/vanet-s5" not in cp.read_log(work),
+                   "conclusion-next", (first, err))  # fmt: skip
+
+
+@case("collect: a run rejected for its seeds sets no dependency commits (#606's review)")
+def _collect_partial_deps():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d)
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "w"))
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\n")
+        write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 1\n" + prov(deps=DEPS2), whole=False)
+        write_run(src, "quiet/vanet-s5", "##RUN## 5 anthocnet 1\n" + prov(deps=DEPS))
+        code, err = collect(plan, work, src, out)
+        expect("vanet-s1\trun 11\tanthocnet lacks" in err and "vanet-s5" not in err
+               and cp.load_state(work)["deps"]["swarm-core"] == CORE, "partial-deps", err)  # fmt: skip
 
 
 @case("collect: downloads each run's benchmark-cell artifact by run id")

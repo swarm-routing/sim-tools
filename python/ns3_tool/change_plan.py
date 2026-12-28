@@ -2085,12 +2085,13 @@ def declared_seeds(args, text):
         runs, first = (str(f.get(k, d)) for k, d in (("runs", ""), ("firstRun", 1)))
         if f.get("protocols") and first.isdecimal() and runs.isdecimal() and int(runs):
             block = set(range(int(first), int(first) + int(runs)))
-            return {p: block for p in str(f["protocols"]).split(",")}
+            return {p: block for p in str(f["protocols"]).split(",") if p}
     return None
 
 
 def seeds_problem(want, text):
-    """Why a job's ##RUN## rows are not each protocol's seeds, all and only ("" when they are)."""
+    """Why the ##RUN## rows of a job's protocols are not their seeds, all and only
+    ("" when they are). Rows of another protocol are not looked at."""
     try:
         got = bench_parse.parse_runs(text)
     except bench_parse.Malformed as e:
@@ -2140,23 +2141,29 @@ def cmd_collect(plan, a):
                     if run in UNFINISHED:
                         raise RuntimeError(f"run {rid} is {run}")
                     if run != "success":  # what it uploaded, if anything, may be a part (#604)
-                        block = sorted(
-                            set().union(*(declared_seeds(flags[label], "") or {}).values())
+                        try:  # it may have uploaded what it had
+                            if results_text(src) is None:
+                                fetch(repo, rid, src)
+                        except RuntimeError:
+                            pass
+                        text = results_text(src) or ""
+                        want = declared_seeds(flags[label], text)
+                        why = "seeds unknown" if want is None else seeds_problem(want, text)
+                        rejected.append(
+                            (label, rid, f"the run is {run}, not success; {why}".rstrip("; "))
                         )
-                        seeds = f": seeds {block[0]} to {block[-1]} are missing" if block else ""
-                        rejected.append((label, rid, f"the run is {run}, not success{seeds}"))
                         partial.add(label)
                         continue
                     if results_text(src) is None:
                         fetch(repo, rid, src)
                 except RuntimeError as e:
                     print(f"{label}: {e}", file=sys.stderr)
-                    break
+                    continue  # not ready; the cell's other runs are checked all the same
             else:
                 src = None
             text = results_text(src) if src else None
             if not rid or text is None:
-                break
+                continue
             if "##RUN##" not in text and "##BENCH##" not in text:
                 # A run killed at its time limit still uploads a stub with
                 # only the ##PROV## line; it is a missing run, not a result.
@@ -2169,10 +2176,7 @@ def cmd_collect(plan, a):
             if named:
                 why = why or named_deps_problem(prov, sha, named)
             elif deps is not None:  # one dependency set per campaign (#148)
-                if "deps" not in state:
-                    state["deps"] = deps
-                    save_state(work, state)
-                why = deps_problem(deps, state["deps"])
+                why = deps_problem(deps, state.get("deps", deps))
                 if why:
                     why = f"dependencies {why} (state.json deps)"
             if not why:  # every seed of the job (#604)
@@ -2185,6 +2189,9 @@ def cmd_collect(plan, a):
             if why:
                 rejected.append((label, rid, why))
                 continue
+            if deps is not None and "deps" not in state:  # the first accepted run's
+                state["deps"] = deps
+                save_state(work, state)
             bodies.append((label, rid, text))
         name = out_name(plan, cell, arm)
         if len(bodies) < len(labels):

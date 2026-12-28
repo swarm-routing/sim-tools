@@ -2341,11 +2341,12 @@ def event_count_arms(path):
     for line in text.splitlines():
         if line.startswith("##CONFIG## "):
             cfg = dict(t.split("=", 1) for t in line.split() if "=" in t)
+            block = [None]  # a block that cannot be read: no seed set equals the arm's
             if cfg.get("runs", "").isdecimal() and cfg.get("firstRun", "").isdecimal():
                 first = int(cfg["firstRun"])
-                for proto in cfg.get("protocols", "").split(","):
-                    block = map(str, range(first, first + int(cfg["runs"])))
-                    declared.setdefault(proto, set()).update(block)
+                block = [str(s) for s in range(first, first + int(cfg["runs"]))]
+            for proto in cfg.get("protocols", "").split(","):
+                declared.setdefault(proto, set()).update(block)
             continue
         m = re.match(r"^\s*##(RUN|DROPID)##\s+(\d+)\s+([A-Za-z][\w-]*)\s", line)
         if not m:
