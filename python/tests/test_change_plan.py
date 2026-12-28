@@ -1494,8 +1494,12 @@ def _collect_stub():
         write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 40\n" + prov())
         write_run(src, "quiet/vanet-s5", prov())
         write_run(src, "quiet/sat", "##RUN## 1 anthocnet 99\n")
+        old = os.path.join(out, "vanet-vtest-quiet.txt")
+        os.makedirs(out)
+        open(old, "w").close()  # an earlier collect's
         code, err = collect(plan, work, src, out)
-        expect(code == 1 and not os.listdir(out), "stub", os.listdir(out))
+        expect(code == 1 and os.listdir(out) == ["vanet-vtest-quiet.txt.rejected"], "stub",
+               os.listdir(out))  # fmt: skip
         expect("quiet/vanet-s5\trun 12\tno result rows" in err and "quiet/sat\trun 13\tno ##PROV## line" in err
                and "SKIP vanet-vtest-quiet.txt: 1 of 2" in err, "stub-listed", err)  # fmt: skip
 
@@ -1552,9 +1556,14 @@ def _collect_whole():
 def _collect_undeclared():
     config = "##CONFIG## harness=leo-walker runs=2 firstRun=3 protocols=aodv,olsr sagin=1\n"
     rows = "".join(f"##RUN## {s} {p} 1\n" for s in (3, 4) for p in ("aodv", "olsr"))
-    want = {"aodv": {3, 4}, "olsr": {3, 4}}
-    for args in ("", "--runs=2", "--protocols=aodv", "--runs=0 --protocols=aodv"):
-        expect(cp.declared_seeds(args, config + rows) == want, "config-seeds", args)
+    # A flag of the job's own wins over the ##CONFIG## line, one by one: the old
+    # run of a block cut anew must not vouch for its old seeds.
+    for args, block, protos in (("", {3, 4}, ("aodv", "olsr")), ("--runs=2", {1, 2}, ("aodv", "olsr")),
+                                ("--runs=1 --firstRun=3", {3}, ("aodv", "olsr")),
+                                ("--protocols=aodv", {3, 4}, ("aodv",)),
+                                ("--runs=0 --protocols=aodv", {3, 4}, ("aodv",))):  # fmt: skip
+        got = cp.declared_seeds(args, config + rows)
+        expect(got == dict.fromkeys(protos, block), "config-seeds", (args, got))
         expect(cp.declared_seeds(args, rows) is None, "no-seeds", args)
     # In plain numbers, not from the function every_seed() also uses; the harness
     # skips an empty name.
@@ -1578,25 +1587,35 @@ def _collect_undeclared():
                    and code == ("olsr" in problem), "undeclared", (code, err))  # fmt: skip
 
 
+def gh_runs(states, texts):
+    """A gh whose runs have these (status, conclusion) and result files; both are read at each call."""
+
+    def fake(*args, **_k):
+        rid, _, what = args[0].split("/actions/")[1].split("/", 1)[1].partition("/")
+        if args[0].endswith("/zip"):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("results.txt", texts[rid])
+            return buf.getvalue()
+        if what == "artifacts":
+            found = [{"id": int(rid), "name": "benchmark-cell"}] if rid in texts else []
+            return json.dumps({"artifacts": found})
+        return json.dumps(dict(zip(("status", "conclusion"), states[rid])))
+
+    return fake
+
+
 @case("collect: a run that did not succeed is rejected, one still running is kept (#604)")
 def _collect_conclusion():
     states = {"11": ("completed", "failure"), "12": ("in_progress", None), "13": ("completed", "timed_out")}  # fmt: skip
 
-    def fake(*args, **_k):
-        rid = args[0].rsplit("/", 1)[1]
-        if args[0].endswith("/runs/13/artifacts"):
-            return json.dumps({"artifacts": []})
-        if rid not in states:  # nothing is downloaded
-            raise AssertionError(args[0])
-        return json.dumps(dict(zip(("status", "conclusion"), states[rid])))
-
-    cp.gh = fake
+    texts = {}
+    cp.gh = gh_runs(states, texts)
     with tempfile.TemporaryDirectory() as d:
         plan, out, work = plan_of(d), os.path.join(d, "out"), os.path.join(d, "w")
         log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\nquiet/sat\t13\n")
         # Every seed is there, and the run failed all the same.
-        write_run(os.path.join(work, "artifacts"), "11", "##RUN## 1 anthocnet 1\n" + prov(),
-                  job="quiet/vanet-s1")  # fmt: skip
+        texts["11"] = every_seed(args_of("quiet/vanet-s1"), prov())
         code, err = collect(plan, work, None, out, redispatch=True)
         expect(code == 1 and os.listdir(out) == [], "conclusion", (code, err))
         expect("quiet/vanet-s1\trun 11\tthe run is failure, not success\n" in err
@@ -1608,16 +1627,21 @@ def _collect_conclusion():
         # A block that is not ready does not hide the next one, nor keep the
         # file an earlier collect wrote for the cell.
         states.update({"11": ("in_progress", None), "12": ("completed", "failure")})
+        texts["12"] = "##RUN## 5 anthocnet 1\n##RUN## 6 anthocnet 1\n" + prov()
         old = os.path.join(out, "vanet-vtest-quiet.txt")
         for first in ("quiet/vanet-s1\t11\n", ""):  # still running; not sent
             log_file(work, first + "quiet/vanet-s5\t12\n")
             open(old, "w").close()
-            write_run(os.path.join(work, "artifacts"), "12",
-                      "##RUN## 5 anthocnet 1\n##RUN## 6 anthocnet 1\n" + prov(), whole=False)  # fmt: skip
             code, err = collect(plan, work, None, out, redispatch=True)
             expect("run 12\tthe run is failure, not success; anthocnet lacks 2 of 4 seeds (7, 8)" in err
                    and not os.path.exists(old) and "quiet/vanet-s5" not in cp.read_log(work),
                    "conclusion-next", (first, err))  # fmt: skip
+        # Re-run on GitHub under the same id: its new results are read, not the failed ones.
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\n")
+        states.update({"11": ("completed", "success"), "12": ("completed", "success")})
+        texts["12"] = every_seed(args_of("quiet/vanet-s5"), prov())
+        code, err = collect(plan, work, None, out, arm="quiet")
+        expect("run 12" not in err and os.path.exists(old), "conclusion-rerun", (code, err))
 
 
 @case("collect: a failed run that declares no seeds says so (#604)")
@@ -1630,8 +1654,7 @@ def _collect_failed_undeclared():
         )
         work = os.path.join(d, "w")
         log_file(work, "control/old\t11\n")
-        write_run(os.path.join(work, "artifacts"), "11", prov(), whole=False)
-        cp.gh = lambda *_a, **_k: json.dumps({"status": "completed", "conclusion": "failure"})
+        cp.gh = gh_runs({"11": ("completed", "failure")}, {"11": prov()})
         code, err = collect(plan, work, None, os.path.join(d, "out"))
         expect(code == 1 and "run is failure, not success; seeds unknown\n" in err, "unknown", err)
 

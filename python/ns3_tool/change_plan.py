@@ -2081,11 +2081,16 @@ def named_deps_problem(prov, sha, named):
 
 
 def declared_seeds(args, text):
-    """{protocol: seeds} one job had to run: from its own flags, else from the
-    ##CONFIG## line its harness printed; None when neither names them."""
+    """{protocol: seeds} one job had to run: from its own flags and, for what they
+    leave to the harness, the ##CONFIG## line it printed; None when neither names them.
+    The flags win one by one: a block cut anew keeps its label, and the old run's
+    ##CONFIG## must not vouch for the old seeds."""
     config = [ln for ln in text.splitlines() if ln.startswith("##CONFIG##")]
     printed = [dict(t.split("=", 1) for t in ln.split() if "=" in t) for ln in config]
-    for f in [campaign_module().parameters(args), *printed]:
+    own = {k: v for k, v in campaign_module().parameters(args).items() if k != "runs" or v}
+    if "runs" in own:
+        own.setdefault("firstRun", 1)  # the harness's default
+    for f in [own, *({**p, **own} for p in printed)]:
         runs, first = (str(f.get(k, d)) for k, d in (("runs", ""), ("firstRun", 1)))
         if f.get("protocols") and first.isdecimal() and runs.isdecimal() and int(runs):
             block = set(range(int(first), int(first) + int(runs)))
@@ -2147,12 +2152,15 @@ def cmd_collect(plan, a):
                     if run in UNFINISHED:
                         raise RuntimeError(f"run {rid} is {run}")
                     if run != "success":  # what it uploaded, if anything, may be a part (#604)
-                        try:  # it may have uploaded what it had
-                            if results_text(src) is None:
-                                fetch(repo, rid, src)
-                        except RuntimeError:
-                            pass
-                        text = results_text(src)
+                        # Read for the message only, and kept out of the cache: a
+                        # re-run on GitHub has the same id.
+                        text = None
+                        with tempfile.TemporaryDirectory() as part:
+                            try:
+                                fetch(repo, rid, part)
+                                text = results_text(part)
+                            except RuntimeError:
+                                pass
                         want = declared_seeds(flags[label], text or "")
                         if want is None:
                             why = "seeds unknown"
@@ -2180,6 +2188,7 @@ def cmd_collect(plan, a):
                 # A run killed at its time limit still uploads a stub with
                 # only the ##PROV## line; it is a missing run, not a result.
                 rejected.append((label, rid, "no result rows (a timed-out run's stub?)"))
+                partial.add(label)
                 continue  # every label of the cell is checked
             prov = prov_of(text)
             why = prov_problem(prov, sha, image)
