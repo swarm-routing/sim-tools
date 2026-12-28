@@ -1712,6 +1712,11 @@ def _dispatch_killed():
                 run["status"] = status
                 err = dispatch(plan, work, fake, arm="control", cap=99, dry_run=True)
                 expect(f"control/grid (run {rid})" in err, "killed-dry-run", err)
+                # Stopped at the cap, it still names the cell it held back.
+                if status == "queued":  # later, the other cell is sent
+                    err = dispatch(plan, work, fake, arm="control", cap=1)
+                    expect("cap 1 reached" in err and f"control/grid (run {rid})" in err
+                           and len(fake.dispatched) == total, "killed-cap", err)  # fmt: skip
                 err = dispatch(plan, work, fake, arm="control", cap=99)
                 # The other job, whose run failed, is sent; this one waits.
                 expect(f"1 job(s) not sent: control/grid (run {rid})" in err
@@ -1753,6 +1758,42 @@ def _dispatch_killed():
             err = dispatch(plan, work, fake, arm="control", cap=99)
             expect(cp.read_log(work)["control/grid"] == str(rid) and len(fake.dispatched) == total,
                    "killed-finished", (cp.read_log(work), rid, err))  # fmt: skip
+
+
+@case("dispatch: which run of a cell's name may be taken, and which holds it back (#603)")
+def _own_runs():
+    def check(rid):
+        if rid == 5:
+            raise cp.Unusable("run 5 has no artifact")
+        return "another commit" if rid == 4 else ""
+
+    runs = [{"id": i, "display_title": "t", "conclusion": "success"} for i in range(1, 7)]
+    runs[1]["conclusion"] = "failure"
+    # 6 is logged, 5 lost its artifact, 4 is another version's: the newest left is 3.
+    got = cp.unkeyed_run(runs, "t", {"a/b": "6"}, check)
+    expect(got == 3, "own-newest", got)
+    expect(cp.unkeyed_run(runs[1:2] + runs[3:], "t", {"a/b": "6"}, check) is None, "own-none", "")
+
+    pages = {("queued", "1"): [{"id": i, "display_title": "x"} for i in range(100)],
+             ("queued", "2"): [{"id": 200, "display_title": "t"}],
+             ("in_progress", "1"): [{"id": 150, "display_title": "t"}]}  # fmt: skip
+
+    def listing(url, **_k):
+        q = dict(x.split("=") for x in url.split("?")[1].split("&"))
+        return json.dumps({"workflow_runs": pages[q["status"], q["page"]]})
+
+    cp.gh = listing
+    active = cp.active_titled("o/r", "w.yml")
+    expect(active["t"] == [200, 150], "active-pages", active["t"])
+    expect(cp.unlogged(active, "t", {"a/b": "200"}) == 150, "active-logged", "")
+
+    # The dependencies the plan names decide, whatever state.json recorded.
+    with tempfile.TemporaryDirectory() as d:
+        write_run(os.path.join(d, "artifacts"), "7", prov(deps=f"swarm-core@{CORE},"), whole=False)
+        for commit, why in ((CORE, ""), (CORE2, "(the plan)")):
+            plan = {"dependencies": {"swarm-core": commit}}
+            got = cp.own_deps_problem(plan, {"deps": {"swarm-core": CORE2}}, d, 7, SHA)
+            expect(why in got and bool(got) == bool(why), "own-deps", got)
 
 
 @case("collect: a failed run that declares no seeds says so (#604)")
