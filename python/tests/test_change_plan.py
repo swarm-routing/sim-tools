@@ -2291,13 +2291,30 @@ def _rolling_refresh():
             log_file(race, "control/grid\t7\n")
             return ["estimate"], 1.0
 
-        cp.budget_lines = slow
+        def collected(*args):
+            cp.save_state(race, {**cp.load_state(race), "deps": {"swarm-core": CORE}})
+            return ["estimate"], 1.0
+
         try:
+            cp.budget_lines = slow
             err = dispatch(rolling_of(d, budget_minutes=5), race, fake, cap=10, reuse=False)
+            expect("the recorded digest stays, run again" in err and not fake.dispatched
+                   and cp.load_state(race)["images"] == {TAG: ROLL2}, "rolling-race", err)  # fmt: skip
+            # A parallel collect records the campaign's dependency set meanwhile: kept.
+            cp.budget_lines = collected
+            for plan in (rolling_of(d, budget_minutes=5), plan_of(d, budget_minutes=5)):
+                shutil.rmtree(race)
+                shutil.copytree(work, race)
+                if not plan.get("rolling_image"):
+                    cp.save_state(race, {})
+                log_file(race, "control/grid\t7\n")
+                fake = FakeGh()
+                err = dispatch(plan, race, fake, cap=10)
+                state = cp.load_state(race)
+                expect(fake.dispatched and state.get("deps") == {"swarm-core": CORE}
+                       and state["pins"], "deps-kept", err)  # fmt: skip
         finally:
             cp.budget_lines = real
-        expect("the recorded digest stays, run again" in err and not fake.dispatched
-               and cp.load_state(race)["images"] == {TAG: ROLL2}, "rolling-race", err)  # fmt: skip
         fake = FakeGh()
         dispatch(rolling_of(d), work, fake, cap=10, reuse=False)
         expect({b["inputs"]["image"] for _u, b in fake.dispatched} == {ROLL1}

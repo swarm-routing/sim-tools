@@ -1740,6 +1740,10 @@ def cmd_dispatch(plan, a):
             print("\n".join(lines), file=sys.stderr)
         elif todo:
             cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
+    # The guard takes time: keep what a parallel `collect` recorded since (its
+    # deps), and of the state read before the guard only what roll() decided.
+    rolled = {k: state[k] for k in ("images", "pins") if k in state} if plan.get("_rolled") else {}
+    state = {**load_state(work), **rolled}
     if plan.get("isolates") and check_confounds(plan, arm_rows(plan)):
         # a declared control: refuse its confounds before any run (#89)
         sys.exit("dispatch: the plan's arms differ in more than it isolates (see above)")
