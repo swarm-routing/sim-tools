@@ -174,8 +174,12 @@ nNodes and time of its ##CONFIG##, to a sample store,
 ~/.cache/ns3-campaign/perf.jsonl (NS3_CAMPAIGN_PERF overrides it; the newest
 NS3_CAMPAIGN_PERF_MAX lines, default 20000, are kept), and for each run it
 dispatched one overhead sample: the run's duration minus its ##PERF## wall
-times (image pull, setup, upload). From those samples, and a cost.py seed
-table when one ships, `plan` prints on stderr, only when a sample exists,
+times (image pull, setup, upload). A session that starts with an empty store
+reads the shared one (#467), campaigns/perf-samples.jsonl on sim-tools' `main`
+(from GitHub, else the copy its cache keeps); of a sample in both, the local
+reading counts unless the shared one records more. `cost.py share` merges the local
+store into a checkout's file, which changes only through a PR. From those
+samples, never mixing two images in one fit, `plan` prints on stderr, only when a sample exists,
 per arm and in total: the cells, the reusable ones (free), the estimated
 runner-minutes and the elapsed time at `cap` (a job runs its arms and seeds
 one after another, plus the median overhead; elapsed is a longest-first
@@ -221,6 +225,7 @@ nothing is printed.
 """
 
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -254,6 +259,8 @@ CELL_ARTIFACT = "campaign-cell"  # campaign-cell.yml's artifact; -<key> appended
 CACHE = os.environ.get("NS3_CAMPAIGN_CACHE") or os.path.join(
     os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ns3-campaign"
 )
+SHARED = None  # shared_samples(): read once per process
+OFFLINE = False  # plan --offline: the cached copy only
 CACHE_BYTES = int(os.environ.get("NS3_CAMPAIGN_CACHE_MB", "1024")) * 1024 * 1024
 POLL = float(os.environ.get("NS3_TOOL_POLL", "15"))  # seconds between GitHub polls
 
@@ -825,6 +832,8 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
     if hit is None and benchmarks:
         found = benchmarks_cell(benchmarks, key)
         hit = (found[1], found[0]) if found else None
+    if hit is None and OFFLINE:
+        return None
     if hit is None:
         live, expired = artifact_runs(key)
         for rid in live:
@@ -849,10 +858,45 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
 # --- cost (#95) -----------------------------------------------------------------
 
 
+def shared_samples():
+    """The shared store's samples (#467): the file on `main`, else the copy the
+    cache keeps, else nothing. Never an error: the local store stands alone."""
+    global SHARED
+    if SHARED is None:
+        copy = cost.shared_copy(CACHE)
+        if OFFLINE:
+            SHARED = cost.read_samples(copy)
+            return SHARED
+        url = f"repos/swarm-routing/sim-tools/contents/{cost.SHARED_FILE}"
+        try:
+            body = base64.b64decode(gh(url, "--jq", ".content"))
+            rows = [json.loads(line) for line in body.splitlines()]
+            if not rows or not all(cost.usable(r) for r in rows):
+                raise ValueError("no samples in GitHub's answer")  # keep the last copy
+            os.makedirs(CACHE, exist_ok=True)
+            tmp = f"{copy}.{os.getpid()}.tmp"  # its own: another campaign may refresh too
+            with open(tmp, "wb") as f:
+                f.write(body)
+            os.replace(tmp, copy)
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
+            had = "its last copy" if os.path.exists(copy) else "the local store only"
+            print(f"shared cost samples not read, using {had}: {e}", file=sys.stderr)
+        SHARED = cost.read_samples(copy)
+    return SHARED
+
+
+def perf_samples():
+    """The samples `plan` and `dispatch` estimate from, the local ones last (newest).
+    Of a sample both stores have, the local reading, unless the shared one says more."""
+    local = cost.merge(cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE))
+    both = cost.merge(local, shared_samples())
+    return both[len(local) :] + both[: len(local)]
+
+
 def cost_lines(plan, todo):
     """(estimate lines, total runner-minutes or None) of the jobs `todo`
     [(label, args, reusable)], or (None, None) when no sample exists."""
-    samples = cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE)
+    samples = perf_samples()
     if not samples:
         return None, None
     fitted = cost.fits(samples)
@@ -888,41 +932,48 @@ def limit_rows(plan, todo):
 def limit_lines(plan, todo, a):
     """(limit lines, flagged labels) of the jobs `todo` (#460)."""
     margin = cost.step_margin(getattr(a, "step_limit_margin", None), plan.get("step_limit_margin"))
-    samples = cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE)
+    samples = perf_samples()
     return cost.step_limit(limit_rows(plan, todo), samples, margin)
 
 
-def run_seconds(rid):
+def run_seconds(rid, repo=None):
     """A run's duration (updated_at - run_started_at), or None if it cannot be read."""
     try:
-        r = json.loads(gh(f"repos/{REPO}/actions/runs/{rid}"))
+        r = json.loads(gh(f"repos/{repo or REPO}/actions/runs/{rid}"))
         start = datetime.datetime.fromisoformat(r["run_started_at"])
         end = datetime.datetime.fromisoformat(r["updated_at"])
-    except (RuntimeError, KeyError, TypeError, ValueError):
+    except (RuntimeError, OSError, KeyError, TypeError, ValueError):  # OSError: no gh
         return None
     return (end - start).total_seconds()
 
 
-def record_samples(plan, texts):
+def record_samples(program, texts, repo=None):
     """Append the collected cells' ##PERF## samples and each dispatched run's
-    overhead to the store; a store that cannot be written only warns."""
+    overhead to the store; whatever goes wrong only warns: the samples are
+    optional, and `collect` still has rejected runs to drop. `program` is that
+    of cells whose ##ARGS## name none, `repo` where the runs are."""
     new = []
-    for rid, text, dispatched in texts:
-        src = f"run:{rid}" if dispatched else str(rid)  # a reused cell's rid is its source
-        new += cost.samples_of_text(text, "optimized", plan["program"], src)
-        secs = run_seconds(rid) if dispatched else None
-        if secs is not None:
-            over = cost.overhead_sample(rid, secs, text)
-            if over:
-                new.append(over)
     path = cost.store_path(CACHE)
     try:
+        timed = {s.get("id") for s in cost.read_samples(path) if s.get("kind") == "overhead"}
+        for rid, text, dispatched in texts:
+            src = f"run:{rid}" if dispatched else str(rid)  # a reused cell's rid is its source
+            new += cost.samples_of_text(text, "optimized", program, src)
+            secs = run_seconds(rid, repo) if dispatched and src not in timed else None
+            if secs is not None:
+                over = cost.overhead_sample(rid, secs, text)
+                if over:
+                    new.append(over)
         n = cost.append_samples(path, new)
-    except OSError as e:
-        print(f"cost samples not recorded: {e}", file=sys.stderr)
+    except Exception as e:
+        print(f"cost samples not recorded: {type(e).__name__}: {e}", file=sys.stderr)
         return
     if n:
-        print(f"recorded {n} cost sample(s) in {path}", file=sys.stderr)
+        print(
+            f"recorded {n} cost sample(s) in {path}; to share them (#467), in a sim-tools "
+            f"checkout: python3 python/ns3_tool/cost.py share {cost.SHARED_FILE}, then a PR",
+            file=sys.stderr,
+        )
 
 
 # --- commands -------------------------------------------------------------------
@@ -933,6 +984,8 @@ def cmd_validate(plan, _a):
 
 
 def cmd_plan(plan, a):
+    global OFFLINE
+    OFFLINE = OFFLINE or a.offline
     state = load_state(work_dir(plan, a))
     image = state.get("image") or f"{IMAGE}:{image_tag(plan)}-optimized (not built)"
     print(f"image\t{image}\tFROM ghcr.io/swarm-routing/ns3-dev:{plan['base']}")
@@ -1508,7 +1561,7 @@ def cmd_collect(plan, a):
         json.dump(manifest, f, indent=2)
         f.write("\n")
     print(f"wrote {run_dir}: {len(by_cell)} cell(s), manifest.json", file=sys.stderr)
-    record_samples(plan, texts)  # the cost samples (#95)
+    record_samples(plan["program"], texts)  # the cost samples (#95)
 
 
 def cmd_verdicts(plan, a):
@@ -1577,6 +1630,12 @@ def main(argv=None):
                 action="store_true",
                 help="send the plan's text (campaign-image.yml's plan_toml): a plan from "
                 "anywhere, no [install]",
+            )
+        if name == "plan":
+            s.add_argument(
+                "--offline",
+                action="store_true",
+                help="ask GitHub nothing: cached cells and cost samples only",
             )
         if name in ("plan", "dispatch"):
             s.add_argument(
