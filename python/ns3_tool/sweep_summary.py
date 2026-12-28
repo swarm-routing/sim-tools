@@ -52,6 +52,11 @@ column, and so does a sibling ``-runs.csv`` value the paired verdict reads
 columns (#590). ``--lenient`` keeps the old behaviour (an unreadable value
 becomes the caller's default, or is left out of the paired rows) and prints
 how many values and rows it dropped; it skips a sibling without a column.
+
+The same point and protocol in two files of one side (#594) fails ``--vs`` and
+``--export-sweeps``, which would join one file's row with the other's seeds:
+pool seed blocks of one point with ``pool_runs.py``. ``--lenient`` keeps the
+later file's row, unpaired, and says so. The plain summary takes the later row.
 """
 
 import argparse
@@ -181,15 +186,38 @@ def verdict(a, b):
     return tag, dp, d99, dn
 
 
-def collect(paths, group=None):
-    """paths -> {(kind, group, x): {protocol: row}}"""
-    cells = {}
+def collect(paths, group=None, repeats=None):
+    """paths -> {(kind, group, x): {protocol: row}}, a later file's row winning.
+
+    ``repeats``, when given, collects the points more than one file has:
+    {(kind, group, x, protocol): [path, ...]}."""
+    cells, seen = {}, {}
     for path in paths:
+        here = set()
         for row in load(path):
             if group and row["group"] != group:
                 continue
             cells.setdefault(key(row), {})[row["protocol"]] = row
+            here.add((*key(row), row["protocol"]))
+        for k in here:
+            seen.setdefault(k, []).append(path)
+    if repeats is not None:
+        repeats.update((k, v) for k, v in seen.items() if len(v) > 1)
     return cells
+
+
+def refuse_repeats(repeats):
+    """#594: a repeated point prints one file's row, and its seeds would come
+    from every file. Strict: fail. Lenient: say so; the caller drops the seeds."""
+    if not repeats:
+        return
+    k = min(repeats)
+    msg = f"{k[1]} x={k[2]:g} {k[3]} is in more than one file: {', '.join(repeats[k])}"
+    if len(repeats) > 1:
+        msg += f" (and {len(repeats) - 1} more repeated point(s))"
+    if not LENIENT:
+        raise bench_parse.Malformed(f"{msg}; pool seed blocks of one point with pool_runs.py first")
+    print(f"lenient: {msg}; the last file's row is used, without per-seed values", file=sys.stderr)
 
 
 def collect_runs(paths, metric="delay99_ms"):
@@ -215,6 +243,11 @@ def collect_runs(paths, metric="delay99_ms"):
                     (row["kind"], row["group"], f(row, "x", 0.0), row["protocol"]), []
                 ).append(v)
     return vals
+
+
+def without(vals, repeats):
+    """``vals`` less the points of ``repeats``."""
+    return {k: v for k, v in vals.items() if k not in repeats}
 
 
 CONTROL_COLS = ["pdr_pct", "delay_ms", "delay99_ms", "nrl"]
@@ -389,15 +422,20 @@ def main():
 
 
 def _run(args):
-    cells = collect(args.files, args.group)  # (kind, group, x) -> {proto: row}
+    repeats = {}  # only a reading that adds per-seed values refuses them
+    cells = collect(args.files, args.group, repeats)  # (kind, group, x) -> {proto: row}
+    if args.vs or args.export_sweeps:
+        refuse_repeats(repeats)
     # Read (and, strict, check) every per-run sibling before printing anything,
     # so a malformed one cannot leave a partial summary on stdout (#58).
-    run_vals = collect_runs(args.files) if args.export_sweeps else {}
+    run_vals = without(collect_runs(args.files), repeats) if args.export_sweeps else {}
     if not cells:
         sys.exit("FAIL: no rows matched")
 
     if args.vs:
-        before = collect(args.vs, args.group)
+        before_repeats = {}
+        before = collect(args.vs, args.group, before_repeats)
+        refuse_repeats(before_repeats)
         if not before:
             sys.exit("FAIL: no rows matched in the --vs (before) files")
         sys.exit(
@@ -406,8 +444,8 @@ def _run(args):
                 cells,
                 args.proto,
                 args.baseline,
-                collect_paired_runs(args.vs),
-                collect_paired_runs(args.files),
+                without(collect_paired_runs(args.vs), before_repeats),
+                without(collect_paired_runs(args.files), repeats),
             )
         )
 
