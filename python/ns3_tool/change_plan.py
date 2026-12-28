@@ -2088,8 +2088,6 @@ def cmd_collect(plan, a):
         written += 1
         accepted += [(rid, text, True) for _l, rid, text in bodies]
     print(f"wrote {written} file(s), skipped {skipped}", file=sys.stderr)
-    if repo and accepted:  # not --src: its runs may be anyone's
-        campaign_module().record_samples(None, accepted, repo)
     if rejected:
         print(
             "re-dispatch (each cell must run its arm's source_sha and image, and the "
@@ -2125,6 +2123,9 @@ def cmd_collect(plan, a):
                 "  (collect --redispatch drops them from runs.tsv, so dispatch sends them again)",
                 file=sys.stderr,
             )
+    if repo and accepted:  # last: optional, and slow without GitHub. Not --from: anyone's runs
+        campaign_module().record_samples(None, accepted, repo)
+    if rejected:
         sys.exit(1)
 
 

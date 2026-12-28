@@ -870,8 +870,8 @@ def shared_samples():
         url = f"repos/swarm-routing/sim-tools/contents/{cost.SHARED_FILE}"
         try:
             body = base64.b64decode(gh(url, "--jq", ".content"))
-            rows = [json.loads(line) for line in body.splitlines()]
-            if not rows or not all(cost.usable(r) for r in rows):
+            rows = [json.loads(line) for line in body.decode().splitlines()]
+            if not all(cost.usable(r) for r in rows) or not cost.fits(rows):
                 raise ValueError("no samples in GitHub's answer")  # keep the last copy
             os.makedirs(CACHE, exist_ok=True)
             tmp = f"{copy}.{os.getpid()}.tmp"  # its own: another campaign may refresh too
@@ -888,9 +888,8 @@ def shared_samples():
 def perf_samples():
     """The samples `plan` and `dispatch` estimate from, the local ones last (newest).
     Of a sample both stores have, the local reading, unless the shared one says more."""
-    local = cost.merge(cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE))
-    both = cost.merge(local, shared_samples())
-    return both[len(local) :] + both[: len(local)]
+    local = cost.read_samples(cost.store_path(CACHE), cost.SEED_TABLE)
+    return cost.both_stores(local, shared_samples())
 
 
 def cost_lines(plan, todo):

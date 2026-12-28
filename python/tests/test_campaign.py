@@ -1565,6 +1565,8 @@ def test_shared_store():
                 "",
                 base64.b64encode(body[:-9]).decode(),
                 base64.b64encode(b"[1]\n").decode(),
+                base64.b64encode(json.dumps({**rows[0], "nNodes": 0}).encode()).decode(),  # no fit
+                base64.b64encode(json.dumps(rows[0]).encode("utf-16")).decode(),
             ):
                 err, again = limits(lambda *_a, _b=bad, **_kw: _b, d)
                 check(again == lines and "using its last copy" in err,
