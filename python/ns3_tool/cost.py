@@ -25,6 +25,7 @@ SHARED_MAX lines in all, below the 1 MB the API serves. Every sample in it names
 ##PROV##); one without a digest is not shared. An overhead sample names its
 repository only when that is one of PUBLIC_REPOS: the file is public, so `share`
 leaves any other name out and says how many (the local store keeps them).
+Run it only from current `main`: an older `share` writes every name.
 
 The fit, per (program, arm, profile): the CPU seconds of one simulated second,
 cpu_s/time ~ a + b * nNodes^k (#514), times the simulated time asked for. It

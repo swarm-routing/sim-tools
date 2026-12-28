@@ -8,7 +8,7 @@
   // Pinned by digest: `latest-debug` is a rolling tag, and two containers made
   // from one commit should get the same toolchain. Bumping is manual, no bot
   // reads this file:
-  //   docker pull ghcr.io/swarm-routing/ns3-dev:latest-debug
+  //   docker pull --platform linux/amd64 ghcr.io/swarm-routing/ns3-dev:latest-debug
   //   docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/swarm-routing/ns3-dev:latest-debug
   // then put the digest and the date below, and open the container once.
   // ghcr.io/swarm-routing/ns3-dev:latest-debug (ns-3.49, 2026-12-24)
