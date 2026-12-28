@@ -98,7 +98,10 @@ not its arm's pin; it lists the rejected labels for re-dispatch, and
 `--redispatch` drops them from runs.tsv so the next `dispatch` sends them
 again. So it rejects a run that is not whole (#604): one that finished without
 success (not looked at with `--from`; one still running is only not ready), or
-one that lacks a ##RUN## row for a seed of a protocol. Which seeds and
+one that lacks a ##RUN## row for a seed of a protocol, or has one for a seed
+that is not the job's. A run that stops at its time limit does so again: cut
+its cell into smaller seed blocks in the plan, and the runs logged for the
+larger blocks are rejected too. Which seeds and
 protocols, the job's own `--runs`, `--firstRun` and `--protocols` say, else
 the ##CONFIG## line of the run; when neither does, or an old harness printed
 no ##RUN## rows, a warning says that the seeds were not checked. The file an
@@ -2087,17 +2090,21 @@ def declared_seeds(args, text):
 
 
 def seeds_problem(want, text):
-    """Why a job's ##RUN## rows are not every seed of every protocol ("" when they are)."""
+    """Why a job's ##RUN## rows are not each protocol's seeds, all and only ("" when they are)."""
     try:
         got = bench_parse.parse_runs(text)
     except bench_parse.Malformed as e:
         return f"a damaged result row: {e}"
-    lacks = {p: sorted(seeds - set(got.get(p, ()))) for p, seeds in want.items()}
-    return "; ".join(
-        f"{p} lacks {len(s)} of {len(want[p])} seeds ({', '.join(map(str, s))})"
-        for p, s in lacks.items()
-        if s
-    )
+    why = []
+    for p, seeds in want.items():
+        ran = set(got.get(p, ()))
+        if lacks := sorted(seeds - ran):
+            why.append(
+                f"{p} lacks {len(lacks)} of {len(seeds)} seeds ({', '.join(map(str, lacks))})"
+            )
+        if more := sorted(ran - seeds):  # the plan's blocks were cut anew: another job runs them
+            why.append(f"{p} has seeds that are not the job's ({', '.join(map(str, more))})")
+    return "; ".join(why)
 
 
 def cmd_collect(plan, a):
@@ -2133,7 +2140,11 @@ def cmd_collect(plan, a):
                     if run in UNFINISHED:
                         raise RuntimeError(f"run {rid} is {run}")
                     if run != "success":  # what it uploaded, if anything, may be a part (#604)
-                        rejected.append((label, rid, f"the run is {run}, not success"))
+                        block = sorted(
+                            set().union(*(declared_seeds(flags[label], "") or {}).values())
+                        )
+                        seeds = f": seeds {block[0]} to {block[-1]} are missing" if block else ""
+                        rejected.append((label, rid, f"the run is {run}, not success{seeds}"))
                         partial.add(label)
                         continue
                     if results_text(src) is None:
@@ -2207,6 +2218,12 @@ def cmd_collect(plan, a):
         )
         for label, rid, why in rejected:
             print(f"  {label}\trun {rid}\t{why}", file=sys.stderr)
+        if partial:
+            print(
+                "  (a run that stops at its time limit does so again: cut its cell into smaller "
+                "seed blocks, fewer runs in each of more blocks)",
+                file=sys.stderr,
+            )
         if any(why.startswith("dependencies ") for _l, _r, why in rejected):
             print(
                 "  (a re-dispatch builds the caller's dependencies as they are at "

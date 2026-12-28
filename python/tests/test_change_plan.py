@@ -201,7 +201,7 @@ class FakeGh:
             if "key" in i:
                 self.cells[self.next_id] = (
                     f"benchmark-cell-{i['key']}",
-                    every_seed(i["args"], "##RUN## 1 anthocnet 90\n")
+                    (every_seed(i["args"], "") or "##RUN## 1 anthocnet 90\n")
                     + f"##ARGS## {i['harness']} {i['args']}\n"
                     f"##PROV## commit={i['source_sha']} ref=main run_id={self.next_id} attempt=1 "
                     f"image={i['image']} modules={self.modules} key={i['key']}\n",
@@ -911,10 +911,13 @@ def _dispatch_legacy_images():
 
 
 def every_seed(args, text):
-    """text with a ##RUN## row for every seed of the job, as a run that finished has."""
+    """text with a ##RUN## row for each seed of the job and no other, as a finished run has."""
     p = cp.campaign_module().parameters(args)
     have = {tuple(ln.split()[1:3]) for ln in text.splitlines() if ln.startswith("##RUN##")}
     seeds = range(p.get("firstRun", 1), p.get("firstRun", 1) + p.get("runs", 0))
+    if seeds:
+        text = "".join(ln for ln in text.splitlines(True)
+                       if not ln.startswith("##RUN##") or int(ln.split()[1]) in seeds)  # fmt: skip
     want = [(str(s), arm) for arm in p.get("protocols", "").split(",") for s in seeds]
     return "".join(f"##RUN## {s} {arm} 90\n" for s, arm in want if (s, arm) not in have) + text
 
@@ -1531,7 +1534,7 @@ def _collect_undeclared():
         expect(cp.declared_seeds(args, rows) is None, "no-seeds", args)
     expect(cp.declared_seeds("--runs=1 --protocols=dsdv", config) == {"dsdv": {1}}, "flags-win", "")
     cells = {"old": {"workflow": "benchmark-cell.yml", "inputs": {"args": "--time=9"}}}
-    for text, problem in ((rows, "warning"), (config + rows, ""), ("##BENCH## aodv 1\n", "warning"),
+    for text, problem in ((rows, "warning"), (config + rows + "##RUN## 5 olsr 1\n", "olsr has seeds that are not the job's (5)"), (config + rows, ""), ("##BENCH## aodv 1\n", "warning"),
                           (config + rows[:rows.rindex("##RUN##")], "olsr lacks 1 of 2 seeds (4)")):  # fmt: skip
         with tempfile.TemporaryDirectory() as d:
             plan = plan_of(d, cells=cells, jobs=[{"arms": ["control"], "cells": "*"}])
@@ -1540,7 +1543,7 @@ def _collect_undeclared():
             write_run(src, "control/old", text + prov(), whole=False)
             code, err = collect(plan, work, src, out)
             expect(problem in err and (problem != "" or "warning" not in err)
-                   and code == ("lacks" in problem), "undeclared", (code, err))  # fmt: skip
+                   and code == ("olsr" in problem), "undeclared", (code, err))  # fmt: skip
 
 
 @case("collect: a run that did not succeed is rejected, one still running is kept (#604)")
@@ -1562,8 +1565,9 @@ def _collect_conclusion():
                   job="quiet/vanet-s1")  # fmt: skip
         code, err = collect(plan, work, None, out, redispatch=True)
         expect(code == 1 and os.listdir(out) == [], "conclusion", (code, err))
-        expect("quiet/vanet-s1\trun 11\tthe run is failure, not success\n" in err
-               and "quiet/sat\trun 13\tthe run is timed_out, not success\n" in err
+        expect("quiet/vanet-s1\trun 11\tthe run is failure, not success: seeds 1 to 4 are missing\n" in err
+               and "quiet/sat\trun 13\tthe run is timed_out, not success: seeds 1 to 3 are missing\n" in err
+               and "smaller seed blocks" in err
                and "quiet/vanet-s5: run 12 is in_progress\n" in err, "conclusion-why", err)  # fmt: skip
         expect(cp.read_log(work) == {"quiet/vanet-s5": "12"}, "conclusion-log", cp.read_log(work))
 
