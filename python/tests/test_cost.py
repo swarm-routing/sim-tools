@@ -596,6 +596,21 @@ def test_own_first():
     alone = cost.arm_wall(cost.fits(grown[:6], mine), "routing-compare", "a", "optimized", 100, 300)
     check(close(alone[0], 5.0, 1e-3), f"no other image: its own, beyond its reach ({alone})")
 
+    # Its reach is that of the samples the fit uses: a larger one without a CPU
+    # time is not among them once others have one. (The other image has most samples.)
+    grown += [{**s, "id": f"more{s['id']}"} for s in grown[-6:]]
+    cpu = [{**s, "cpu_s": s["wall_s"]} for s in grown]
+    blind = [{**s, "id": f"blind{s['id']}"} for s in sized(mine, (100, 36.0))]
+    fitted = cost.fits(cpu + blind, mine)
+    w = cost.arm_wall(fitted, "routing-compare", "a", "optimized", 100, 300)[0]
+    says = cost.priced_by(fitted, "routing-compare", ["a"], "optimized", None, 100)
+    check(close(w, 36.0, 1e-3) and says == "cpu_s/sim_s, of another image", f"fit's: {w} {says}")
+    # The bound of an arm without samples follows the same rule.
+    for n, secs in ((50, 2.5), (100, 36.0)):
+        fitted = cost.fits(grown, mine)
+        w, b = cost.arm_wall(fitted, "routing-compare", "none", "optimized", n, 300)
+        check(close(w, secs, 1e-3) and b == "bound:a", f"bound's reach {n}: {w} {b}")
+
     # Jobs of one plan on two images are priced apart, and every line says whose.
     jobs = [(name, "routing-compare", ["a"], 50, 300, 60, None, image)
             for name, image in (("j1", mine), ("j2", other), ("j3", new))]  # fmt: skip
@@ -640,6 +655,12 @@ def test_own_first():
         "no repository asked: all",
     )
     check(cost.overhead([], "o/one") == (None, None), "no run")
+    # The shared file keeps the newest of each repository, not of all together.
+    shared = [{**s, "image": cost.image_digest(mine)}
+              for s in runs("o/one", 10.0) + old + runs("o/two", *range(1, 9))]  # fmt: skip
+    kept = cost.thin(shared)
+    check(cost.overhead(kept, "o/one")[0] == 10.0 and len(kept) == 2 + cost.SHARED_PER_POINT,
+          f"share: each repository's own runs ({kept})")  # fmt: skip
     total = cost.job_estimates(jobs[:1], both + stored, 2, repo="o/two")[1]
     check(
         close(total, 12.0, 1e-9),

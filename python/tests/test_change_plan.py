@@ -422,6 +422,25 @@ def _budget():
             expect("estimate\tcontrol/grid\t~25.0 runner-min" in err and "of an" not in err
                    and "(median of 1 run(s) of swarm-routing/AntHocNet)" in err,
                    "budget-own-image", err)  # fmt: skip
+            # A rolling plan's dispatch prices the digest it will send, recorded or
+            # resolved now, as `plan` does; a refusal still records nothing. The other
+            # image has most samples: a tag would be priced from it, at 205 min.
+            cp.campaign_module().cost.append_samples(
+                store, [{**s, "id": f"more-{s['id']}"} for s in perf]
+            )
+            TAGS[TAG] = IMAGE
+            rolled = os.path.join(d, "rolled")
+            os.makedirs(rolled)
+            cp.save_state(rolled, {"images": {TAG: IMAGE}})
+            for work in (rolled, os.path.join(d, "unrolled")):
+                fake = FakeGh()
+                err = dispatch(rolling_of(d, budget_minutes=24, **only), work, fake)
+                expect("dispatch refused: estimated 25.0" in err and not fake.dispatched
+                       and os.path.exists(os.path.join(work, "state.json")) == (work == rolled),
+                       "budget-rolling-refused", err)  # fmt: skip
+                err = dispatch(rolling_of(d, budget_minutes=150, **only), work, fake)
+                expect("refused" not in err and [b["inputs"]["image"] for _u, b in fake.dispatched]
+                       == [IMAGE], "budget-rolling", err)  # fmt: skip
             with open(store, "w") as f:
                 f.write(store_before)
             # A cost only known as an upper bound says so.

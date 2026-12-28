@@ -19,9 +19,9 @@ from `main` through the GitHub API (--dispatcher rest included), keeps the copy
 in its cache for when GitHub does not answer, and adds it to the local store.
 It changes only through a pull request: `share FILE` merges the local store
 into a checkout's file and `collect` names that command. The file is bounded
-(thin): the newest SHARED_PER_POINT samples of each image, program, arm,
-configuration, nNodes and time, and SHARED_MAX lines in all, below the 1 MB the
-API serves. Every sample in it names the image digest it ran on (from
+(thin): the newest SHARED_PER_POINT samples of each image, repository (of an
+overhead sample, #580), program, arm, configuration, nNodes and time, and
+SHARED_MAX lines in all, below the 1 MB the API serves. Every sample in it names the image digest it ran on (from
 ##PROV##); one without a digest is not shared.
 
 The fit, per (program, arm, profile): the CPU seconds of one simulated second,
@@ -403,7 +403,7 @@ def thin(samples):
         line = len(_shared_line(s))
         if line > SHARED_BYTES:  # it would end the walk before anything is kept
             continue
-        keys = ("kind", "image", "program", "arm", "profile", "nNodes", "time", *COST_KEYS)
+        keys = ("kind", "image", "repo", "program", "arm", "profile", "nNodes", "time", *COST_KEYS)
         point = tuple(same(s.get(k)) for k in keys)
         count[point] = count.get(point, 0) + 1
         if count[point] <= SHARED_PER_POINT:
@@ -492,8 +492,8 @@ class Fits(dict):
 
 def image_fit(samples, own=None, nodes=None):
     """fit() over the samples of one image: `own`, the reference of the image the
-    job runs, when its samples reach the job's `nodes` (#580), else the one with most (the
-    newest, last recorded, on a tie), with its digest as `image` (#467), `of`:
+    job runs, when the samples its fit uses reach the job's `nodes` (#580), else
+    the one with most (the newest, last recorded, on a tie), with its digest as `image` (#467), `of`:
     RATE over its samples with cpu_s, WALL when it has none (#514), and `other`:
     what to say when `own` is given and the fit is not of it ('' otherwise)."""
     by = {}
@@ -503,15 +503,17 @@ def image_fit(samples, own=None, nodes=None):
             by[s.get("image")] = [*mine, s]
     if not by:
         return None
+    # A CPU time of 0 is no reading: fitted, it would price a job at nothing.
+    read = {i: [s for s in group if s.get("cpu_s")] for i, group in by.items()}
     image = image_digest(own)
-    reach = max((s["nNodes"] for s in by.get(image, [])), default=0) if image else 0
+    fitted = read.get(image) or by.get(image, []) if image else []  # what the fit would use
+    reach = max((s["nNodes"] for s in fitted), default=0)
     if not reach or reach < (nodes or 0):
         image = max(reversed(by), key=lambda i: len(by[i]))
     other = ""
     if own and (image is None or image != image_digest(own)):
         other = "of another image" if image else "of an image not recorded"
-    # A CPU time of 0 is no reading: fitted, it would price a job at nothing.
-    rates = [(s["nNodes"], 1, s["cpu_s"] / s["time"]) for s in by[image] if s.get("cpu_s")]
+    rates = [(s["nNodes"], 1, s["cpu_s"] / s["time"]) for s in read[image]]
     f = fit(rates or [(s["nNodes"], s["time"], s["wall_s"]) for s in by[image]])
     return f and {**f, "image": image, "of": RATE if rates else WALL, "other": other}
 
@@ -641,7 +643,7 @@ def arm_wall(fitted, program, arm, profile, nodes, time, config=None):
         return predict(f, nodes, time), basis
     for same in (True, False):  # the slowest fitted arm, same program and profile first
         cands = [
-            (predict(g, nodes, time), a)
+            (predict(config_fit(fitted, p, a, pr, {}, nodes) or g, nodes, time), a)
             for (p, a, pr), g in fitted.items()
             if not same or (p == program and pr == profile)
         ]

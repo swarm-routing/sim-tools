@@ -1722,6 +1722,16 @@ def cmd_dispatch(plan, a):
     work = work_dir(plan, a)
     budget = cost.budget_of(a, plan)
     sent = read_log(work)
+    state = load_state(work)
+    if rolling_tags(plan):  # one digest per tag for the campaign's whole life
+        # before the guard, which prices the image the jobs will run (#580); saved after it
+        refresh = not a.reuse and not sent
+        if not a.reuse and not refresh and state.get("images"):
+            print(f"--no-reuse: {work}/runs.tsv logs cells already, so the recorded digest "
+                  "stays (start a new generation to follow the tag)", file=sys.stderr)  # fmt: skip
+        if refresh and state.get("images"):
+            state["pins"] = {}  # nothing ran on them: the arms' pins follow the new digest
+        roll(plan, state, "peek" if a.dry_run else "record", work, refresh)
     if budget is not None:  # the guard (#543), before any run, tag or state exists
         todo = [j for j in mine if j[0] not in sent]
         lines, total = budget_lines(plan, todo, budget, a, a.cap)
@@ -1729,15 +1739,6 @@ def cmd_dispatch(plan, a):
             print("\n".join(lines), file=sys.stderr)
         elif todo:
             cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
-    state = load_state(work)
-    if rolling_tags(plan):  # one digest per tag for the campaign's whole life
-        refresh = not a.reuse and not read_log(work)
-        if not a.reuse and not refresh and state.get("images"):
-            print(f"--no-reuse: {work}/runs.tsv logs cells already, so the recorded digest "
-                  "stays (start a new generation to follow the tag)", file=sys.stderr)  # fmt: skip
-        if refresh and state.get("images"):
-            state["pins"] = {}  # nothing ran on them: the arms' pins follow the new digest
-        roll(plan, state, "peek" if a.dry_run else "record", work, refresh)
     if plan.get("isolates") and check_confounds(plan, arm_rows(plan)):
         # a declared control: refuse its confounds before any run (#89)
         sys.exit("dispatch: the plan's arms differ in more than it isolates (see above)")
