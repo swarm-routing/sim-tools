@@ -2340,12 +2340,13 @@ def event_count_arms(path):
     declared, seeds, sound = {}, {}, {}
     for line in text.splitlines():
         if line.startswith("##CONFIG## "):
-            cfg = dict(re.findall(r"\b(runs|firstRun|protocols)=(\S+)", line))
-            if len(cfg) == 3:
+            cfg = dict(t.split("=", 1) for t in line.split() if "=" in t)
+            block = [None]  # a block that cannot be read: no seed set equals the arm's
+            if cfg.get("runs", "").isdecimal() and cfg.get("firstRun", "").isdecimal():
                 first = int(cfg["firstRun"])
-                for proto in cfg["protocols"].split(","):
-                    block = map(str, range(first, first + int(cfg["runs"])))
-                    declared.setdefault(proto, set()).update(block)
+                block = [str(s) for s in range(first, first + int(cfg["runs"]))]
+            for proto in cfg.get("protocols", "").split(","):
+                declared.setdefault(proto, set()).update(block)
             continue
         m = re.match(r"^\s*##(RUN|DROPID)##\s+(\d+)\s+([A-Za-z][\w-]*)\s", line)
         if not m:
@@ -2353,9 +2354,9 @@ def event_count_arms(path):
         kind, seed, proto = m.groups()
         seeds.setdefault(proto, set()).add(seed)
         if kind == "DROPID":
-            fate = DROPID_FATE.match(line)
-            closes = bool(fate) and int(fate.group(3)) == 0 and " recovered=" not in line
-            closes = closes and all(f" {field}=" in line for field in FATE_FIELDS)
+            fate = dict(t.split("=", 1) for t in line.split() if "=" in t)
+            closes = all(fate.get(field, "").isdecimal() for field in FATE_FIELDS)
+            closes = closes and int(fate["unseen"]) == 0 and "recovered" not in fate
             sound.setdefault(proto, {})[seed] = closes and sound.get(proto, {}).get(seed, True)
     return {
         p for p, by in sound.items() if all(by.values()) and set(by) == seeds[p] == declared.get(p)

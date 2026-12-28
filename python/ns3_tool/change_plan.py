@@ -11,7 +11,8 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
 (a .yaml/.yml plan always does); the multi-protocol release plans
 (campaigns/*.toml) stay in campaign.py.
 
-    ns3-campaign validate PLAN                      # the plan's commits against the caller's (#454)
+    ns3-campaign validate PLAN [--require-dependencies]   # its commits against the caller's (#454)
+    ns3-campaign validate PLAN --cells DIR          # its stored cells against the plan (#454)
     ns3-campaign plan     PLAN                      # every job; dispatches nothing
     ns3-campaign dispatch PLAN [--arm A] [--cap N] [--wait] [--dry-run] [--no-reuse]
     ns3-campaign recover  PLAN [--arm A]            # state.json + runs.tsv rebuilt from GitHub (#497)
@@ -95,7 +96,17 @@ digest. An arm's `pins` entry overrides either for that arm. `collect` reads
 each cell's ##PROV## line and rejects a cell whose commit= or image digest is
 not its arm's pin; it lists the rejected labels for re-dispatch, and
 `--redispatch` drops them from runs.tsv so the next `dispatch` sends them
-again. The dependencies (swarm-core, routing-bench) are built at the commits
+again. So it rejects a run that is not whole (#604): one that finished without
+success (not looked at with `--from`; one still running is only not ready), or
+one that lacks a ##RUN## row for a seed of a protocol, or has one for a seed
+that is not the job's. A run that stops at its time limit does so again: cut
+its cell into smaller seed blocks in the plan, and the runs logged for the
+larger blocks are rejected too. Which seeds and
+protocols, the job's own `--runs`, `--firstRun` and `--protocols` say, else
+the ##CONFIG## line of the run; when neither does, or an old harness printed
+no ##RUN## rows, a warning says that the seeds were not checked. The file an
+earlier `collect` wrote for the cell of such a run is renamed
+`<file>.rejected`. The dependencies (swarm-core, routing-bench) are built at the commits
 the caller workflow names, at the dispatch ref, so a dependency bump merged
 on `ref` while a campaign is in flight changes its later cells (#148). A plan
 that pre-registers them says so in `dependencies` (#454; module: commit, every
@@ -108,7 +119,14 @@ fails when an arm's `source_sha` locks another swarm-core (its
 swarm-core.lock) than its cells would build: the caller's own when it builds
 that repository, else the one its swarm-core module locks (an ns-3 adapter). A
 lock it cannot read (an older commit, a repository out of the session's reach)
-is not compared, and a line says so.
+is not compared, and a line says so. A plan without the key passes `validate`,
+which says that nothing was compared; `--require-dependencies` refuses it.
+`validate --cells DIR` holds the cells `collect` wrote, wherever they are kept
+now, to the plan alone: the file of every (cell, arm) of the plan must be in DIR,
+and each of its ##PROV## lines must name the arm's commit and image and the
+plan's `dependencies`, which it needs. It reads nothing from GitHub, so the
+command under a published result keeps its answer after the caller moved on.
+Other files in DIR are not read.
 An arm on a prebuilt image builds nothing, so nothing is compared for it (in
 `collect`: a cell whose ##PROV## base= is another digest than its image=); any
 other cell of a plan that names `dependencies` must name its own (modules=).
@@ -180,8 +198,8 @@ as the others build nothing, #559), the harness and its flags (sorted; protocols
 marker contract. `dispatch` passes it; the cell writes it into ##PROV## and
 names its artifact `benchmark-cell-<key>`. Before dispatching a job,
 `dispatch` looks in the repository for an unexpired artifact of a successful
-run with that key, checks the cell (results rows, ##PROV## commit, image and
-key, modules in build mode, ##ARGS##) and logs that run for the label
+run with that key, checks the cell (results rows, every seed, ##PROV## commit,
+image and key, modules in build mode, ##ARGS##) and logs that run for the label
 (`<label>\t<run id>\treused` in runs.tsv) instead of dispatching:
 `status`, `collect` and `verdicts` then read it as any other. A mismatch stops
 `dispatch`, never a silent re-run. `--no-reuse` dispatches every job;
@@ -339,6 +357,7 @@ WORKFLOW = "benchmark-cell.yml"  # the default caller in the protocol repository
 ARTIFACT = "benchmark-cell"  # what reusable-benchmark-cell.yml uploads; -<key> appended with a key
 ARTIFACT_RE = re.compile(rf"{ARTIFACT}(-[0-9a-f]{{64}})?")
 RESULTS = ("results.txt", "paper-results.txt", "satellite-results.txt")
+UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")  # a run's status
 IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
 # An ns-3 base image, which holds no module: a cell on it builds its own.
 BASE_IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/ns3(-dev)?[@:]")
@@ -657,7 +676,7 @@ def selected(plan, a):
 
 def jobs(plan):
     """[(label, cell, arm, workflow, inputs)] in plan order, labels unique."""
-    out, seen = [], set()
+    out, seen, files = [], set(), {}
     for entry in plan["jobs"]:
         names = entry.get("cells", "*")
         names = list(plan["cells"]) if names == "*" else names
@@ -667,6 +686,11 @@ def jobs(plan):
             for cell in names:
                 if cell not in plan["cells"]:
                     sys.exit(f"job names cell '{cell}', which the plan does not define")
+                name = out_name(plan, cell, arm)
+                if files.setdefault(name, (cell, arm)) != (cell, arm):  # collect would lose one
+                    sys.exit(
+                        f"{'/'.join(files[name][::-1])} and {arm}/{cell} share the file {name}"
+                    )
                 spec = plan["cells"][cell]
                 inp = dict(spec.get("inputs", {}), **entry.get("inputs", {}))
                 extra = " ".join(
@@ -801,6 +825,12 @@ def roll(plan, state, mode, work, refresh=False):
                 p["image"] = out[p["image"]]
     plan["_rolled"] = out
     return out
+
+
+def unrecorded(plan, a):
+    """The tags the selected arms still name once roll() has put in the recorded digests."""
+    images = {pin(plan, arm)[1] for arm in {j[2] for j in selected(plan, a)}}
+    return sorted(i for i in images if TAG_RE.fullmatch(str(i)))
 
 
 def registry_config(image):
@@ -1462,7 +1492,7 @@ def key_runs(repo, key):
         page += 1
 
 
-def check_reused(repo, work, rid, sha, image, key, own, command):
+def check_reused(repo, work, rid, sha, image, key, own, command, args):
     """Why run `rid` is not the cell keyed `key` ("" when it is); downloads it."""
     src = os.path.join(work, "artifacts", str(rid))
     if results_text(src) is None:
@@ -1478,6 +1508,9 @@ def check_reused(repo, work, rid, sha, image, key, own, command):
         bad.append(f"modules {prov.get('modules') or '-'}, not {','.join(sorted(own))}")
     if f"##ARGS## {command}" not in text.splitlines():
         bad.append("its ##ARGS## is not the job's command line")
+    want = declared_seeds(args, text) if "##RUN##" in text else None
+    if want and (why := seeds_problem(want, text)):  # collect would reject it again (#604)
+        bad.append(why)
     return "; ".join(bad)
 
 
@@ -1538,8 +1571,41 @@ def write_log(work, log):
 # --- commands -----------------------------------------------------------------
 
 
+def validate_cells(plan, a):
+    """The stored cells in --cells DIR against the plan's own commits (#454)."""
+    if rolling_tags(plan):
+        work = work_dir(plan, a)
+        roll(plan, load_state(work), "recorded", work)
+        if missing := unrecorded(plan, a):
+            sys.exit(f"validate: {', '.join(missing)}: no digest recorded in {work}")
+    bad, lines = [], 0
+    files = dict.fromkeys((cell, arm) for _l, cell, arm, *_ in selected(plan, a))
+    for cell, arm in files:
+        name = out_name(plan, cell, arm)
+        try:
+            with open(os.path.join(a.cells, name), encoding="utf-8") as f:
+                provs = [prov_of(ln) for ln in f if ln.startswith("##PROV##")]
+        except (OSError, UnicodeDecodeError) as e:
+            bad.append(f"{name}: not read: {e}")
+            continue
+        lines += len(provs)
+        for prov in provs or [None]:
+            why = prov_problem(prov, *pin(plan, arm))
+            why = why or named_deps_problem(prov, pin(plan, arm)[0], plan["dependencies"])
+            if why:
+                bad.append(f"{name}: {why}")
+    if bad:
+        sys.exit("validate: " + "\nvalidate: ".join(dict.fromkeys(bad)))
+    print(f"{plan['_path']}: ok, {len(files)} cell file(s), {lines} ##PROV## line(s) in {a.cells}")
+
+
 def cmd_validate(plan, a):
-    """The plan's commits against what the caller builds at the campaign's ref (#454)."""
+    """The plan's commits against what the caller builds at the campaign's ref, or
+    with --cells against the cells it collected (#454)."""
+    if (a.require_dependencies or a.cells is not None) and not plan.get("dependencies"):
+        sys.exit(f"validate: {plan['_path']}: the plan names no dependencies: nothing to compare")
+    if a.cells is not None:
+        return validate_cells(plan, a)
     repo, wf = target(plan, a)
     ref = campaign_ref(plan, load_state(work_dir(plan, a)))
     pins = {arm: pin(plan, arm) for arm in sorted({j[2] for j in selected(plan, a)})}
@@ -1739,7 +1805,8 @@ def cmd_dispatch(plan, a):
             continue
         if reused:
             own = prov_modules(sha, built)
-            why = check_reused(repo, work, reused, sha, image, key, own, f"{harness} {args}")
+            command = f"{harness} {args}"
+            why = check_reused(repo, work, reused, sha, image, key, own, command, args)
             if why:
                 sys.exit(
                     f"reuse: {label}: run {reused} has key {key[:12]}, but {why}\n"
@@ -2006,21 +2073,73 @@ def deps_problem(got, want):
     return "; ".join(bad)
 
 
+def named_deps_problem(prov, sha, named):
+    """Why a cell's ##PROV## does not hold the dependencies the plan names."""
+    if prebuilt_cell(prov):  # it built none of them
+        return ""
+    deps = deps_of(prov, sha, named)
+    if deps is None:
+        return "dependencies not named: no modules= in ##PROV## (the plan names them)"
+    why = deps_problem(deps, named)
+    return why and f"dependencies {why} (the plan)"
+
+
+def declared_seeds(args, text):
+    """{protocol: seeds} one job had to run: from its own flags and, for what they
+    leave to the harness, the ##CONFIG## line it printed; None when neither names them.
+    The flags win one by one: a block cut anew keeps its label, and the old run's
+    ##CONFIG## must not vouch for the old seeds."""
+    config = [ln for ln in text.splitlines() if ln.startswith("##CONFIG##")]
+    printed = [dict(t.split("=", 1) for t in ln.split() if "=" in t) for ln in config]
+    own = {k: v for k, v in campaign_module().parameters(args).items() if k != "runs" or v}
+    if "runs" in own:
+        own.setdefault("firstRun", 1)  # the harness's default
+    for f in [own, *({**p, **own} for p in printed)]:
+        runs, first = (str(f.get(k, d)) for k, d in (("runs", ""), ("firstRun", 1)))
+        if f.get("protocols") and first.isdecimal() and runs.isdecimal() and int(runs):
+            block = set(range(int(first), int(first) + int(runs)))
+            if want := {p: block for p in str(f["protocols"]).split(",") if p}:
+                return want
+    return None
+
+
+def seeds_problem(want, text):
+    """Why the ##RUN## rows of a job's protocols are not their seeds, all and only
+    ("" when they are). Rows of another protocol are read, so a damaged one counts,
+    but their seeds are not compared."""
+    try:
+        got = bench_parse.parse_runs(text)
+    except bench_parse.Malformed as e:
+        return f"a damaged result row: {e}"
+    why = []
+    for p, seeds in want.items():
+        ran = set(got.get(p, ()))
+        if lacks := sorted(seeds - ran):
+            why.append(
+                f"{p} lacks {len(lacks)} of {len(seeds)} seeds ({', '.join(map(str, lacks))})"
+            )
+        if more := sorted(ran - seeds):  # the plan's blocks were cut anew: another job runs them
+            why.append(f"{p} has seeds that are not the job's ({', '.join(map(str, more))})")
+    return "; ".join(why)
+
+
 def cmd_collect(plan, a):
     work = work_dir(plan, a)
     log = read_log(work)
     state = load_state(work)
     if rolling_tags(plan):
-        missing = sorted(set(rolling_tags(plan)) - set(roll(plan, state, "recorded", work)))
-        if missing:
+        roll(plan, state, "recorded", work)
+        if missing := unrecorded(plan, a):
             sys.exit(f"collect: {', '.join(missing)}: no digest recorded; dispatch records it")
     repo = None if a.src else target(plan, a)[0]
-    groups = {}
-    for label, cell, arm, _wf, _inp in selected(plan, a):
+    groups, flags = {}, {}
+    for label, cell, arm, wf, inp in selected(plan, a):
         groups.setdefault((cell, arm), []).append(label)
+        flags[label] = legacy_command(wf, inp, plan["program"])[1]
     os.makedirs(a.out, exist_ok=True)
     written = skipped = 0
     rejected = []  # (label, run id, why)
+    partial = set()  # the labels rejected because their run is not whole
     accepted = []  # (run id, text, dispatched): the cost samples (#467)
     for (cell, arm), labels in groups.items():
         sha, image = pin(plan, arm)
@@ -2032,53 +2151,87 @@ def cmd_collect(plan, a):
             elif rid:
                 # Keyed by run id: two plans can share a label.
                 src = os.path.join(work, "artifacts", str(rid))
-                if results_text(src) is None:
-                    try:
+                try:
+                    run = run_state(repo, rid)
+                    if run in UNFINISHED:
+                        raise RuntimeError(f"run {rid} is {run}")
+                    if run != "success":  # what it uploaded, if anything, may be a part (#604)
+                        # Read for the message only, and kept out of the cache: a
+                        # re-run on GitHub has the same id.
+                        text = None
+                        with tempfile.TemporaryDirectory() as part:
+                            try:
+                                fetch(repo, rid, part)
+                                text = results_text(part)
+                            except RuntimeError:
+                                pass
+                        want = declared_seeds(flags[label], text or "")
+                        if want is None:
+                            why = "seeds unknown"
+                        elif text is None:
+                            ran = sorted(set().union(*want.values()))
+                            why = f"no results to read for its seeds {ran[0]} to {ran[-1]}"
+                        else:
+                            why = seeds_problem(want, text)
+                        rejected.append(
+                            (label, rid, f"the run is {run}, not success; {why}".rstrip("; "))
+                        )
+                        partial.add(label)
+                        continue
+                    if results_text(src) is None:
                         fetch(repo, rid, src)
-                    except RuntimeError as e:
-                        print(f"{label}: {e}", file=sys.stderr)
+                except RuntimeError as e:
+                    print(f"{label}: {e}", file=sys.stderr)
+                    continue  # not ready; the cell's other runs are checked all the same
             else:
                 src = None
             text = results_text(src) if src else None
             if not rid or text is None:
-                break
+                continue
             if "##RUN##" not in text and "##BENCH##" not in text:
                 # A run killed at its time limit still uploads a stub with
                 # only the ##PROV## line; it is a missing run, not a result.
                 rejected.append((label, rid, "no result rows (a timed-out run's stub?)"))
+                partial.add(label)
                 continue  # every label of the cell is checked
             prov = prov_of(text)
             why = prov_problem(prov, sha, image)
             named = plan.get("dependencies")  # the plan's own (#454)
-            deps = None if why else deps_of(prov, sha, named)
-            if named and not why:
-                if prebuilt_cell(prov):  # it built none of them
-                    deps = None
-                elif deps is None:
-                    why = "dependencies not named: no modules= in ##PROV## (the plan names them)"
-            if deps is not None:  # one dependency set per campaign (#148)
-                if not named and "deps" not in state:
-                    state["deps"] = deps
-                    save_state(work, state)
-                why = deps_problem(deps, named or state["deps"])
+            deps = None if why or named else deps_of(prov, sha)
+            if named:
+                why = why or named_deps_problem(prov, sha, named)
+            elif deps is not None:  # one dependency set per campaign (#148)
+                why = deps_problem(deps, state.get("deps", deps))
                 if why:
-                    why = f"dependencies {why} ({'the plan' if named else 'state.json deps'})"
+                    why = f"dependencies {why} (state.json deps)"
+            if not why:  # every seed of the job (#604)
+                want = declared_seeds(flags[label], text) if "##RUN##" in text else None
+                if want is None:
+                    print(f"{label}: warning: run {rid} declares no seeds or has no per-seed "
+                          "rows: not checked for missing seeds", file=sys.stderr)  # fmt: skip
+                elif why := seeds_problem(want, text):
+                    partial.add(label)
             if why:
                 rejected.append((label, rid, why))
                 continue
+            if deps is not None and "deps" not in state:  # the first accepted run's
+                state["deps"] = deps
+                save_state(work, state)
             bodies.append((label, rid, text))
         name = out_name(plan, cell, arm)
         if len(bodies) < len(labels):
             print(f"SKIP {name}: {len(bodies)} of {len(labels)} run(s) ready", file=sys.stderr)
-            if (
-                plan.get("dependencies")
-                and os.path.exists(os.path.join(a.out, name))
-                and any(r[0] in labels for r in rejected)
+            if os.path.exists(os.path.join(a.out, name)) and (
+                partial & set(labels)
+                or (plan.get("dependencies") and any(r[0] in labels for r in rejected))
             ):
                 old = os.path.join(a.out, name)  # verdicts must not read it
                 os.replace(old, old + ".rejected")
                 print(f"  {old} is an earlier collect's, and a run of its cell is rejected now: "
                       f"renamed {name}.rejected", file=sys.stderr)  # fmt: skip
+            elif os.path.exists(os.path.join(a.out, name)):
+                print(f"  {os.path.join(a.out, name)} is an earlier collect's, not checked now; "
+                      "verdicts still reads it", file=sys.stderr)  # fmt: skip
             skipped += 1
             continue
         runs = " / ".join(f"{rid} ({label})" for label, rid, _ in bodies)
@@ -2094,12 +2247,18 @@ def cmd_collect(plan, a):
     print(f"wrote {written} file(s), skipped {skipped}", file=sys.stderr)
     if rejected:
         print(
-            "re-dispatch (each cell must run its arm's source_sha and image, and the "
-            "campaign's dependency commits):",
+            "re-dispatch (each run must succeed with every seed, on its arm's source_sha and "
+            "image and the campaign's dependency commits):",
             file=sys.stderr,
         )
         for label, rid, why in rejected:
             print(f"  {label}\trun {rid}\t{why}", file=sys.stderr)
+        if partial:
+            print(
+                "  (a run that stops at its time limit does so again: cut its cell into smaller "
+                "seed blocks, fewer runs in each of more blocks)",
+                file=sys.stderr,
+            )
         if any(why.startswith("dependencies ") for _l, _r, why in rejected):
             print(
                 "  (a re-dispatch builds the caller's dependencies as they are at "
@@ -2254,6 +2413,17 @@ def main(argv=None):
             s.add_argument(
                 "--workflow",
                 help="that caller workflow (default: plan's workflow, else benchmark-cell.yml)",
+            )
+        if name == "validate":
+            s.add_argument(
+                "--cells",
+                metavar="DIR",
+                help="check the plan's stored cells in DIR instead of the caller (#454)",
+            )
+            s.add_argument(
+                "--require-dependencies",
+                action="store_true",
+                help="refuse a plan that names no `dependencies`",
             )
         if name in ("plan", "verdicts"):
             s.add_argument(
