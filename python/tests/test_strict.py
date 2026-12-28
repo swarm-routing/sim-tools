@@ -188,6 +188,66 @@ def test_csv(tmp):
     expect_strict([SWEEP, after, "--vs", before], sib, 2, "pdr_pct")
     expect_lenient([SWEEP, after, "--vs", before], 1, 0)
     print("ok   csv: a corrupted -runs.csv value fails at after-runs.csv:2 (pdr_pct)")
+    # #590: without one of its columns there is no paired verdict to give.
+    lines[0] = lines[0].replace(",8l,", ",81,")
+    rows = [line.rstrip("\n").split(",") for line in (RUNS_HEAD, *lines)]
+    cut = rows[0].index("pdr_pct")
+    write(tmp, "after-runs.csv", "".join(",".join(r[:cut] + r[cut + 1 :]) + "\n" for r in rows))
+    proc = run(SWEEP, after, "--vs", before)
+    check(proc.returncode != 0 and proc.stdout == "", f"no pdr_pct column: {proc}")
+    check(sib in proc.stderr and "pdr_pct" in proc.stderr, f"no pdr_pct column: {proc.stderr}")
+    proc = run(SWEEP, after, "--vs", before, "--lenient")
+    check(proc.returncode == 0 and "PAIRED-" not in proc.stdout, f"no pdr_pct, lenient: {proc}")
+    check(sib in proc.stderr and "pdr_pct" in proc.stderr, f"lenient does not say why: {proc}")
+    write(tmp, "after-runs.csv", RUNS_HEAD + "".join(lines))
+    proc = run(SWEEP, after, "--vs", before)
+    check("PAIRED-NOISE" in proc.stdout and proc.stderr == "", f"complete siblings: {proc}")
+    print("ok   csv: a -runs.csv without pdr_pct gives no paired verdict (#590)")
+
+
+def test_repeated_point(tmp):
+    """#594: the same point and protocol in two files of one side. The later
+    file's row is the one printed, so the other file's seeds must not judge it."""
+
+    def side(name, pdr, runs=True, group="area"):
+        row = f"sweep,{group},1500,anthocnet,3,{pdr},1,10,50,1,3\n"
+        path = write(tmp, f"{name}.csv", CSV_HEAD + row)
+        if runs:
+            rows = [f"sweep,{group},1500,anthocnet,{i},{pdr + i / 10},50,3\n" for i in (1, 2, 3)]
+            write(tmp, f"{name}-runs.csv", RUNS_HEAD + "".join(rows))
+        return path
+
+    before, one = side("rep-before", 90), side("rep-one", 90)
+    two = side("rep-two", 60, runs=False)
+    out = os.path.join(tmp, "rep-out.csv")
+    for args in (
+        [one, two, "--vs", before],
+        [before, "--vs", one, two],
+        ["--export-sweeps", out, one, two],
+    ):
+        proc = run(SWEEP, *args)
+        check(proc.returncode == 2 and proc.stdout == "", f"{args}: {proc}")
+        for want in (one, two, "anthocnet", "pool_runs.py"):
+            check(want in proc.stderr, f"{args}: no {want!r} in {proc.stderr!r}")
+    check(not os.path.exists(out), "a refused export wrote its file")
+    # Lenient: the later file's numbers, the unpaired verdict, and a warning.
+    proc = run(SWEEP, one, two, "--vs", before, "--lenient")
+    line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("area"))
+    check("-30.0" in line and line.endswith("WORSE"), f"lenient: {proc}")
+    check("PAIRED-" not in proc.stdout, f"lenient, another file's verdict: {proc}")
+    check(one in proc.stderr and two in proc.stderr, f"lenient does not say why: {proc}")
+    # The same when the later file's sibling is skipped for a missing column.
+    write(tmp, "rep-two-runs.csv", "kind,group,x,protocol,run,delay99_ms,nrl\n")
+    proc = run(SWEEP, one, two, "--vs", before, "--lenient")
+    check("PAIRED-" not in proc.stdout, f"lenient, sibling skipped: {proc}")
+    # Different points in two files stay fine, and --group reads only its own.
+    other = side("rep-other", 60, group="pause")
+    clean = run(SWEEP, one, other, "--vs", before)
+    check("PAIRED-NOISE" in clean.stdout and clean.stderr == "", f"two points: {clean}")
+    more = side("rep-more", 60, group="pause")
+    proc = run(SWEEP, one, other, more, "--vs", before, "--group", "area")
+    check(proc.stdout.startswith("group") and proc.stderr == "", f"--group: {proc}")
+    print("ok   csv: a point in two files of one side gets no other file's verdict (#594)")
 
 
 def expect_lenient_none(path):
@@ -263,6 +323,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_cells(tmp)
         test_csv(tmp)
+        test_repeated_point(tmp)
         test_vs_lenient(tmp)
     test_inf_allowed()
     test_bootstrap_row_order()
