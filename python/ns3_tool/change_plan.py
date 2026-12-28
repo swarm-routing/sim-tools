@@ -1546,7 +1546,9 @@ def validate_cells(plan, a):
     """The stored cells in --cells DIR against the plan's own commits (#454)."""
     if rolling_tags(plan):
         work = work_dir(plan, a)
-        roll(plan, load_state(work), "recorded", work)
+        missing = set(rolling_tags(plan)) - set(roll(plan, load_state(work), "recorded", work))
+        if missing:
+            sys.exit(f"validate: {', '.join(sorted(missing))}: no digest recorded in {work}")
     bad, lines = [], 0
     files = dict.fromkeys((cell, arm) for _l, cell, arm, *_ in selected(plan, a))
     for cell, arm in files:

@@ -1213,6 +1213,16 @@ def _validate_cells():
         expect(f"{names[-1]}: not read" in str(code), "cells-missing", code)
         code, _ = go(plan=plan_of(d))
         expect("names no dependencies" in str(code), "cells-none-named", code)
+        # a rolling image: held to the digest the campaign recorded, refused without it
+        work = os.path.join(d, "w")
+        code, _ = go(plan=rolling_of(d, dependencies=PINS), work=work)
+        expect("no digest recorded" in str(code), "cells-tag-unrecorded", code)
+        cp.save_state(work, {"images": {TAG: IMAGE}})
+        code, out = go(plan=rolling_of(d, dependencies=PINS), work=work)
+        expect(code == 0 and ": ok" in out, "cells-tag-recorded", (code, out))
+        cp.save_state(work, {"images": {TAG: IMAGE2}})
+        code, _ = go(plan=rolling_of(d, dependencies=PINS), work=work)
+        expect("image digest" in str(code), "cells-tag-other", code)
 
 
 @case("validate: the plan's dependencies and lock against the caller's (#454)")
