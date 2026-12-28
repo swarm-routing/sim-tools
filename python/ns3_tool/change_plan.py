@@ -95,7 +95,14 @@ digest. An arm's `pins` entry overrides either for that arm. `collect` reads
 each cell's ##PROV## line and rejects a cell whose commit= or image digest is
 not its arm's pin; it lists the rejected labels for re-dispatch, and
 `--redispatch` drops them from runs.tsv so the next `dispatch` sends them
-again. The dependencies (swarm-core, routing-bench) are built at the commits
+again. So it rejects a run that is not whole (#604): one that finished without
+success (not looked at with `--from`; one still running is only not ready), or
+one that lacks a ##RUN## row for a seed of a protocol. Which seeds and
+protocols, the job's own `--runs`, `--firstRun` and `--protocols` say, else
+the ##CONFIG## line of the run; when neither does, or an old harness printed
+no ##RUN## rows, a warning says that the seeds were not checked. The file an
+earlier `collect` wrote for the cell of such a run is renamed
+`<file>.rejected`. The dependencies (swarm-core, routing-bench) are built at the commits
 the caller workflow names, at the dispatch ref, so a dependency bump merged
 on `ref` while a campaign is in flight changes its later cells (#148). A plan
 that pre-registers them says so in `dependencies` (#454; module: commit, every
@@ -335,6 +342,7 @@ WORKFLOW = "benchmark-cell.yml"  # the default caller in the protocol repository
 ARTIFACT = "benchmark-cell"  # what reusable-benchmark-cell.yml uploads; -<key> appended with a key
 ARTIFACT_RE = re.compile(rf"{ARTIFACT}(-[0-9a-f]{{64}})?")
 RESULTS = ("results.txt", "paper-results.txt", "satellite-results.txt")
+UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")  # a run's status
 IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
 # An ns-3 base image, which holds no module: a cell on it builds its own.
 BASE_IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/ns3(-dev)?[@:]")
@@ -2002,6 +2010,33 @@ def deps_problem(got, want):
     return "; ".join(bad)
 
 
+def declared_seeds(args, text):
+    """{protocol: seeds} one job had to run: from its own flags, else from the
+    ##CONFIG## line its harness printed; None when neither names them."""
+    config = [ln for ln in text.splitlines() if ln.startswith("##CONFIG##")]
+    printed = [dict(t.split("=", 1) for t in ln.split() if "=" in t) for ln in config]
+    for f in [campaign_module().parameters(args), *printed]:
+        runs, first = (str(f.get(k, d)) for k, d in (("runs", ""), ("firstRun", 1)))
+        if f.get("protocols") and first.isdecimal() and runs.isdecimal() and int(runs):
+            block = set(range(int(first), int(first) + int(runs)))
+            return {p: block for p in str(f["protocols"]).split(",")}
+    return None
+
+
+def seeds_problem(want, text):
+    """Why a job's ##RUN## rows are not every seed of every protocol ("" when they are)."""
+    try:
+        got = bench_parse.parse_runs(text)
+    except bench_parse.Malformed as e:
+        return f"a damaged result row: {e}"
+    lacks = {p: sorted(seeds - set(got.get(p, ()))) for p, seeds in want.items()}
+    return "; ".join(
+        f"{p} lacks {len(s)} of {len(want[p])} seeds ({', '.join(map(str, s))})"
+        for p, s in lacks.items()
+        if s
+    )
+
+
 def cmd_collect(plan, a):
     work = work_dir(plan, a)
     log = read_log(work)
@@ -2011,12 +2046,14 @@ def cmd_collect(plan, a):
         if missing:
             sys.exit(f"collect: {', '.join(missing)}: no digest recorded; dispatch records it")
     repo = None if a.src else target(plan, a)[0]
-    groups = {}
-    for label, cell, arm, _wf, _inp in selected(plan, a):
+    groups, flags = {}, {}
+    for label, cell, arm, wf, inp in selected(plan, a):
         groups.setdefault((cell, arm), []).append(label)
+        flags[label] = legacy_command(wf, inp, plan["program"])[1]
     os.makedirs(a.out, exist_ok=True)
     written = skipped = 0
     rejected = []  # (label, run id, why)
+    partial = set()  # the labels rejected because their run is not whole
     accepted = []  # (run id, text, dispatched): the cost samples (#467)
     for (cell, arm), labels in groups.items():
         sha, image = pin(plan, arm)
@@ -2028,11 +2065,19 @@ def cmd_collect(plan, a):
             elif rid:
                 # Keyed by run id: two plans can share a label.
                 src = os.path.join(work, "artifacts", str(rid))
-                if results_text(src) is None:
-                    try:
+                try:
+                    run = run_state(repo, rid)
+                    if run in UNFINISHED:
+                        raise RuntimeError(f"run {rid} is {run}")
+                    if run != "success":  # what it uploaded, if anything, may be a part (#604)
+                        rejected.append((label, rid, f"the run is {run}, not success"))
+                        partial.add(label)
+                        continue
+                    if results_text(src) is None:
                         fetch(repo, rid, src)
-                    except RuntimeError as e:
-                        print(f"{label}: {e}", file=sys.stderr)
+                except RuntimeError as e:
+                    print(f"{label}: {e}", file=sys.stderr)
+                    break
             else:
                 src = None
             text = results_text(src) if src else None
@@ -2059,6 +2104,13 @@ def cmd_collect(plan, a):
                 why = deps_problem(deps, named or state["deps"])
                 if why:
                     why = f"dependencies {why} ({'the plan' if named else 'state.json deps'})"
+            if not why:  # every seed of the job (#604)
+                want = declared_seeds(flags[label], text) if "##RUN##" in text else None
+                if want is None:
+                    print(f"{label}: warning: run {rid} declares no seeds or has no per-seed "
+                          "rows: not checked for missing seeds", file=sys.stderr)  # fmt: skip
+                elif why := seeds_problem(want, text):
+                    partial.add(label)
             if why:
                 rejected.append((label, rid, why))
                 continue
@@ -2066,10 +2118,9 @@ def cmd_collect(plan, a):
         name = out_name(plan, cell, arm)
         if len(bodies) < len(labels):
             print(f"SKIP {name}: {len(bodies)} of {len(labels)} run(s) ready", file=sys.stderr)
-            if (
-                plan.get("dependencies")
-                and os.path.exists(os.path.join(a.out, name))
-                and any(r[0] in labels for r in rejected)
+            if os.path.exists(os.path.join(a.out, name)) and (
+                partial & set(labels)
+                or (plan.get("dependencies") and any(r[0] in labels for r in rejected))
             ):
                 old = os.path.join(a.out, name)  # verdicts must not read it
                 os.replace(old, old + ".rejected")
@@ -2090,8 +2141,8 @@ def cmd_collect(plan, a):
     print(f"wrote {written} file(s), skipped {skipped}", file=sys.stderr)
     if rejected:
         print(
-            "re-dispatch (each cell must run its arm's source_sha and image, and the "
-            "campaign's dependency commits):",
+            "re-dispatch (each run must succeed with every seed, on its arm's source_sha and "
+            "image and the campaign's dependency commits):",
             file=sys.stderr,
         )
         for label, rid, why in rejected:
