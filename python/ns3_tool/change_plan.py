@@ -291,8 +291,8 @@ subtracted. An arm without samples counts at the slowest fitted arm, an upper
 bound that `plan` and a dry run name. A job is unknown when the store fits no
 arm at all, or when its args set no --protocols, --nNodes or --time; one unknown
 job makes the total unknown. Without a budget there is no estimate and no guard.
-`collect` records no samples here, so seed the store first (`cost.py seed`,
-above).
+`collect` records the samples of the cells it accepts, as for a TOML plan, and
+both checks also read the shared store on sim-tools' `main` (#467, cost.py).
 
 A key this format does not define is refused, in the plan, a cell, a `jobs`
 entry and the `inputs` its workflow reads, never ignored (#543). Two are
@@ -1138,8 +1138,10 @@ def dispatch_run(repo, wf, ref, inputs, title):
 
 
 def campaign_ref(plan, state):
-    """Where the campaign's caller is read now: the tag it recorded, else its ref."""
-    return (state.get("ref") or {}).get("tag") or plan["ref"]
+    """Where the campaign's caller is read now, as frozen_ref dispatches: the tag
+    it recorded, else (or once `freeze: true` is dropped from the plan) its ref."""
+    tag = (state.get("ref") or {}).get("tag")
+    return tag if tag and plan.get("freeze") is True else plan["ref"]
 
 
 def commit_of(repo, ref):
@@ -1232,6 +1234,7 @@ def campaign_module():
         from . import campaign
     except ImportError:
         import campaign
+    campaign.change_plan.DISPATCHER = DISPATCHER  # run directly, this file is another module
     return campaign
 
 
@@ -1569,6 +1572,8 @@ def cmd_plan(plan, a):
     if rolling_tags(plan):
         work = work_dir(plan, a)
         roll(plan, load_state(work), "offline" if a.offline else "peek", work)
+    if a.offline:
+        campaign_module().OFFLINE = True
     rows = arm_rows(plan, a.offline)
     for label, _cell, _arm, ns3, image, sha, _work, command in rows:
         print(f"{label}\tns-3 {ns3}\t{image}\t{sha}\t{command}")
@@ -1610,7 +1615,7 @@ def cost_rows(plan, mine):
 
 
 def perf_samples():
-    return cost.read_samples(cost.store_path(campaign_module().CACHE), cost.SEED_TABLE)
+    return campaign_module().perf_samples()
 
 
 def limit_lines(plan, mine, a):
@@ -1967,8 +1972,9 @@ def prov_problem(prov, sha, image):
     return "; ".join(bad)
 
 
-def deps_of(prov, sha):
-    """{module: commit} of ##PROV## modules=, without the module under test (at sha).
+def deps_of(prov, sha, named=None):
+    """{module: commit} of ##PROV## modules=, without the module under test (at sha;
+    a dependency the plan names is kept there too: both may be of one repository).
 
     None when the line has no modules= field (nothing to check); {} when it
     names only the module under test.
@@ -1976,7 +1982,7 @@ def deps_of(prov, sha):
     if "modules" not in prov:
         return None
     pairs = (m.partition("@") for m in prov["modules"].split(",") if "@" in m)
-    return {name: commit for name, _at, commit in pairs if commit != sha}
+    return {name: commit for name, _at, commit in pairs if commit != sha or name in (named or {})}
 
 
 def prebuilt_cell(prov):
@@ -2011,6 +2017,7 @@ def cmd_collect(plan, a):
     os.makedirs(a.out, exist_ok=True)
     written = skipped = 0
     rejected = []  # (label, run id, why)
+    accepted = []  # (run id, text, dispatched): the cost samples (#467)
     for (cell, arm), labels in groups.items():
         sha, image = pin(plan, arm)
         bodies = []
@@ -2038,8 +2045,8 @@ def cmd_collect(plan, a):
                 continue  # every label of the cell is checked
             prov = prov_of(text)
             why = prov_problem(prov, sha, image)
-            deps = None if why else deps_of(prov, sha)
             named = plan.get("dependencies")  # the plan's own (#454)
+            deps = None if why else deps_of(prov, sha, named)
             if named and not why:
                 if prebuilt_cell(prov):  # it built none of them
                     deps = None
@@ -2079,7 +2086,10 @@ def cmd_collect(plan, a):
             for _l, _r, text in bodies:
                 f.write(text if text.endswith("\n") else text + "\n")
         written += 1
+        accepted += [(rid, text, True) for _l, rid, text in bodies]
     print(f"wrote {written} file(s), skipped {skipped}", file=sys.stderr)
+    if repo and accepted:  # not --src: its runs may be anyone's
+        campaign_module().record_samples(None, accepted, repo)
     if rejected:
         print(
             "re-dispatch (each cell must run its arm's source_sha and image, and the "

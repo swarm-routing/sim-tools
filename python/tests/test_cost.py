@@ -31,8 +31,11 @@ import io
 import json
 import os
 import random
+import re
 import sys
 import tempfile
+import threading
+import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(TESTS), "ns3_tool"))
@@ -154,6 +157,12 @@ def test_samples():
     o = cost.overhead_sample(7, 600, CELL)
     check(o["seconds"] == round(600 - 5.0, 3), f"overhead: duration minus ##PERF## walls ({o})")
     check(cost.overhead_sample(7, 1, CELL) is None, "overhead: never negative")
+    for why, bad in (
+        ("a row without its wall time", CELL + "##PERF## paper x 1 2.0 - 10 -\n"),
+        ("no ##PERF## row at all", "##CONFIG## scenario=paper nNodes=50 time=300\n"),
+        ("only the per-process form", "##PERF## paper all 1 2.0 2.0 10 -\n"),
+    ):
+        check(cost.overhead_sample(7, 600, bad) is None, f"overhead: unknown with {why}")
 
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "perf.jsonl")
@@ -172,7 +181,7 @@ def test_samples():
         with contextlib.redirect_stdout(out):
             cost.main(["fit", path])
         check(
-            "routing-compare\taodv\toptimized\tn=2\t" in out.getvalue()
+            "routing-compare\taodv\toptimized\tcpu_s/sim_s\tn=2\t" in out.getvalue()
             and "overhead\t-\t(median of 0 run(s))" in out.getvalue(),
             f"fit command: each fit and its error ({out.getvalue()!r})",
         )
@@ -302,9 +311,11 @@ def test_step_limit():
     most = int(0.7 * 340 * 60 // per)
     check(
         flagged == ["s8"]
-        and lines[0] == f"limit\ts4\t~{per * 4 / 60:.1f} min\tok"
+        and lines[0] == f"limit\ts4\t~{per * 4 / 60:.1f} min\tok\t(cpu_s/sim_s)"
         and lines[1].startswith(f"limit\ts8\t~{per * 8 / 60:.1f} min\tOVER 238 min (70% of")
-        and lines[1].endswith(f"8 seed(s) in the block, blocks of at most {most} seed(s) fit")
+        and lines[1].endswith(
+            f"8 seed(s) in the block, blocks of at most {most} seed(s) fit\t(cpu_s/sim_s)"
+        )
         and lines[-1] == "limit\t1 of 2 job(s) over 238 min (70% of the 340-min step limit)",
         f"step limit: a block over the margin, the largest that fits ({lines})",
     )
@@ -440,7 +451,225 @@ def test_config_fit():
     check(lines == alone, "smoke: the anchor cells do not move its price")
 
 
+def test_shared():
+    """#467: the image of each sample, one image per fit, the bounded shared file."""
+    one, two = ("sha256:" + c * 64 for c in "12")
+    text = (
+        "##CONFIG## scenario=paper nNodes=50 time=300\n"
+        "##PERF## paper x 1 2.0 2.0 10 -\n"
+        f"##PROV## commit=c run_id=7 image=ghcr.io/o/i:tag@{one} key=k\n"
+    )
+    s = cost.samples_of_text(text)
+    over = cost.overhead_sample(7, 60, text)
+    check(len(s) == 1 and s[0]["image"] == one and over["image"] == one,
+          f"samples and overhead name their image digest ({s}, {over})")  # fmt: skip
+    bare = cost.samples_of_text(text.replace("@" + one, ""))
+    check(bare[0]["image"] is None, "an image named by tag only has no digest")
+
+    def rows(image, n, wall, time=300):
+        return [{"kind": "perf", "id": f"{image}-{time}-{i}", "arm": "x", "program": "p",
+                 "profile": "optimized", "image": image, "nNodes": 50, "time": time,
+                 "seed": i, "wall_s": wall} for i in range(n)]  # fmt: skip
+
+    def wall(samples):
+        return cost.arm_wall(cost.fits(samples), "p", "x", "optimized", 50, 300)[0]
+
+    check(wall(rows(one, 3, 10.0) + rows(two, 4, 30.0)) == 30.0, "fit: the image with most samples")
+    check(wall(rows(two, 3, 30.0) + rows(one, 3, 10.0)) == 10.0, "fit: the newest on a tie")
+    zero = [{**r, "nNodes": n} for n in (0, -1) for r in rows(two, 9, 30.0)]
+    check(wall(rows(one, 3, 10.0) + zero) == 10.0, "fit: a sample fit() drops does not count")
+    alike = [
+        {**r, "id": f"{p}-{r['id']}", "pause": p} for p in (30, 30.0) for r in rows(one, 5, 1.0)
+    ]
+    check(len(cost.thin(alike)) == cost.SHARED_PER_POINT, "share: 30 and 30.0 are one point")
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "shared.jsonl")
+        long = [
+            {**r, "id": f"{t:0600d}{r['seed']}"}
+            for t in range(1, 1001)
+            for r in rows(two, 2, 1.0, t)
+        ]
+        total, _new = cost.share(path, long)
+        check(0 < total < cost.SHARED_MAX and os.path.getsize(path) < 1e6
+              and cost.read_samples(path)[-1] == long[-1],
+              f"share: bounded in bytes, the newest kept ({total}, {os.path.getsize(path)})")  # fmt: skip
+        with open(path, "w") as f:
+            for bad in (
+                {"nNodes": "50"},
+                {"time": "x"},
+                {"wall_s": "1"},
+                {"cpu_s": [1]},
+                {"program": []},
+                {"profile": {}},
+                {"image": [1]},
+                {"cpu_s": float("nan")},
+                {"wall_s": float("inf")},
+                {"time": 10**400},
+                {"nNodes": -1},
+                {"wall_s": -1.0},
+                {"time": True},
+                {"arm": None},
+            ):
+                f.write(json.dumps({**rows(one, 1, 1.0)[0], **bad}) + "\n")
+            for bad in (
+                {},
+                {"seconds": -1},
+                {"seconds": float("nan")},
+                {"seconds": 1, "image": [1]},
+            ):
+                f.write(json.dumps({"kind": "overhead", "id": "run:1", **bad}) + "\n")
+        check(cost.read_samples(path) == [], "read: a row the estimate cannot use is skipped")
+        os.remove(path)
+        check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
+        check([x["seed"] for x in cost.read_samples(path)] == [4, 5, 6, 7, 8], "share: the newest")
+        tag = rows("ghcr.io/o/i:latest", 3, 1.0)
+        check(cost.share(path, tag) == (5, 0), "share: a tag is no image digest")
+        with open(path, "ab") as f:
+            f.write(b"\xff\xfe\n")
+        check(len(cost.read_samples(path)) == 5, "read: a line that is not UTF-8 is skipped")
+        check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0), "share: again, nothing new")
+        many = [r for t in range(1, cost.SHARED_MAX) for r in rows(two, 2, 1.0, t)]
+        total, _new = cost.share(path, many)
+        check(total == cost.SHARED_MAX and os.path.getsize(path) < 1e6,
+              f"share: bounded ({total} lines, {os.path.getsize(path)} bytes)")  # fmt: skip
+    committed = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "..", cost.SHARED_FILE
+    )
+    kept = cost.read_samples(committed)
+    check(
+        kept
+        and all(re.fullmatch("sha256:[0-9a-f]{64}", x["image"]) for x in kept)
+        and cost.thin(kept) == kept
+        and len({cost._sample_id(x) for x in kept}) == len(kept)
+        and os.path.getsize(committed) < 1_000_000,
+        f"{cost.SHARED_FILE}: bounded, no duplicate, every sample with its image ({len(kept)})",
+    )
+
+
+def test_bases():
+    """An arm priced from both kinds of fit names both, whatever the job order."""
+    base = {"kind": "perf", "arm": "x", "program": "p", "profile": "optimized", "nNodes": 50,
+            "time": 300, "wall_s": 9.0}  # fmt: skip
+    fitted = cost.fits(
+        [{**base, "id": "a", "flows": 1, "cpu_s": 3.0}, {**base, "id": "b", "flows": 2}]
+    )
+    todo = [("a", 50, 300, 1, False, {"flows": 1}), ("b", 50, 300, 1, False, {"flows": 2})]
+    for order in (todo, todo[::-1]):
+        line = cost.report(cost.estimate(order, ["x"], fitted, None, 1, "p"), 1, fitted, "p")[0]
+        check("fit: cpu_s/sim_s, wall_s" in line, f"estimate: every basis named ({line})")
+    est = cost.estimate([("a", 50, 300, 1, True, {})], ["x", "new"], fitted, None, 1, "p")
+    line = cost.report(est, 1, fitted, "p")[1]
+    check("1 reusable\t~0.0" in line and "nothing to run" in line,
+          f"estimate: an arm without samples, its jobs all reusable ({line})")  # fmt: skip
+
+
+def test_guard():
+    """A total that is not a finite number is unknown: refused."""
+    for total in (float("nan"), float("inf"), None):
+        why = cost.over_budget(total, 100)
+        check(why and "unknown" in why, f"budget: a total of {total} is refused ({why})")
+    check(cost.over_budget(99.0, 100) is None, "budget: a known total within it passes")
+
+
+def test_appends():
+    """Collects at once: each keeps the others' samples."""
+    with tempfile.TemporaryDirectory() as d:
+        path, real = os.path.join(d, "perf.jsonl"), cost.read_samples
+
+        def slow(*paths):  # without a lock, all would read the same old file
+            got = real(*paths)
+            time.sleep(0.2)
+            return got
+
+        cost.read_samples = slow
+        try:
+            threads = [
+                threading.Thread(
+                    target=cost.append_samples,
+                    args=(path, [{"kind": "overhead", "id": f"run:{i}", "seconds": 1}]),
+                )
+                for i in range(3)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            cost.read_samples = real
+        ids = sorted(s["id"] for s in real(path))
+        check(ids == ["run:0", "run:1", "run:2"], f"append: nothing lost to another ({ids})")
+
+
+def test_rate():
+    """#514: the price is CPU seconds per simulated second."""
+    base = {"kind": "perf", "program": "p", "arm": "x", "profile": "optimized", "flows": 10,
+            "nNodes": 50}  # fmt: skip
+    # Two cells of one configuration at 0.1 CPU s per simulated second (within
+    # 2 %); the 300 s one shared its machine, so its wall time is doubled.
+    rows = [{**base, "id": f"{t}", "seed": s, "time": t, "cpu_s": (c := 0.1 * t * e),
+             "wall_s": c * busy}
+            for t, busy in ((300, 2.0), (900, 1.0)) for s, e in enumerate((0.98, 1.0, 1.02))]  # fmt: skip
+    truth = 0.1 * 600
+    fitted = cost.fits(rows)
+    w, basis = cost.arm_wall(fitted, "p", "x", "optimized", 50, 600, {"flows": 10})
+    bare = [{k: v for k, v in s.items() if k != "cpu_s"} for s in rows]
+    wall = cost.arm_wall(cost.fits(bare), "p", "x", "optimized", 50, 600, {"flows": 10})[0]
+    check(
+        basis == "fit" and close(w, truth, 0.1) and abs(wall - truth) > 3 * abs(w - truth)
+        and not close(wall, truth, 0.1),
+        f"rate: 600 s from 300 s and 900 s: {w:.1f} s by CPU, {wall:.1f} s by wall, truth {truth}",
+    )  # fmt: skip
+    zero = cost.fits([{**s, "cpu_s": 0.0} for s in rows])
+    got = cost.arm_wall(zero, "p", "x", "optimized", 50, 600, {"flows": 10})[0]
+    check(got == wall > 0, f"rate: CPU readings of 0 are none, the wall time prices it ({got:.1f})")
+    job = [("j", "p", ["x"], 50, 600, 1, {"flows": 10})]
+    for samples, of in ((rows, "cpu_s/sim_s"), (bare, "wall_s")):
+        for lines in (
+            cost.step_limit(job, samples, 0.7)[0],
+            cost.job_estimates(job, samples, 1)[0],
+        ):
+            check(lines[0].endswith(f"\t({of})"), f"rate: the line names its basis ({lines[0]})")
+        far = cost.step_limit([(*job[0][:6], {"flows": 3})], samples, 0.7)[0][0]
+        check(f"\t({of}, extrapolated: no samples" in far, f"rate: beside extrapolated ({far})")
+    sizes = [{**base, "id": f"n{n}", "seed": 1, "time": t, "nNodes": n, "wall_s": 9.0,
+              "cpu_s": 2e-4 * n**1.5 * t} for n in (25, 50, 100) for t in (60, 900)]  # fmt: skip
+    w = cost.arm_wall(cost.fits(sizes), "p", "x", "optimized", 200, 300)[0]
+    check(close(w, 2e-4 * 200**1.5 * 300, 0.02), f"rate: a function of nNodes ({w:.1f} s)")
+
+
+def test_refresh():
+    """#514: seeding again gives an old store's rows the keys they lack."""
+    new = cost.cells_samples(SMOKE)
+    since = ("propagation", "pause", "areaX", "areaY", "speed", "range", "mobility", "transport")
+    stale = [{k: v for k, v in s.items() if k not in (*since, "image")} for s in new]
+    arm, prog = new[0]["arm"], new[0]["program"]
+    config = {"propagation": new[0]["propagation"], "pause": new[0]["pause"]}
+
+    def basis(samples):
+        return cost.arm_wall(cost.fits(samples), prog, arm, "optimized", 50, 300, config)[1]
+
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "perf.jsonl")
+        other = {"kind": "overhead", "id": "run:1", "seconds": 5.0}
+        cost.append_samples(path, [*stale, other])
+        check(
+            basis(cost.read_samples(path)) == "extrapolated", "refresh: an old store extrapolates"
+        )
+        n = cost.append_samples(path, new)
+        got = cost.read_samples(path)
+        check(n == 0 and got == [*new, other], f"refresh: rows replaced in place, none added ({n})")
+        check(basis(got) == "fit", "refresh: the seeded configuration is fitted")
+        cost.append_samples(path, stale)
+        check(cost.read_samples(path) == got, "refresh: a poorer reading replaces nothing")
+
+
 if __name__ == "__main__":
+    test_bases()
+    test_guard()
+    test_appends()
+    test_rate()
+    test_refresh()
+    test_shared()
     test_fit()
     test_config_fit()
     test_estimate()
