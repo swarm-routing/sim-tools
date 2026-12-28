@@ -286,6 +286,7 @@ DROPID_LINE = re.compile(
 # appended after the hop fields on an arm that did not ask for the book).
 # `unseen` is offered minus every partition class, so it can only go
 # negative if one packet was booked in two classes.
+FATE_FIELDS = "delivered termMac termRoute termTtl termOther termTx termAtNode unseen".split()
 DROPID_FATE = re.compile(r"^\s*##DROPID##\s+(\d+)\s+([a-z][\w-]*)\s+.*\bunseen=(-?\d+)\b")
 # #800: the same tail's `delivered` (distinct (flow, seq) keys at the sinks)
 # against ##MATCH##'s rxSelf (every FlowMonitor delivery). More deliveries
@@ -2327,7 +2328,7 @@ def event_count_arms(path):
     Unless an arm asked for the per-packet book, `mac` and `chan` count every
     loss of a packet that was sent again, so the columns can pass 100 % on a
     correct cell. The terminal fates on ##DROPID## (sim-tools#475) count each
-    packet once: where every seed of the arm has them and they close
+    packet once: where every seed of the arm has them all and they close
     (unseen=0), the excess is that count and not a broken book. The seeds are
     those ##CONFIG## declares for the arm (runs, firstRun, protocols; one line
     per seed block), so an excerpt that lost some, or the line, vouches for
@@ -2354,6 +2355,7 @@ def event_count_arms(path):
         if kind == "DROPID":
             fate = DROPID_FATE.match(line)
             closes = bool(fate) and int(fate.group(3)) == 0 and " recovered=" not in line
+            closes = closes and all(f" {field}=" in line for field in FATE_FIELDS)
             sound.setdefault(proto, {})[seed] = closes and sound.get(proto, {}).get(seed, True)
     return {
         p for p, by in sound.items() if all(by.values()) and set(by) == seeds[p] == declared.get(p)

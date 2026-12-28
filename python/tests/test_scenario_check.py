@@ -1944,6 +1944,8 @@ def _drop_events_589_fail():
     )
     for name, cell in {
         "no fates": EVENTS_589.replace(fates, ""),
+        "only the closing field": EVENTS_589.replace(fates, " unseen=0"),
+        "one fate field missing": EVENTS_589.replace(" termTx=150", ""),
         "a packet no hook saw": EVENTS_589.replace("unseen=0", "unseen=7"),
         "columns made from the fates": EVENTS_589.replace(" delivered=", " recovered=9 delivered="),
         "a seed without fates": second_seed,
