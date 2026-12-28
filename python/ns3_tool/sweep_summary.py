@@ -186,10 +186,10 @@ def verdict(a, b):
     return tag, dp, d99, dn
 
 
-def collect(paths, group=None, repeats=None):
+def collect(paths, group, repeats):
     """paths -> {(kind, group, x): {protocol: row}}, a later file's row winning.
 
-    ``repeats``, when given, collects the points more than one file has:
+    ``repeats`` collects the points more than one file has:
     {(kind, group, x, protocol): [path, ...]}."""
     cells, seen = {}, {}
     for path in paths:
@@ -201,8 +201,7 @@ def collect(paths, group=None, repeats=None):
             here.add((*key(row), row["protocol"]))
         for k in here:
             seen.setdefault(k, []).append(path)
-    if repeats is not None:
-        repeats.update((k, v) for k, v in seen.items() if len(v) > 1)
+    repeats.update((k, v) for k, v in seen.items() if len(v) > 1)
     return cells
 
 

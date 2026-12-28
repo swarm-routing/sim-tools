@@ -364,6 +364,14 @@ def merge(*groups):
     return list(out.values())
 
 
+def both_stores(local, shared):
+    """The samples of the local store and the shared one (#467), the local ones last
+    (newest). Of a sample both have, the local reading, unless the shared says more."""
+    local = merge(local)
+    both = merge(local, shared)
+    return both[len(local) :] + both[: len(local)]
+
+
 def _keys(s):
     return {k for k, v in s.items() if v is not None}
 
@@ -380,11 +388,14 @@ def thin(samples):
     for s in reversed(samples):
         if not re.fullmatch("sha256:[0-9a-f]{64}", s.get("image") or ""):
             continue
+        line = len(_shared_line(s))
+        if line > SHARED_BYTES:  # it would end the walk before anything is kept
+            continue
         keys = ("kind", "image", "program", "arm", "profile", "nNodes", "time", *COST_KEYS)
         point = tuple(same(s.get(k)) for k in keys)
         count[point] = count.get(point, 0) + 1
         if count[point] <= SHARED_PER_POINT:
-            size += len(_shared_line(s))
+            size += line
             if len(kept) == SHARED_MAX or size > SHARED_BYTES:
                 break
             kept.append(s)
@@ -989,7 +1000,9 @@ def main(argv=None):
     if a.files:
         samples = path_samples(*a.files)
     else:
-        samples = merge(read_samples(SEED_TABLE, shared_copy(cache), store_path(cache)))
+        samples = both_stores(
+            read_samples(store_path(cache), SEED_TABLE), read_samples(shared_copy(cache))
+        )
     for (program, arm, profile), f in sorted(fits(samples).items(), key=str):
         print(
             f"{program}\t{arm}\t{profile}\t{f['of']}\tn={f['n']}\ta={f['a']:.4g}\tb={f['b']:.4g}\t"
