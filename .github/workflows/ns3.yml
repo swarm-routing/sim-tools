@@ -244,7 +244,7 @@ jobs:
         run: bash tools/checks/check-scaffold-arm.sh /opt/ns-3 scaffold-demo
       - name: routing-bench's suite through the bare test runner, another arm module installed (#211)
         if: needs.changes.outputs.docs-only != 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20  # three debug runs: 6 to over 10 min, by the runner's speed
         working-directory: /opt/ns-3
         # test.py passes extra arguments to the runner, so the runner alone is
         # another process state: the isolation test must pass there as well.
