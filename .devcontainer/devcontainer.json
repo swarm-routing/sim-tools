@@ -28,6 +28,8 @@
   },
 
   "postCreateCommand": "bash .devcontainer/post-create.sh",
+  // the editor connects once the build and the suite have ended, not before
+  "waitFor": "postCreateCommand",
 
   "customizations": {
     "vscode": {
