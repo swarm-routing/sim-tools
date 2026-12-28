@@ -961,6 +961,22 @@ def log_file(work, text):
         f.write(text)
 
 
+@case("jobs: two cell and arm pairs that would share one file are refused (#601's review)")
+def _shared_file():
+    with tempfile.TemporaryDirectory() as d:
+        cell = PLAN["cells"]["sat"]
+        plan = plan_of(d, arms={"control": "", "c": "", "b-vtest-c": ""},
+                       cells={"a": cell, "a-vtest-b": cell},
+                       jobs=[{"arms": ["b-vtest-c"], "cells": ["a"]}, {"arms": ["c"], "cells": ["a-vtest-b"]}])  # fmt: skip
+        try:
+            why = cp.jobs(plan)
+        except SystemExit as e:
+            why = e.code
+        expect(
+            why == "b-vtest-c/a and c/a-vtest-b share the file a-vtest-b-vtest-c.txt", "shared", why
+        )
+
+
 @case("collect: seed blocks concatenate into one file per cell and arm")
 def _collect():
     with tempfile.TemporaryDirectory() as d:

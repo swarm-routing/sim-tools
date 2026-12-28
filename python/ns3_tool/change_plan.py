@@ -669,7 +669,7 @@ def selected(plan, a):
 
 def jobs(plan):
     """[(label, cell, arm, workflow, inputs)] in plan order, labels unique."""
-    out, seen = [], set()
+    out, seen, files = [], set(), {}
     for entry in plan["jobs"]:
         names = entry.get("cells", "*")
         names = list(plan["cells"]) if names == "*" else names
@@ -679,6 +679,11 @@ def jobs(plan):
             for cell in names:
                 if cell not in plan["cells"]:
                     sys.exit(f"job names cell '{cell}', which the plan does not define")
+                name = out_name(plan, cell, arm)
+                if files.setdefault(name, (cell, arm)) != (cell, arm):  # collect would lose one
+                    sys.exit(
+                        f"{'/'.join(files[name][::-1])} and {arm}/{cell} share the file {name}"
+                    )
                 spec = plan["cells"][cell]
                 inp = dict(spec.get("inputs", {}), **entry.get("inputs", {}))
                 extra = " ".join(
