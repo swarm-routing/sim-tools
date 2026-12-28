@@ -104,6 +104,11 @@ Whether a regression here gets an RCAPA (root cause analysis with corrective
 and preventive actions), and how: [docs/rcapa/README.md](docs/rcapa/README.md).
 <!-- org-sync:end develop -->
 
+**In one step:** open the repository in GitHub Codespaces, or in VS Code with
+"Dev Containers: Reopen in Container". It opens with `routing-bench` built and
+tested and `ns3-tool` installed
+([Docker and dev containers](docs/development.md#docker-and-dev-containers)).
+
 ## Epics
 
 <!-- epics:begin -->
