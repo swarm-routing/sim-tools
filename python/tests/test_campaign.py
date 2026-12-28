@@ -660,6 +660,108 @@ def test_campaign():
         os.chdir(old)
 
 
+def test_resend():
+    """#603: one cell again, and a killed dispatch's run, without editing runs.tsv."""
+    old, cache = os.getcwd(), cp.CACHE
+    os.chdir(os.path.join(HERE, "..", ".."))
+    path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan, bad = cp.load_plan(path), "static-mesh-s1"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cp.CACHE = os.path.join(d, "cache")
+            work, out = os.path.join(d, "work"), os.path.join(d, "runs")
+            fake = cp.gh = FakeGitHub(plan, failed=[bad])
+            run(["build", path, "--work", work])
+            run(["dispatch", path, "--work", work])
+            log = cp.read_log(work)
+            collect = ["collect", path, "--work", work, "--out", out]
+            code, _o, _e = run(collect)
+            check(
+                "--redispatch drops the 1 finished run(s)" in code and cp.read_log(work) == log,
+                f"collect: says how to send a failed cell again ({code})",
+            )
+            first = fake.runs[int(log[bad])]
+            first.update(status="in_progress", conclusion=None)
+            code, _o, _e = run([*collect, "--redispatch"])
+            check(
+                "is in_progress" in code and cp.read_log(work) == log,
+                "collect --redispatch: a run still running is kept",
+            )
+            first.update(status="completed", conclusion="failure")
+
+            def silent(*args, **k):
+                if "/actions/runs/" in args[0]:
+                    raise RuntimeError("HTTP 502")
+                return fake(*args, **k)
+
+            cp.gh = silent
+            code, _o, _e = run([*collect, "--redispatch"])
+            check(
+                "502" in code and cp.read_log(work) == log,
+                "collect --redispatch: no answer from GitHub drops nothing",
+            )
+            cp.gh = fake
+            code, _o, _e = run([*collect, "--redispatch"])
+            rest = {k: v for k, v in log.items() if k != bad}
+            check(
+                "dropped 1 label(s)" in code
+                and cp.read_log(work) == rest
+                and not os.path.exists(out),
+                "collect --redispatch: only the failed run is dropped",
+            )
+            fake.failed, sent = (), len(fake.dispatched)
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            now = cp.read_log(work)
+            check(
+                code is None
+                and len(fake.dispatched) == sent + 1
+                and {**now, bad: 0} == {**log, bad: 0},
+                f"dispatch: sends only that cell again ({code}, {now})",
+            )
+            code, _o, _e = run(collect)
+            check(code is None, f"collect: succeeds then ({code})")
+
+            # Killed before its line in runs.tsv, the run active, then finished.
+            shutil.rmtree(cp.CACHE)
+            shutil.rmtree(os.path.join(work, "artifacts"))
+            sent, rid = len(fake.dispatched), int(now[bad])
+            with open(os.path.join(work, "runs.tsv"), "w") as f:
+                f.writelines(f"{k}\t{v}\n" for k, v in rest.items())
+            for status in ("queued", "in_progress"):
+                fake.runs[rid].update(status=status, conclusion=None)
+                code, _o, _e = run(["dispatch", path, "--work", work])
+                check(
+                    code and f"{bad} (run {rid})" in code and len(fake.dispatched) == sent
+                    and cp.read_log(work) == rest and not cp.read_reused(work),
+                    f"dispatch: a {status} run that nothing logs is not sent twice ({code})",
+                )  # fmt: skip
+            fake.runs[rid].update(status="completed", conclusion="success")
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent
+                and cp.read_reused(work) == {bad: f"run:{rid}"},
+                f"dispatch: nor once it has finished ({code})",
+            )  # fmt: skip
+            # Of another version of the plan (another key): held while active, then not taken.
+            os.remove(os.path.join(work, "reused.tsv"))
+            shutil.rmtree(cp.CACHE, ignore_errors=True)
+            name, data = fake.artifacts[rid]
+            fake.artifacts[rid] = (name[:-4] + "0000", data)
+            fake.artifacts = {
+                r: x for r, x in fake.artifacts.items()
+                if r == rid or fake.runs[r]["display_title"] != fake.runs[rid]["display_title"]
+            }  # fmt: skip
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent + 1
+                and cp.read_log(work)[bad] != str(rid),
+                f"dispatch: a run of another version of the plan is not taken ({code})",
+            )  # fmt: skip
+    finally:
+        cp.CACHE = cache
+        os.chdir(old)
+
+
 def test_build_inline():
     # build --inline: the plan's text as campaign-image.yml's plan_toml (#448).
     plan = example()
@@ -1740,6 +1842,7 @@ if __name__ == "__main__":
         test_plan_and_inputs()
         test_stage()
         test_campaign()
+        test_resend()
         test_build_inline()
         test_recover()
         test_pinned_base()

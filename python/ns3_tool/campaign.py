@@ -16,7 +16,7 @@ protocol.
     ns3-campaign dispatch PLAN [--cap N] [--wait]   # every cell in that image by digest, throttled
     ns3-campaign recover  PLAN [--image-run RID]    # state.json + runs.tsv rebuilt from GitHub (#459)
     ns3-campaign status   PLAN [--brief]
-    ns3-campaign collect  PLAN --out RUNS_ROOT  # runs/<date>-<name>/: cells/, plan.toml, manifest.json
+    ns3-campaign collect  PLAN --out RUNS_ROOT [--redispatch]  # runs/<date>-<name>/: cells/, plan.toml, manifest.json
     ns3-campaign verdicts PLAN --dir RUN_DIR    # each arm minus the reference, paired per seed
     ns3-campaign image-inputs PLAN|- | stage PLAN   # used by campaign-image.yml (- = stdin)
 
@@ -73,6 +73,17 @@ label's keyed run, recover writes nothing and asks to be run again once it
 finishes. A reused cell has no run of its own: recover lists it as not found
 and `dispatch` reuses it again (or sends it); with no cell run at all, only
 the image is recovered and that `dispatch` sets the date.
+
+One cell again (#603), never by editing runs.tsv: `collect --redispatch` drops
+from it every finished run that `collect` cannot use (it failed, its artifact
+is gone, or a check refuses it), and the next `dispatch` sends only those
+cells. A run still queued or running, or a GitHub that does not answer, drops
+nothing. A `dispatch` killed between GitHub's answer and its line in runs.tsv
+leaves a run that nothing logs: while a run of a cell's name is queued or
+running and not logged, the next `dispatch` holds that cell back, sends the
+others, and ends with an error that names the run. Once it has finished,
+`dispatch` finds it by its key, as any reuse, or sends the cell; `--no-reuse`
+always sends it.
 
 Plan (TOML, committed under campaigns/ before the campaign runs: it is the
 pre-registration, copied into the run directory):
@@ -644,12 +655,22 @@ def active_runs():
     return n
 
 
+def active_titled():
+    """{run-name: [run id]} of the cell runs that are queued or running."""
+    active = {}
+    for status in ("queued", "in_progress"):
+        for r in all_runs(CELL_WORKFLOW, f"status={status}"):
+            active.setdefault(r.get("display_title"), []).append(r["id"])
+    return active
+
+
 def fetch(rid, dest, *names):
     """Extract run `rid`'s artifact (the first of `names` it has) into dest."""
     arts = json.loads(gh(f"repos/{REPO}/actions/runs/{rid}/artifacts"))["artifacts"]
-    art = next((a for n in names for a in arts if a["name"] == n), None)
+    live = [a for a in arts if not a.get("expired")]
+    art = next((a for n in names for a in live if a["name"] == n), None)
     if art is None:
-        raise RuntimeError(
+        raise change_plan.Unusable(
             f"run {rid} has no artifact '{' or '.join(names)}' (expired after 7 days?)"
         )
     data = gh(f"repos/{REPO}/actions/artifacts/{art['id']}/zip", binary=True)
@@ -1207,10 +1228,7 @@ def cmd_recover(plan, a):
     # artifact. A run still queued or running has none yet, so nothing ties it
     # to this image and these flags: while one newer than the label's keyed
     # run exists, nothing is recorded.
-    active = {}
-    for status in ("queued", "in_progress"):
-        for r in all_runs(CELL_WORKFLOW, f"status={status}"):
-            active.setdefault(r.get("display_title"), []).append(r["id"])
+    active = active_titled()
     found, created, missing, pending = {}, [], [], []
     for label, _cell, args in jobs(plan):
         title = cell_inputs(plan, state, label, args)[0]
@@ -1318,9 +1336,16 @@ def cmd_dispatch(plan, a):
     save_state(work, state)
     cap = a.cap or plan["cap"]
     checked = False
+    active = active_titled()
+    done = read_log(work)  # after it: a parallel dispatch's run is in one of them
+    waiting = {}  # label -> the active run that may be its own
     for label, _cell, args in jobs(plan):
         if label in done or (a.reuse and label in reused):
             continue  # with --no-reuse a reused label runs, and its run then wins
+        title, inputs = cell_inputs(plan, state, label, args)
+        if rid := change_plan.unlogged(active, title, done):  # never a second run of it (#603)
+            waiting[label] = rid
+            continue
         if a.reuse:
             key = job_key(plan, state, args)
             try:
@@ -1340,6 +1365,8 @@ def cmd_dispatch(plan, a):
                     "dispatched, run again later",
                     file=sys.stderr,
                 )
+                if waiting:
+                    print(change_plan.held_text(waiting), file=sys.stderr)
                 return
             time.sleep(POLL * 8)
         if not checked:  # once, before the first cell this call sends
@@ -1352,11 +1379,11 @@ def cmd_dispatch(plan, a):
                     "keys, differ)"
                 )
             checked = True
-        title, inputs = cell_inputs(plan, state, label, args)
         rid = dispatch_run(CELL_WORKFLOW, state.get("ref", "main"), inputs, title)
-        with open(os.path.join(work, "runs.tsv"), "a") as f:
-            f.write(f"{label}\t{rid}\n")
+        change_plan.append_log(work, label, rid)
         print(f"{label}\t{rid}")
+    if waiting:
+        sys.exit(change_plan.held_text(waiting))
     n, r = len(jobs(plan)), len(set(reused) - set(read_log(work)))
     print(f"all {n} job(s) dispatched" + (f" ({r} reused)" if r else ""), file=sys.stderr)
 
@@ -1391,7 +1418,8 @@ def cell_text(plan, work, label, rid, args):
     seed block, and the campaign's ##PROV##."""
     state = load_state(work)
     if (s := run_state(rid)) != "success":
-        raise RuntimeError(f"{label}: run {rid} is {s}, not success")
+        kind = RuntimeError if s in change_plan.UNFINISHED else change_plan.Unusable
+        raise kind(f"{label}: run {rid} is {s}, not success")
     src = os.path.join(work, "artifacts", str(rid))
     path = os.path.join(src, "results.txt")
     key = job_key(plan, state, args)
@@ -1401,7 +1429,10 @@ def cell_text(plan, work, label, rid, args):
         text = f.read()
     # A keyed cell gets the key checks too; a cell from before keys is never reused (#94).
     keyed = "key" in (prov_of(text) or {})
-    prov = check_cell(plan, state, label, rid, args, text, key if keyed else None)
+    try:
+        prov = check_cell(plan, state, label, rid, args, text, key if keyed else None)
+    except RuntimeError as e:  # about the text alone: it stays so
+        raise change_plan.Unusable(str(e)) from None
     if keyed:
         cache_put(key, text, f"run:{rid}")
     return text, prov
@@ -1468,6 +1499,7 @@ def cmd_collect(plan, a):
     if not state.get("date"):
         sys.exit("nothing dispatched yet (dispatched from another session? run `recover` first)")
     by_cell, provs, errs, texts = {}, [], [], []
+    unusable = set()  # (label, run id): finished, and never to be collected (#603)
     reused = read_reused(work)
     for label, cell, args in jobs(plan):
         rid = log.get(label)
@@ -1489,6 +1521,8 @@ def cmd_collect(plan, a):
         try:
             text, prov = cell_text(plan, work, label, rid, args)
         except RuntimeError as e:
+            if isinstance(e, change_plan.Unusable):
+                unusable.add((label, rid))
             errs.append(str(e))
             continue
         provs.append(prov)
@@ -1502,7 +1536,18 @@ def cmd_collect(plan, a):
         if pin and b.rpartition("@")[2] != pin:
             errs.append(f"cells ran on base {b}, the plan pins {pin}")
     if errs:
-        sys.exit("not collected:\n" + "\n".join(f"  - {e}" for e in errs))
+        note = ""
+        if unusable and a.redispatch:
+            with change_plan.log_lock(work):  # read again: a dispatch may have logged runs since
+                kept = {k: v for k, v in read_log(work).items() if (k, v) not in unusable}
+                change_plan.write_log(work, kept)
+            note = f"\ndropped {len(unusable)} label(s) from {work}/runs.tsv; run dispatch again"
+        elif unusable:
+            note = (
+                f"\n(collect --redispatch drops the {len(unusable)} finished run(s) that cannot "
+                "be used from runs.tsv, so dispatch sends those cells again)"
+            )
+        sys.exit("not collected:\n" + "\n".join(f"  - {e}" for e in errs) + note)
     run_dir = os.path.join(a.out, f"{state['date']}-{plan['name']}")
     os.makedirs(os.path.join(run_dir, "cells"), exist_ok=True)
     shutil.copyfile(plan["_path"], os.path.join(run_dir, "plan.toml"))
@@ -1684,6 +1729,11 @@ def main(argv=None):
             )
         if name == "collect":
             s.add_argument("--out", required=True, help="the runs/ root of a benchmarks checkout")
+            s.add_argument(
+                "--redispatch",
+                action="store_true",
+                help="drop from runs.tsv the finished runs that cannot be used (#603)",
+            )
         if name == "verdicts":
             s.add_argument("--dir", required=True, help="the run directory collect wrote")
     a = p.parse_args(argv)

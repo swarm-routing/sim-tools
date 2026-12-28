@@ -179,7 +179,8 @@ class FakeGh:
             return json.dumps({"artifacts": arts})
         if url.endswith("/artifacts") and "/runs/" in url:
             rid = int(url.split("/runs/")[1].split("/")[0])
-            return json.dumps({"artifacts": [{"id": rid, "name": self.cells[rid][0]}]})
+            arts = [{"id": rid, "name": self.cells[rid][0]}] if rid in self.cells else []
+            return json.dumps({"artifacts": arts})
         if url.endswith("/zip"):
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
@@ -187,6 +188,11 @@ class FakeGh:
             return buf.getvalue()
         if "/actions/runs/" in url:
             return json.dumps({"status": "completed", "conclusion": "success"})
+        if "status=" in url and "per_page=100" in url:  # active_titled's listing
+            status = url.split("status=")[1].split("&")[0]
+            return json.dumps(
+                {"workflow_runs": [r for r in self.runs if r.get("status") == status]}
+            )
         if "status=" in url:
             hit = "status=queued" in url
             return f"{self.active if hit else 0}\n"
@@ -1642,6 +1648,111 @@ def _collect_conclusion():
         texts["12"] = every_seed(args_of("quiet/vanet-s5"), prov())
         code, err = collect(plan, work, None, out, arm="quiet")
         expect("run 12" not in err and os.path.exists(old), "conclusion-rerun", (code, err))
+
+
+@case(
+    "collect: a successful run without its artifact is dropped, a silent GitHub drops none (#603)"
+)
+def _collect_lost():
+    states = {"11": ("completed", "success"), "12": ("completed", "success")}
+    with tempfile.TemporaryDirectory() as d:
+        plan, out, work = plan_of(d), os.path.join(d, "out"), os.path.join(d, "w")
+        plan["dependencies"] = {"swarm-core": CORE}
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\n")
+        os.makedirs(out)
+        old = os.path.join(out, "vanet-vtest-quiet.txt")
+        open(old, "w").close()
+
+        def silent(*args, **_k):
+            if args[0].endswith("/artifacts"):
+                raise RuntimeError("gh api: HTTP 502")
+            return json.dumps({"status": "completed", "conclusion": "success"})
+
+        cp.gh = silent
+        code, err = collect(plan, work, None, out, arm="quiet", redispatch=True)
+        expect(len(cp.read_log(work)) == 2 and "HTTP 502" in err and code == 0, "lost-502", err)
+        whole = gh_runs(states, {})
+        listed = {"id": 12, "name": "benchmark-cell", "expired": True}
+
+        def gone(*args, **k):  # 11 has no artifact, 12 an expired one
+            if args[0].endswith("/runs/12/artifacts"):
+                return json.dumps({"artifacts": [listed]})
+            return whole(*args, **k)
+
+        cp.gh = gone
+        code, err = collect(plan, work, None, out, arm="quiet", redispatch=True)
+        expect(code == 1 and "run 11 has no artifact" in err and "run 12 has no artifact" in err
+               and cp.read_log(work) == {}, "lost", (code, err))  # fmt: skip
+        # Nothing says that what was collected from them then was wrong.
+        expect(os.path.exists(old) and "smaller seed blocks" not in err, "lost-kept", err)
+
+
+@case(
+    "dispatch: a run that a killed dispatch left is not sent twice, nor a foreign one taken (#603)"
+)
+def _dispatch_killed():
+    with tempfile.TemporaryDirectory() as d:
+        plan, title = plan_of(d), "vtest/control/grid"
+        for caller in (CALLER, KEY_CALLER):
+            work = os.path.join(d, "keyed" if caller == KEY_CALLER else "plain")
+            fake = FakeGh(caller=caller, modules=KEY_MODULES if caller == KEY_CALLER else "")
+            dispatch(plan, work, fake, arm="control", cap=99)
+            total, log = len(fake.dispatched), cp.read_log(work)
+            rid = int(log["control/grid"])
+            run = next(r for r in fake.runs if r["id"] == rid)
+            expect(run["display_title"] == title, "killed-title", run)
+            lines = [
+                f"{k}\t{v}\n" for k, v in log.items() if k not in ("control/grid", "control/sat")
+            ]
+            log_file(work, "".join(lines))  # neither line was written; grid's run is active
+            sat = next(r for r in fake.runs if r["id"] == int(log["control/sat"]))
+            sat.update(status="completed", conclusion="failure")
+            fake.cells.pop(sat["id"], None)
+            for status in ("queued", "in_progress"):
+                run["status"] = status
+                err = dispatch(plan, work, fake, arm="control", cap=99, dry_run=True)
+                expect(f"control/grid (run {rid})" in err, "killed-dry-run", err)
+                err = dispatch(plan, work, fake, arm="control", cap=99)
+                # The other job, whose run failed, is sent; this one waits.
+                expect(f"1 job(s) not sent: control/grid (run {rid})" in err
+                       and "control/grid" not in cp.read_log(work)
+                       and "control/sat" in cp.read_log(work)
+                       and len(fake.dispatched) == total + 1, "killed-active", err)  # fmt: skip
+            # Finished: the very cell is taken, whatever its caller forwards.
+            job = next(j for j in cp.jobs(plan) if j[0] == "control/grid")
+            harness, args, _v = cp.legacy_command(job[3], job[4], plan["program"])
+            sha, image = cp.pin(plan, "control")
+            if caller == CALLER:
+                good = every_seed(
+                    args, f"##ARGS## {harness} {args}\n" + prov(sha, image, deps=DEPS)
+                )
+                fake.cells[rid] = ("benchmark-cell", good)
+            run.update(status="completed", conclusion="success")
+            if caller == CALLER:
+                for bad in (good.replace(sha, "9" * 40), good.replace("##ARGS## ", "##ARGS## x"),
+                            good.replace("##RUN## 1 ", "##RUN## 999 ")):  # fmt: skip
+                    fake.cells[rid] = ("benchmark-cell", bad)
+                    shutil.rmtree(os.path.join(work, "artifacts"), ignore_errors=True)
+                    other = os.path.join(d, "other")
+                    shutil.rmtree(other, ignore_errors=True)
+                    shutil.copytree(work, other)
+                    dispatch(plan, other, fake, arm="control", cap=99)
+                    sent = cp.read_log(other)["control/grid"]
+                    expect(sent != str(rid), "killed-foreign", sent)
+                    fake.runs.pop()
+                # Another dependency set than the campaign's: `collect` would drop it again.
+                fake.cells[rid] = ("benchmark-cell", good)
+                shutil.rmtree(other)
+                shutil.copytree(work, other)
+                state = cp.load_state(other)
+                cp.save_state(other, {**state, "deps": {"swarm-core": "e" * 40}})
+                dispatch(plan, other, fake, arm="control", cap=99)
+                expect(cp.read_log(other)["control/grid"] != str(rid), "killed-deps", "")
+                fake.runs.pop()
+            total = len(fake.dispatched)
+            err = dispatch(plan, work, fake, arm="control", cap=99)
+            expect(cp.read_log(work)["control/grid"] == str(rid) and len(fake.dispatched) == total,
+                   "killed-finished", (cp.read_log(work), rid, err))  # fmt: skip
 
 
 @case("collect: a failed run that declares no seeds says so (#604)")
