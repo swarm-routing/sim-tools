@@ -901,6 +901,23 @@ def _dispatch_reuse_mismatch():
                and len(fake.dispatched) == 1, "mismatch", err)  # fmt: skip
 
 
+@case("dispatch: a keyed run that lacks a seed is not reused again and again (#604)")
+def _dispatch_reuse_short():
+    fake = keyed()
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d, jobs=[{"arms": ["quiet"], "cells": ["sat"]}])
+        dispatch(plan, os.path.join(d, "first"), fake)
+        rid = fake.next_id
+        name, text = fake.cells[rid]
+        rows = "".join(f"##RUN## {s} {p} 1\n" for s in (1, 2) for p in ("anthocnet", "aodv"))
+        rest = "".join(ln for ln in text.splitlines(True) if not ln.startswith("##RUN##"))
+        fake.cells[rid] = (name, rows + rest)
+        err = dispatch(plan, os.path.join(d, "again"), fake)
+        expect("reuse: quiet/sat: run 101" in err and "anthocnet lacks 1 of 3 seeds (3)" in err
+               and "--no-reuse" in err and len(fake.dispatched) == 1
+               and not cp.read_log(os.path.join(d, "again")), "short", err)  # fmt: skip
+
+
 @case("dispatch: a plan with legacy_images is refused (no in-job legacy build)")
 def _dispatch_legacy_images():
     with tempfile.TemporaryDirectory() as d:
@@ -1492,6 +1509,13 @@ def _collect_partial():
         write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 40\n" + prov())
         code, err = collect(plan, work, src, out, arm="quiet")
         expect(code == 0 and "SKIP vanet-vtest-quiet.txt: 1 of 2" in err, "partial", (code, err))
+        expect("not checked now" not in err, "partial-no-file", err)
+        # what an earlier collect wrote stays, and is said to be unchecked
+        old = os.path.join(out, "vanet-vtest-quiet.txt")
+        open(old, "w").close()
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 0 and os.path.exists(old) and f"{old} is an earlier collect's, not checked "
+               "now" in err, "partial-old-file", (code, err))  # fmt: skip
 
 
 @case("collect: a run without every seed of every protocol is rejected, its seeds named (#604)")
@@ -1539,6 +1563,7 @@ def _collect_undeclared():
     expect(want == {"anthocnet": {5, 6, 7, 8}, "aodv": {5, 6, 7, 8}}, "seeds", want)
     ran = "".join(f"##RUN## {s} {p} 1\n" for s in (5, 6, 7, 8) for p in ("anthocnet", "aodv"))
     expect(cp.seeds_problem(want, ran) == "", "seeds-whole", ran)
+    expect(cp.declared_seeds("--runs=1 --protocols=,", "") is None, "no-names", "")
     expect(cp.declared_seeds("--runs=1 --protocols=dsdv", config) == {"dsdv": {1}}, "flags-win", "")
     cells = {"old": {"workflow": "benchmark-cell.yml", "inputs": {"args": "--time=9"}}}
     for text, problem in ((rows, "warning"), (config + rows + "##RUN## 5 olsr 1\n", "olsr has seeds that are not the job's (5)"), (config + rows, ""), ("##BENCH## aodv 1\n", "warning"),
@@ -1593,6 +1618,22 @@ def _collect_conclusion():
             expect("run 12\tthe run is failure, not success; anthocnet lacks 2 of 4 seeds (7, 8)" in err
                    and not os.path.exists(old) and "quiet/vanet-s5" not in cp.read_log(work),
                    "conclusion-next", (first, err))  # fmt: skip
+
+
+@case("collect: a failed run that declares no seeds says so (#604)")
+def _collect_failed_undeclared():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(
+            d,
+            cells={"old": {"workflow": "benchmark-cell.yml", "inputs": {"args": "--time=9"}}},
+            jobs=[{"arms": ["control"], "cells": "*"}],
+        )
+        work = os.path.join(d, "w")
+        log_file(work, "control/old\t11\n")
+        write_run(os.path.join(work, "artifacts"), "11", prov(), whole=False)
+        cp.gh = lambda *_a, **_k: json.dumps({"status": "completed", "conclusion": "failure"})
+        code, err = collect(plan, work, None, os.path.join(d, "out"))
+        expect(code == 1 and "run is failure, not success; seeds unknown\n" in err, "unknown", err)
 
 
 @case("collect: a run rejected for its seeds sets no dependency commits (#606's review)")

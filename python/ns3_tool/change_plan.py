@@ -198,8 +198,8 @@ as the others build nothing, #559), the harness and its flags (sorted; protocols
 marker contract. `dispatch` passes it; the cell writes it into ##PROV## and
 names its artifact `benchmark-cell-<key>`. Before dispatching a job,
 `dispatch` looks in the repository for an unexpired artifact of a successful
-run with that key, checks the cell (results rows, ##PROV## commit, image and
-key, modules in build mode, ##ARGS##) and logs that run for the label
+run with that key, checks the cell (results rows, every seed, ##PROV## commit,
+image and key, modules in build mode, ##ARGS##) and logs that run for the label
 (`<label>\t<run id>\treused` in runs.tsv) instead of dispatching:
 `status`, `collect` and `verdicts` then read it as any other. A mismatch stops
 `dispatch`, never a silent re-run. `--no-reuse` dispatches every job;
@@ -1488,7 +1488,7 @@ def key_runs(repo, key):
         page += 1
 
 
-def check_reused(repo, work, rid, sha, image, key, own, command):
+def check_reused(repo, work, rid, sha, image, key, own, command, args):
     """Why run `rid` is not the cell keyed `key` ("" when it is); downloads it."""
     src = os.path.join(work, "artifacts", str(rid))
     if results_text(src) is None:
@@ -1504,6 +1504,9 @@ def check_reused(repo, work, rid, sha, image, key, own, command):
         bad.append(f"modules {prov.get('modules') or '-'}, not {','.join(sorted(own))}")
     if f"##ARGS## {command}" not in text.splitlines():
         bad.append("its ##ARGS## is not the job's command line")
+    want = declared_seeds(args, text) if "##RUN##" in text else None
+    if want and (why := seeds_problem(want, text)):  # collect would reject it again (#604)
+        bad.append(why)
     return "; ".join(bad)
 
 
@@ -1798,7 +1801,8 @@ def cmd_dispatch(plan, a):
             continue
         if reused:
             own = prov_modules(sha, built)
-            why = check_reused(repo, work, reused, sha, image, key, own, f"{harness} {args}")
+            command = f"{harness} {args}"
+            why = check_reused(repo, work, reused, sha, image, key, own, command, args)
             if why:
                 sys.exit(
                     f"reuse: {label}: run {reused} has key {key[:12]}, but {why}\n"
@@ -2085,13 +2089,15 @@ def declared_seeds(args, text):
         runs, first = (str(f.get(k, d)) for k, d in (("runs", ""), ("firstRun", 1)))
         if f.get("protocols") and first.isdecimal() and runs.isdecimal() and int(runs):
             block = set(range(int(first), int(first) + int(runs)))
-            return {p: block for p in str(f["protocols"]).split(",") if p}
+            if want := {p: block for p in str(f["protocols"]).split(",") if p}:
+                return want
     return None
 
 
 def seeds_problem(want, text):
     """Why the ##RUN## rows of a job's protocols are not their seeds, all and only
-    ("" when they are). Rows of another protocol are not looked at."""
+    ("" when they are). Rows of another protocol are read, so a damaged one counts,
+    but their seeds are not compared."""
     try:
         got = bench_parse.parse_runs(text)
     except bench_parse.Malformed as e:
@@ -2210,6 +2216,9 @@ def cmd_collect(plan, a):
                 os.replace(old, old + ".rejected")
                 print(f"  {old} is an earlier collect's, and a run of its cell is rejected now: "
                       f"renamed {name}.rejected", file=sys.stderr)  # fmt: skip
+            elif os.path.exists(os.path.join(a.out, name)):
+                print(f"  {os.path.join(a.out, name)} is an earlier collect's, not checked now; "
+                      "verdicts still reads it", file=sys.stderr)  # fmt: skip
             skipped += 1
             continue
         runs = " / ".join(f"{rid} ({label})" for label, rid, _ in bodies)
