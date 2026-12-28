@@ -872,7 +872,10 @@ def shared_samples():
         try:
             body = base64.b64decode(gh(url, "--jq", ".content"))
             rows = [json.loads(line) for line in body.decode().splitlines()]
-            if not all(cost.usable(r) for r in rows) or not cost.fits(rows):
+            some = (
+                cost.fits(rows) or cost.overhead(rows)[1] if all(map(cost.usable, rows)) else None
+            )
+            if not some:
                 raise ValueError("no samples in GitHub's answer")  # keep the last copy
             os.makedirs(CACHE, exist_ok=True)
             tmp = f"{copy}.{os.getpid()}.tmp"  # its own: another campaign may refresh too
