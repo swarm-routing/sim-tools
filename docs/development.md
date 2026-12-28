@@ -146,8 +146,8 @@ warm ns-3 tree, runs its suite, and installs `ns3-tool` and `ns3-campaign` from
 `pip install ./python` works there too. The ns-3 tree links to the checkout:
 after an edit, `cd /opt/ns-3 && ./ns3 build && ./test.py -n -s routing-bench`
 compiles only what changed. `make build` and `make shell` need Docker, so they
-are for the host; `make check` also needs ruff (`pip install ruff`, the version
-under "Prerequisites").
+are for the host; `make check` also needs ruff (`pip install ruff==0.17.1`, the
+version under "Prerequisites").
 
 ## Lint and format
 

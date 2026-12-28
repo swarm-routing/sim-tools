@@ -411,8 +411,46 @@ def _budget():
             _code, _out, err = plan_out(keyed, offline=True)
             expect("estimate\ttotal\t1 job(s)\t~210.0 runner-min" in err
                    and "budget\t150 runner-min\tOVER" in err, "budget-plan", err)  # fmt: skip
+            err_of_keyed = err
             _code, _out, err = plan_out(plain, offline=True)
             expect("estimate" not in err, "budget-plan-none", err)
+            # The arm's own image and the plan's own repository, once they have samples
+            # (#580): 20 seeds x 60 s and 5 min of overhead, not 200 and 10.
+            expect("of an image not recorded" in err_of_keyed
+                   and "run(s), none recorded for swarm-routing/AntHocNet" in err_of_keyed,
+                   "budget-other-image", err_of_keyed)  # fmt: skip
+            with open(store) as f:
+                store_before = f.read()
+            digest = cp.campaign_module().cost.image_digest(IMAGE)
+            cp.campaign_module().cost.append_samples(store, [
+                *({**s, "id": f"own-{s['id']}", "image": digest, "wall_s": 30.0} for s in perf),
+                {**over, "id": "own", "seconds": 300.0, "repo": "swarm-routing/AntHocNet"},
+            ])  # fmt: skip
+            _code, _out, err = plan_out(keyed, offline=True)
+            expect("estimate\tcontrol/grid\t~25.0 runner-min" in err and "of an" not in err
+                   and "(median of 1 run(s) of swarm-routing/AntHocNet)" in err,
+                   "budget-own-image", err)  # fmt: skip
+            # A rolling plan's dispatch prices the digest it will send, recorded or
+            # resolved now, as `plan` does; a refusal still records nothing. The other
+            # image has most samples: a tag would be priced from it, at 205 min.
+            cp.campaign_module().cost.append_samples(
+                store, [{**s, "id": f"more-{s['id']}"} for s in perf]
+            )
+            TAGS[TAG] = IMAGE
+            rolled = os.path.join(d, "rolled")
+            os.makedirs(rolled)
+            cp.save_state(rolled, {"images": {TAG: IMAGE}})
+            for work in (rolled, os.path.join(d, "unrolled")):
+                fake = FakeGh()
+                err = dispatch(rolling_of(d, budget_minutes=24, **only), work, fake)
+                expect("dispatch refused: estimated 25.0" in err and not fake.dispatched
+                       and os.path.exists(os.path.join(work, "state.json")) == (work == rolled),
+                       "budget-rolling-refused", err)  # fmt: skip
+                err = dispatch(rolling_of(d, budget_minutes=150, **only), work, fake)
+                expect("refused" not in err and [b["inputs"]["image"] for _u, b in fake.dispatched]
+                       == [IMAGE], "budget-rolling", err)  # fmt: skip
+            with open(store, "w") as f:
+                f.write(store_before)
             # A cost only known as an upper bound says so.
             third = {"jobs": [dict(only["jobs"][0], inputs={"protocols": "olsr"})]}
             _code, _out, err = plan_out(plan_of(d, budget_minutes=1000, **third), offline=True)
@@ -2119,6 +2157,71 @@ def _verdicts_protos():
            and "quiet\tsat\t-\t(missing" in lines[3], "verdicts-lines", lines)  # fmt: skip
 
 
+@case("verdicts --control: every other arm against the named one, by seed (#371)")
+def _verdicts_control():
+    def text(pdr):  # five seeds, each with its own level: only the pairing removes it
+        return (
+            "".join(
+                f"##RUN## {seed} aodv {pdr + 3 * seed + 0.1 * (seed % 2):.1f} "
+                "35.5 1072.5 6.43 2.17 44.38 1.5 5.5 1.2244\n"
+                for seed in range(1, 6)
+            )
+            + "aodv 60.0 35.5 1072.5 6.43 2.17 44.38 1.5 5.5 1.2244\n"
+        )
+
+    with tempfile.TemporaryDirectory() as d:
+        arms = {"default": {}, "buf": {}, "stat_buf": {}}
+        plan = plan_of(d, control="default", arms=arms, pins={}, cells={"grid": PLAN["cells"]["grid"]},
+                       jobs=[{"arms": list(arms), "cells": "*",
+                              "inputs": {"protocols": "aodv"}}])  # fmt: skip
+        for arm, pdr in (("default", 50.0), ("buf", 60.0), ("stat_buf", 64.0)):
+            with open(os.path.join(d, cp.out_name(plan, "grid", arm)), "w") as f:
+                f.write(text(pdr))
+
+        def lines(*extra):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cp.main(["verdicts", os.path.join(d, "plan.json"), "--dir", d, *extra])
+            return out.getvalue().splitlines()
+
+        def shifts(got):
+            return [(ln.split("\t")[0], re.search(r"dPDR ([+-][\d.]+)", ln)[1]) for ln in got]
+
+        plain = lines()
+        expect(shifts(plain) == [("buf", "+10.00"), ("stat_buf", "+14.00")], "control-plan", plain)
+        expect(lines("--control", "default") == plain, "control-same", plain)
+        got = lines("--control", "buf")
+        expect(got[0] == "# control buf (the plan's is default)"
+               and shifts(got[1:]) == [("default", "-10.00"), ("stat_buf", "+4.00")],
+               "control-buf", got)  # fmt: skip
+        got = lines("--control", "buf", "--arm", "stat_buf")
+        expect(shifts(got[1:]) == [("stat_buf", "+4.00")], "control-arm", got)
+        # The plan's own control has no pair, but its reference verdicts are still printed.
+        with open(os.path.join(d, "plan.json")) as f:
+            plan = json.load(f)
+        jobs = {**plan["jobs"][0], "inputs": {"protocols": "aodv,olsr"}}
+        with open(os.path.join(d, "plan.json"), "w") as f:
+            json.dump(
+                {**plan, "jobs": [jobs], "reference": "aodv", "rolling_image": True, "image": TAG},
+                f,
+            )
+        for extra in ((), ("--control", "default")):
+            got = lines("--arm", "default", "--work", d, *extra)
+            expect(got[0].startswith("# image ") and got[1].startswith("default\tgrid\tolsr - aodv\t"),
+                   "control-own-arm", got)  # fmt: skip
+        got = lines("--control", "buf", "--work", d)
+        expect(got[0].startswith("# control buf") and got[1].startswith("# image "),
+               "control-first", got)  # fmt: skip
+        for extra, why in (
+            (["--control", "nope"], "the plan's arms are default, buf, stat_buf"),
+            (["--control", "buf", "--arm", "buf"], "no pair to read"),
+        ):
+            try:
+                refused = f"not refused: {lines(*extra)}"
+            except SystemExit as e:
+                refused = str(e)
+            expect(why in refused, "control-refused", refused)
+
+
 @case("ns3-campaign routes a change plan here, a release plan to campaign.py")
 def _routing():
     campaign = os.path.join(PKG, "campaign.py")
@@ -2477,6 +2580,38 @@ def _rolling_refresh():
         expect(f"image {TAG} = {ROLL1} (what the tag names now" in err
                and cp.load_state(work)["images"] == {TAG: ROLL2}, "rolling-refresh-dry-run",
                err)  # fmt: skip
+        # A parallel dispatch logs a cell on the old digest while the guard runs.
+        race, fake, real = os.path.join(d, "race"), FakeGh(), cp.budget_lines
+        shutil.copytree(work, race)
+
+        def slow(*args):
+            log_file(race, "control/grid\t7\n")
+            return ["estimate"], 1.0
+
+        def collected(*args):
+            cp.save_state(race, {**cp.load_state(race), "deps": {"swarm-core": CORE}})
+            return ["estimate"], 1.0
+
+        try:
+            cp.budget_lines = slow
+            err = dispatch(rolling_of(d, budget_minutes=5), race, fake, cap=10, reuse=False)
+            expect("the recorded digest stays, run again" in err and not fake.dispatched
+                   and cp.load_state(race)["images"] == {TAG: ROLL2}, "rolling-race", err)  # fmt: skip
+            # A parallel collect records the campaign's dependency set meanwhile: kept.
+            cp.budget_lines = collected
+            for plan in (rolling_of(d, budget_minutes=5), plan_of(d, budget_minutes=5)):
+                shutil.rmtree(race)
+                shutil.copytree(work, race)
+                if not plan.get("rolling_image"):
+                    cp.save_state(race, {})
+                log_file(race, "control/grid\t7\n")
+                fake = FakeGh()
+                err = dispatch(plan, race, fake, cap=10)
+                state = cp.load_state(race)
+                expect(fake.dispatched and state.get("deps") == {"swarm-core": CORE}
+                       and state["pins"], "deps-kept", err)  # fmt: skip
+        finally:
+            cp.budget_lines = real
         # A cell collected on the recorded digest whose artifact is gone: its file stays.
         lost = os.path.join(d, "lost")
         shutil.copytree(work, lost)

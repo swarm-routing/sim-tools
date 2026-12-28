@@ -18,7 +18,7 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
     ns3-campaign recover  PLAN [--arm A]            # state.json + runs.tsv rebuilt from GitHub (#497)
     ns3-campaign status   PLAN [--arm A] [--brief]
     ns3-campaign collect  PLAN --out DIR [--from DIR] [--arm A] [--redispatch]
-    ns3-campaign verdicts PLAN --dir DIR [--arm A]
+    ns3-campaign verdicts PLAN --dir DIR [--arm A] [--control B]
 
 Every GitHub command takes `--repo owner/name` (default: the plan's `repo`)
 and `--workflow FILE` (default: the plan's `workflow`, else
@@ -240,7 +240,11 @@ control arm and `<cell>-<generation>-<arm>.txt` for the others; `verdicts`
 runs bench_parse.py --ab --proto P on every arm's file against the control
 file of the same cell, for every protocol P the cell's command line names, and
 prints one line per (arm, cell, protocol): byte for byte AntHocNet's output on
-the same files.
+the same files. `--control B` pairs every other arm, the plan's own control
+included, against arm B instead (#371: a switch read on top of another one), and
+prints `# control B (the plan's is A)` first; the files keep their names, so
+never copy a plan with another `control` for this. An arm the plan does not
+define is refused.
 
 An anchor pairs two protocols within one cell, not two commits (#152): ARA's
 runs `--protocols=ara,aodv` in one invocation per seed, and its rule reads ARA
@@ -315,7 +319,8 @@ The budget (#95, #543): with
     budget_minutes: 600           # optional; dispatch --budget-minutes N overrides it
 
 `dispatch` estimates the jobs it would send (--arm's, not yet in runs.tsv)
-from the same fits, plus the median overhead per run, and refuses, before it
+from the same fits, each job's own image first (#580), plus the median overhead per
+run, the repository's own runs first, and refuses, before it
 creates any run, tag or state, an estimate over the budget or unknown, unless
 `--yes-over-budget`. A dry run prints the estimate and refuses nothing; `plan`
 prints that of every job. Cells found reusable during that `dispatch` are not
@@ -1750,7 +1755,7 @@ def cmd_plan(plan, a):
         print(line, file=sys.stderr)
     budget = cost.budget_of(a, plan)
     if budget is not None:
-        print("\n".join(budget_lines(plan, selected(plan, a), budget)[0]), file=sys.stderr)
+        print("\n".join(budget_lines(plan, selected(plan, a), budget, a)[0]), file=sys.stderr)
     if check_confounds(plan, rows):
         sys.exit(1)
 
@@ -1759,16 +1764,18 @@ def cost_rows(plan, mine):
     """cost.step_limit's rows of the jobs `mine`."""
     cm = campaign_module()
     rows = []
-    for label, _cell, _arm, wf, inp in mine:
-        harness, args, _version = legacy_command(wf, inp, plan["program"])
+    for label, _cell, arm, wf, inp in mine:
+        harness, args, version = legacy_command(wf, inp, plan["program"])
         p = cm.parameters(args)
+        legacy = legacy_images(plan, arm)
+        pinned_image = plan["pins"].get(arm, {}).get("image", plan.get("image"))
+        image = legacy.get(version) if legacy else pinned_image
         # No --protocols: the harness runs its default arms, filtered to those
         # installed beside it, which this cannot know: the job is unknown.
         protos = str(p["protocols"]).split(",") if p.get("protocols") else None
         runs = p.get("runs") or (20 if p.get("scenario") == "thesis" else 1)  # the harness's
-        rows.append(
-            (label, harness, protos, p.get("nNodes"), p.get("time"), runs, cost.config_of(p))
-        )
+        size = (p.get("nNodes"), p.get("time"), runs)
+        rows.append((label, harness, protos, *size, cost.config_of(p), image))
     return rows
 
 
@@ -1782,11 +1789,12 @@ def limit_lines(plan, mine, a):
     return cost.step_limit(cost_rows(plan, mine), perf_samples(), margin)
 
 
-def budget_lines(plan, mine, budget, cap=None):
+def budget_lines(plan, mine, budget, a, cap=None):
     """(estimate lines ending in the budget's verdict, total or None) of `mine`
     (#543); cap: --cap, else the plan's."""
+    repo = getattr(a, "repo", None) or plan.get("repo")
     rows = cost_rows(plan, mine)
-    lines, total = cost.job_estimates(rows, perf_samples(), cap or plan["cap"])
+    lines, total = cost.job_estimates(rows, perf_samples(), cap or plan["cap"], repo=repo)
     why = cost.over_budget(total, budget)
     lines.append(f"estimate\tbudget\t{budget:g} runner-min\t" + (f"OVER: {why}" if why else "ok"))
     return lines, total
@@ -1810,24 +1818,30 @@ def cmd_dispatch(plan, a):
     work = work_dir(plan, a)
     budget = cost.budget_of(a, plan)
     sent = read_log(work)
-    if budget is not None:  # the guard (#543), before any run, tag or state exists
-        todo = [j for j in mine if j[0] not in sent]
-        lines, total = budget_lines(plan, todo, budget, a.cap)
-        if a.dry_run:
-            print("\n".join(lines), file=sys.stderr)
-        elif todo:
-            cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
     state = load_state(work)
+    refresh = False
     if rolling_tags(plan):  # one digest per tag for the campaign's whole life
+        # before the guard, which prices the image the jobs will run (#580); saved after it.
         # A dropped run whose results are gone may have been collected before: its
         # file ran on the recorded digest, and verdicts would name the new one.
-        refresh = not a.reuse and not read_log(work) and "lost" not in read_dropped(work).values()
+        refresh = not a.reuse and not sent and "lost" not in read_dropped(work).values()
         if not a.reuse and not refresh and state.get("images"):
             print(f"--no-reuse: {work} logs or collected cells already, so the recorded digest "
                   "stays (start a new generation to follow the tag)", file=sys.stderr)  # fmt: skip
         if refresh and state.get("images"):
             state["pins"] = {}  # nothing ran on them: the arms' pins follow the new digest
         roll(plan, state, "peek" if a.dry_run else "record", work, refresh)
+    if budget is not None:  # the guard (#543), before any run, tag or state exists
+        todo = [j for j in mine if j[0] not in sent]
+        lines, total = budget_lines(plan, todo, budget, a, a.cap)
+        if a.dry_run:
+            print("\n".join(lines), file=sys.stderr)
+        elif todo:
+            cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
+    # The guard takes time: keep what a parallel `collect` recorded since (its
+    # deps), and of the state read before the guard only what roll() decided.
+    rolled = {k: state[k] for k in ("images", "pins") if k in state} if plan.get("_rolled") else {}
+    state = {**load_state(work), **rolled}
     if plan.get("isolates") and check_confounds(plan, arm_rows(plan)):
         # a declared control: refuse its confounds before any run (#89)
         sys.exit("dispatch: the plan's arms differ in more than it isolates (see above)")
@@ -1854,6 +1868,11 @@ def cmd_dispatch(plan, a):
                 f"dispatch refused: the plan's dependencies: {repo} {wf} at {at} "
                 f"builds {'; '.join(why)}"
             )
+    # The guard takes time: a parallel dispatch may have run on the old digest since.
+    if refresh and read_log(work):
+        sys.exit(
+            f"dispatch: {work}/runs.tsv logs cells since: the recorded digest stays, run again"
+        )
     ref = frozen_ref(plan, repo, state, a.dry_run, tagged)
     if not a.dry_run:
         save_state(work, state)
@@ -2433,11 +2452,18 @@ def cmd_collect(plan, a):
 
 def cmd_verdicts(plan, a):
     parser = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench_parse.py")
+    control = getattr(a, "control", None) or plan["control"]
+    if control not in plan["arms"]:
+        sys.exit(f"--control {control}: the plan's arms are {', '.join(plan['arms'])}")
+    if control != plan["control"]:
+        if control == a.arm:
+            sys.exit(f"--arm {a.arm} is the control: no pair to read")
+        print(f"# control {control} (the plan's is {plan['control']})")
     pairs = sorted(
         {
             (cell, arm)
             for _l, cell, arm, *_ in jobs(plan)
-            if arm != plan["control"] and (not a.arm or arm == a.arm)
+            if arm != control and (not a.arm or arm == a.arm)
         },
         key=lambda p: (p[1], list(plan["cells"]).index(p[0])),
     )
@@ -2448,7 +2474,7 @@ def cmd_verdicts(plan, a):
         for tag in tags:
             print(f"# image {tag} = {got.get(tag, f'? (no digest in {work}/state.json)')}")
     for cell, arm in pairs:
-        base = os.path.join(a.dir, out_name(plan, cell, plan["control"]))
+        base = os.path.join(a.dir, out_name(plan, cell, control))
         test = os.path.join(a.dir, out_name(plan, cell, arm))
         if not (os.path.exists(base) and os.path.exists(test)):
             print(
@@ -2616,6 +2642,11 @@ def main(argv=None):
             )
         if name == "verdicts":
             s.add_argument("--dir", required=True, help="the directory collect wrote")
+            s.add_argument(
+                "--control",
+                metavar="ARM",
+                help="pair every other arm against ARM (default: the plan's control; #371)",
+            )
     a = p.parse_args(argv)
     set_dispatcher(getattr(a, "dispatcher", None))
     COMMANDS[a.cmd](load_plan(a.plan), a)
