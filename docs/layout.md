@@ -33,6 +33,7 @@ even where today it names ns-3 programs (the Python column below says which).
 | release | building and checking the release assets | `tools/release/`, `.cz.toml`, `release.yml` |
 | contract | the marker-line contract (simulator-agnostic) | `docs/markers.md` |
 | register | upstream ns-3 bugs and their RCAPAs; upstream OMNeT++ and INET bugs and theirs; our own regressions | `docs/ns3-bugs.md`, `docs/ns3-rcapa/`; `docs/omnet-bugs.md`, `docs/omnet-rcapa/`; `docs/rcapa/` |
+| development | the dev container | `.devcontainer/` |
 | docs | guides, roadmap, ADRs | `docs/` |
 
 ## Inventory (`main`, 2026-11-25)
@@ -61,6 +62,7 @@ Licence column: **GPL** is `GPL-2.0-only`, **dual** is `MIT OR GPL-2.0-only`
 | `tools/checks/check-scenarios.py`, `check-refs.py`, `check-python-boundary.py` (#377), `check-rcapa-tickets.py` (both registers), `tests/` (incl. `test_omnetpp_patches_runner.py`, #487) | agnostic | check | dual | not shipped | `make test`, CI |
 | `tools/release/dist.sh`, `tools/requirements/` | agnostic (builds the ns-3 and Python assets) | release | dual | not shipped | `make dist`, `release.yml` |
 | `.cz.toml`, `CHANGELOG.md`, `CITATION.cff` | agnostic | release | GPL | the release, Zenodo | swarm-routing/.github `reusable-release.yml` |
+| `.devcontainer/` | ns-3 and Python | development | GPL | not shipped | Codespaces, VS Code, `devcontainer up` (#237) |
 | `.github/workflows/ns3.yml` | ns-3 (plus the Python quality job) | check | GPL | — | every PR |
 | `.github/workflows/python.yml` | agnostic | check | GPL | — | every PR |
 | `.github/workflows/campaign-image.yml`, `campaign-cell.yml` | ns-3 | campaign | GPL | — | `ns3-campaign build` / `dispatch` |

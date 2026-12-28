@@ -14,6 +14,7 @@
 | `omnetpp/patches/` | patches to upstream OMNeT++'s and INET's own source, one directory per OMNeT++ or INET bug (`OMNET-NNN/`: the patch, its apply script, reproducer and test), the runner `apply.sh` and the convention `README.md` (swarm-routing/sim-tools#487) | `GPL-2.0-only` for the files we write (the READMEs, `apply.sh`, `test.sh`, the reproducers); a `.patch` keeps the upstream licence of the files it changes: OMNeT++'s Academic Public License, INET's LGPL, named in its directory's `README.md` before it lands. A build or image with these patches is never distributed as a binary (swarm-routing/swarm-adapter-omnet#38): they ship as source only |
 | `campaigns/` | campaign plans (the pre-registration, copied into each benchmarks run) and the shared cost samples (`perf-samples.jsonl`) | `GPL-2.0-only` |
 | `scenarios/` | the network-family catalogue: presets, preflight rules, anchors, fixtures (the disaster and partition-merge scenes) (data, adapted from AntHocNet's GPL-2.0-only family pages, anchors and fixtures; ns3-tools#55) | `GPL-2.0-only` |
+| `.devcontainer/` | the dev container | `GPL-2.0-only` |
 | `docs/`, `README.md`, `AGENTS.md`, `CLAUDE.md` | docs | `GPL-2.0-only` |
 | everything else | | `GPL-2.0-only` |
 

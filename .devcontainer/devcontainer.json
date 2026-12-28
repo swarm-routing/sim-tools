@@ -1,0 +1,39 @@
+// Dev container (#237): GitHub Codespaces, or VS Code "Dev Containers: Reopen
+// in Container". The image carries a configured, built ns-3 tree at /opt/ns-3;
+// post-create.sh builds this checkout's routing-bench on it, runs its suite and
+// installs the ns3-tool CLI. (JSONC: comments are part of the format.)
+{
+  "name": "sim-tools (ns-3 debug)",
+
+  // Pinned by digest: `latest-debug` is a rolling tag, and two containers made
+  // from one commit should get the same toolchain. Bumping is manual, no bot
+  // reads this file:
+  //   docker pull ghcr.io/swarm-routing/ns3-dev:latest-debug
+  //   docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/swarm-routing/ns3-dev:latest-debug
+  // then put the digest and the date below, and open the container once.
+  // ghcr.io/swarm-routing/ns3-dev:latest-debug (ns-3.49, 2026-12-24)
+  "image": "ghcr.io/swarm-routing/ns3-dev@sha256:fd33213881747732a68b894aba1582928a22969315b6aa2e339a7c0dc9d0ed81",
+
+  // the image is amd64 only; an arm64 host emulates it, and has to pull it once
+  // by hand first (docs/development.md "Troubleshooting")
+  "runArgs": ["--platform=linux/amd64"],
+
+  // the image has no other user, and its ns-3 tree is root's
+  "remoteUser": "root",
+
+  // the virtual environment post-create.sh makes: the image's own Python has no
+  // pip and refuses installs
+  "remoteEnv": {
+    "PATH": "/opt/ns3-tool/bin:${containerEnv:PATH}"
+  },
+
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  // the editor connects once the build and the suite have ended, not before
+  "waitFor": "postCreateCommand",
+
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-vscode.cpptools", "ms-vscode.cmake-tools", "ms-python.python"]
+    }
+  }
+}
