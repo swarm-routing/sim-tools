@@ -1642,7 +1642,7 @@ def write_log(work, log):
 
 
 def drop_runs(work, gone):
-    """Take `gone` ({(label, run id): "rejected" | "lost"}) out of runs.tsv, so that
+    """Take `gone` ({(label, run id): "rejected" | "lost" | "replaced"}) out of runs.tsv, so that
     `dispatch` sends those labels again, and into dropped.tsv, so that it never takes
     one of these runs for its cell again. Reads the log anew: a `dispatch` may have
     logged runs since, a replacement of a dropped one included."""
@@ -1653,7 +1653,8 @@ def drop_runs(work, gone):
 
 
 def read_dropped(work):
-    """{run id: "rejected" | "lost"} of the runs `collect --redispatch` dropped."""
+    """{run id: why} of the runs `dispatch` never takes again: "rejected" or "lost"
+    (`collect --redispatch`), "replaced" (a TOML plan's `dispatch --no-reuse`)."""
     p = os.path.join(work, "dropped.tsv")
     if not os.path.exists(p):
         return {}

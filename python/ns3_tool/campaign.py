@@ -55,8 +55,10 @@ ports: throttling, the run log, collect from artifacts).
     state.json   image (by digest), tag, image_run, ref, plan, image_inputs, date
     runs.tsv     label<TAB>run id, one line per dispatched cell
     reused.tsv   label<TAB>source, one line per reused cell (#94)
-    dropped.tsv  label<TAB>run id<TAB>rejected, one line per run that `collect
-                 --redispatch` dropped: `dispatch` never takes it again (#603)
+    dropped.tsv  label<TAB>run id<TAB>why, one line per run that `dispatch` never
+                 takes again (#603): rejected (`collect --redispatch` dropped it)
+                 or replaced (a reused source that `--no-reuse` runs anew); a
+                 source in a benchmarks checkout is benchmarks:<key>
 
 A campaign whose dispatching session is gone (#459): in a new session, with
 an empty --work, `recover PLAN` rebuilds state.json and runs.tsv from GitHub,
@@ -78,14 +80,15 @@ the image is recovered and that `dispatch` sets the date.
 
 One cell again (#603), never by editing runs.tsv: `collect --redispatch` drops
 from it every finished run that `collect` cannot use (it failed, its artifact
-is gone, or a check refuses it), and the next `dispatch` sends only those
-cells. A run still queued or running, or a GitHub that does not answer, drops
-nothing. A `dispatch` killed between GitHub's answer and its line in runs.tsv
+is gone, or a check refuses it) and from reused.tsv every source whose
+artifact is gone, and the next `dispatch` sends only those cells. A run still
+queued or running, or a GitHub that does not answer, drops nothing. A `dispatch` killed between GitHub's answer and its line in runs.tsv
 leaves a run that nothing logs: while a run of a cell's name is queued or
 running and not logged, the next `dispatch` holds that cell back, sends the
 others, and ends with an error that names the run. Once it has finished,
 `dispatch` finds it by its key, as any reuse, or sends the cell; `--no-reuse`
-always sends it.
+always sends it. A cell in reused.tsv leaves it when `--no-reuse` sends it, so
+that a killed one's replacement is held, then taken, in the same way.
 
 Plan (TOML, committed under campaigns/ before the campaign runs: it is the
 pre-registration, copied into the run directory):
@@ -240,6 +243,7 @@ nothing is printed.
 
 import argparse
 import base64
+import contextlib
 import datetime
 import hashlib
 import json
@@ -855,9 +859,16 @@ def source_text(work, key, source):
     raise RuntimeError(f"reused cell {key[:12]}: its source {source} is gone, and not cached")
 
 
+def dropped_id(source, key):
+    """What dropped.tsv calls a reused cell's source: its run id, or benchmarks:<key>
+    (a benchmarks file holds more cells than this one)."""
+    kind, _, ref = source.partition(":")
+    return ref if kind == "run" else f"{kind}:{key}"
+
+
 def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True):
     """(source, text) of an earlier run of exactly this cell, or None (#94), never
-    one that `collect --redispatch` dropped.
+    one that dropped.tsv names.
 
     Looks in the local cache, then a benchmarks checkout, then this
     repository's workflow artifacts. With verify, the text passes every check
@@ -867,10 +878,11 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
     """
     hit = cache_get(key)
     dropped = change_plan.read_dropped(work)
-    if hit and hit[1].removeprefix("run:") in dropped:  # cached while it was still whole
-        shutil.rmtree(os.path.join(CACHE, key))  # source_text would read it for any source
+    if hit and dropped_id(hit[1], key) in dropped:  # cached while it was still whole
+        with contextlib.suppress(FileNotFoundError):  # a parallel command removes it too
+            shutil.rmtree(os.path.join(CACHE, key))  # source_text would read it for any source
         hit = None
-    if hit is None and benchmarks:
+    if hit is None and benchmarks and f"benchmarks:{key}" not in dropped:
         found = benchmarks_cell(benchmarks, key)
         hit = (found[1], found[0]) if found else None
     if hit is None and OFFLINE:
@@ -1416,6 +1428,10 @@ def cmd_dispatch(plan, a):
                     "keys, differ)"
                 )
             checked = True
+        if label in reused:  # --no-reuse replaces it, also when killed before the log line
+            source = dropped_id(reused.pop(label), job_key(plan, state, args))
+            change_plan.drop_runs(work, {(label, source): "replaced"})
+            forget_reused(work, {label})
         rid = dispatch_run(CELL_WORKFLOW, state.get("ref", "main"), inputs, title)
         change_plan.append_log(work, label, rid)
         print(f"{label}\t{rid}")
@@ -1550,6 +1566,8 @@ def cmd_collect(plan, a):
                 text = source_text(work, key, rid)
                 prov = check_cell(plan, state, label, rid, args, text, key)
             except RuntimeError as e:
+                if isinstance(e, change_plan.Unusable):
+                    unusable.add((label, dropped_id(rid, key)))
                 errs.append(str(e))
                 continue
             provs.append(prov)
@@ -1581,11 +1599,11 @@ def cmd_collect(plan, a):
         if unusable and a.redispatch:
             change_plan.drop_runs(work, dict.fromkeys(unusable, "rejected"))
             forget_reused(work, {label for label, _rid in unusable})
-            note = f"\ndropped {len(unusable)} label(s) from {work}/runs.tsv; run dispatch again"
+            note = f"\ndropped {len(unusable)} label(s) from the logs in {work}; run dispatch again"
         elif unusable:
             note = (
                 f"\n(collect --redispatch drops the {len(unusable)} finished run(s) that cannot "
-                "be used from runs.tsv, so dispatch sends those cells again)"
+                "be used from the logs, so dispatch sends those cells again)"
             )
         sys.exit("not collected:\n" + "\n".join(f"  - {e}" for e in errs) + note)
     run_dir = os.path.join(a.out, f"{state['date']}-{plan['name']}")
