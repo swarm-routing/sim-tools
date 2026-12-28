@@ -48,9 +48,10 @@ Strict by default (#58): a required numeric column (``runs``, ``pdr_pct``,
 ``delay_ms``, ``delay99_ms``, ``nrl``; ``x`` too, which is blank on a
 discrete point) whose value does not parse fails, naming the file, line and
 column, and so does a sibling ``-runs.csv`` value the paired verdict reads
-(``pdr_pct``, ``delay99_ms``, ``nrl``). ``--lenient`` keeps the old
-behaviour (an unreadable value becomes the caller's default, or is left out
-of the paired rows) and prints how many values and rows it dropped.
+(``pdr_pct``, ``delay99_ms``, ``nrl``) or a sibling without one of those
+columns (#590). ``--lenient`` keeps the old behaviour (an unreadable value
+becomes the caller's default, or is left out of the paired rows) and prints
+how many values and rows it dropped; it skips a sibling without a column.
 """
 
 import argparse
@@ -238,6 +239,17 @@ def collect_paired_runs(paths):
         rd = reader(sib)
         with open(sib, newline="") as fh:
             rdr = csv.DictReader(fh)
+            # #590: a verdict over the columns that are left would hide the one
+            # that is not (a lost PDR reads PAIRED-NOISE).
+            missing = [c for c in PAIRED_COLS if c not in (rdr.fieldnames or [])]
+            if missing and rd.strict:
+                sys.exit(f"FAIL {sib}: missing columns {missing} (pass --lenient to skip the file)")
+            if missing:
+                print(
+                    f"lenient: {sib}: no column {missing}, so no paired verdict from it",
+                    file=sys.stderr,
+                )
+                continue
             for row in rdr:
                 bad = check(rd, rdr.line_num, row, PAIRED_COLS)
                 vals = {}

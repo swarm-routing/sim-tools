@@ -188,6 +188,21 @@ def test_csv(tmp):
     expect_strict([SWEEP, after, "--vs", before], sib, 2, "pdr_pct")
     expect_lenient([SWEEP, after, "--vs", before], 1, 0)
     print("ok   csv: a corrupted -runs.csv value fails at after-runs.csv:2 (pdr_pct)")
+    # #590: without one of its columns there is no paired verdict to give.
+    lines[0] = lines[0].replace(",8l,", ",81,")
+    rows = [line.rstrip("\n").split(",") for line in (RUNS_HEAD, *lines)]
+    cut = rows[0].index("pdr_pct")
+    write(tmp, "after-runs.csv", "".join(",".join(r[:cut] + r[cut + 1 :]) + "\n" for r in rows))
+    proc = run(SWEEP, after, "--vs", before)
+    check(proc.returncode != 0 and proc.stdout == "", f"no pdr_pct column: {proc}")
+    check(sib in proc.stderr and "pdr_pct" in proc.stderr, f"no pdr_pct column: {proc.stderr}")
+    proc = run(SWEEP, after, "--vs", before, "--lenient")
+    check(proc.returncode == 0 and "PAIRED-" not in proc.stdout, f"no pdr_pct, lenient: {proc}")
+    check(sib in proc.stderr and "pdr_pct" in proc.stderr, f"lenient does not say why: {proc}")
+    write(tmp, "after-runs.csv", RUNS_HEAD + "".join(lines))
+    proc = run(SWEEP, after, "--vs", before)
+    check("PAIRED-NOISE" in proc.stdout and proc.stderr == "", f"complete siblings: {proc}")
+    print("ok   csv: a -runs.csv without pdr_pct gives no paired verdict (#590)")
 
 
 def expect_lenient_none(path):
