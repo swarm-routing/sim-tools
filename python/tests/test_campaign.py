@@ -1571,12 +1571,23 @@ def test_shared_store():
                 err, again = limits(lambda *_a, _b=bad, **_kw: _b, d)
                 check(again == lines and "using its last copy" in err,
                       f"shared store: an unusable answer keeps the cached copy ({bad[:9]!r}: {err})")  # fmt: skip
-            over = {"kind": "overhead", "id": "o", "seconds": 600.0}  # no curve, still a reading
+            # no curve, still a reading: a newer overhead replaces the cached one, and
+            # the estimate from the local curve follows it
             with tempfile.TemporaryDirectory() as other:
-                answer = base64.b64encode(json.dumps(over).encode()).decode()
-                err, _lines = limits(lambda *_a, **_kw: answer, other)
-                check(cp.SHARED == [over] and "not read" not in err,
-                      f"shared store: overhead samples alone are read ({cp.SHARED}, {err})")  # fmt: skip
+                store = os.path.join(other, "own.jsonl")
+                os.environ["NS3_CAMPAIGN_PERF"] = store
+                cp.cost.append_samples(store, rows)
+                totals = []
+                for seconds in (5.0, 600.0):
+                    over = {"kind": "overhead", "id": "o", "seconds": seconds}
+                    answer = base64.b64encode(json.dumps(over).encode()).decode()
+                    err, _lines = limits(lambda *_a, _s=answer, **_kw: _s, other)
+                    check(cp.SHARED == [over] and "not read" not in err,
+                          f"shared store: overhead samples alone are read ({cp.SHARED}, {err})")  # fmt: skip
+                    totals.append(next(ln for ln in err.splitlines() if "total" in ln))
+                del os.environ["NS3_CAMPAIGN_PERF"]
+                check("~2.1 min elapsed" in totals[0] and "~12.0 min elapsed" in totals[1],
+                      f"shared store: a newer overhead alone raises the estimate ({totals})")  # fmt: skip
             cp.gh = served  # one shared row re-measured here, one fuller there, one only here
             cp.SHARED = [{**rows[0], "wall_s": 3.0}, {**rows[1], "cpu_s": 3.0}]
             mine = [{**rows[2], "wall_s": 5.0}, {**rows[0], "wall_s": 9.0}, rows[1]]
