@@ -16,8 +16,8 @@ Protocol-agnostic diagnostics and comparison tooling for ns-3: the
 and statistics (`python/`) behind one CLI, `ns3-tool` (`compare`, `sweep`,
 `diagnose`, `scaffold`; `pip install swarm-sim-tools` from PyPI from v1.1.3 (`ns3-tools` for v1.1.0 to v1.1.2), or `pip install ./python`; then `ns3-tool --help`), the
 campaign driver `ns3-campaign`, and, planned, non-intrusive probes as their
-own module (#40). **Status:** v1.0.0 is released; it declares today's CLI and marker
-contract v1 stable ([docs/markers.md](docs/markers.md) "Stability").
+own module (#40). **Status:** v1.3.0 is released; the CLI and marker
+contract v1 are stable since v1.0.0 ([docs/markers.md](docs/markers.md) "Stability").
 
 **Moving from `ns3-tools` (PyPI, v1.1.0 to v1.1.2) to `swarm-sim-tools`:**
 both distributions install the same `ns3_tool` package and console scripts,
@@ -85,6 +85,7 @@ Please also cite the work it builds on:
 - D. H. Joppi, *AntHocNet for NS-3*, 2026, [doi:10.5281/zenodo.20981979](https://doi.org/10.5281/zenodo.20981979). The source of the routing-bench harness and the ns3-tool readers, moved from it.
 - G. F. Riley, T. R. Henderson, *The ns-3 Network Simulator*, Modeling and Tools for Network Simulation, pp. 15–34, 2010, [doi:10.1007/978-3-642-12331-3_2](https://doi.org/10.1007/978-3-642-12331-3_2). ns-3, the simulator the harness, probes and arenas run on.
 - J. Zhao, J. Pan, *LENS: A LEO Satellite Network Measurement Dataset*, Proceedings of the 15th ACM Multimedia Systems Conference, pp. 278–284, 2024, [doi:10.1145/3625468.3652170](https://doi.org/10.1145/3625468.3652170). The Starlink measurements python/tests/fixtures/cells/lens-bruhl-20261006.txt derives its statistics from (dataset CC BY-SA 4.0; the traces are not redistributed).
+- C. Sommer, D. Eckhoff, R. German, F. Dressler, *A computationally inexpensive empirical model of IEEE 802.11p radio shadowing in urban environments*, 2011 Eighth International Conference on Wireless On-Demand Network Systems and Services, pp. 84–90, 2011, [doi:10.1109/wons.2011.5720204](https://doi.org/10.1109/wons.2011.5720204). The building-shadowing model of --propagation=urban (ns3/routing-bench/model/urban-obstacle-loss-model.h), with its fitted constants as defaults.
 
 Using it in your work? Contributions are welcome, and citing the DOI helps just as much.
 <!-- org-sync:end citing -->

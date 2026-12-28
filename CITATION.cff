@@ -69,3 +69,23 @@ references:
       name: "ACM"
     doi: "10.1145/3625468.3652170"
     notes: "The Starlink measurements python/tests/fixtures/cells/lens-bruhl-20261006.txt derives its statistics from (dataset CC BY-SA 4.0; the traces are not redistributed)."
+  - type: conference-paper
+    title: "A computationally inexpensive empirical model of IEEE 802.11p radio shadowing in urban environments"
+    authors:
+      - family-names: "Sommer"
+        given-names: "C"
+      - family-names: "Eckhoff"
+        given-names: "D"
+      - family-names: "German"
+        given-names: "R"
+      - family-names: "Dressler"
+        given-names: "F"
+    collection-title: "2011 Eighth International Conference on Wireless On-Demand Network Systems and Services"
+    collection-type: proceedings
+    start: "84"
+    end: "90"
+    year: 2011
+    publisher:
+      name: "IEEE"
+    doi: "10.1109/wons.2011.5720204"
+    notes: "The building-shadowing model of --propagation=urban (ns3/routing-bench/model/urban-obstacle-loss-model.h), with its fitted constants as defaults."

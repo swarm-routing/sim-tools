@@ -421,6 +421,7 @@ merge request could fix.
 | 2026-11-19 | reported upstream as [nsnam/ns-3-dev#1409](https://gitlab.com/nsnam/ns-3-dev/-/work_items/1409) |
 | 2026-11-22 | the volunteer's DSDV review on [nsnam/ns-3-dev#1409](https://gitlab.com/nsnam/ns-3-dev/-/work_items/1409): DSDV's `NotifyRemoveAddress()` creates an unbound socket (answered in swarm-routing/ns3-upstream-report#74); swarm-routing/ns3-tools#301: DSDV's send order moves with the heap, its rows do not (`dsdv-ring`, `matches` 3/3 on ns-3.49 and `master` `a150de8f`) |
 | 2026-12-25 | swarm-routing/sim-tools#5: AntHocNet's unmodified `isl-grid` gives four different pairs of `aodv` rows for five arm orders on ns-3.48; the committed stock `aodv` satellite rows leave the byte-for-byte criterion ([comment](https://github.com/swarm-routing/sim-tools/issues/239#issuecomment-8069690155)) |
+| 2026-12-27 | swarm-routing/sim-tools#301: the size of the effect on the satellite cells, stock AODV over ten heap layouts and 20 seeds ([comment](https://github.com/swarm-routing/sim-tools/issues/239#issuecomment-8117439181)) |
 
 ## Links
 

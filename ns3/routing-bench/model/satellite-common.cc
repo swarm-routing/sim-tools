@@ -201,6 +201,8 @@ void ReportRewrittenSource(Ptr<FlowMonitor> monitor, const Ipv4Header& ip, Ptr<c
 }  // namespace
 
 void CountRewrittenSources(Ptr<FlowMonitor> monitor) {
+    // UDP and TCP drop such a packet: its checksum covers the first source.
+    if (Node::ChecksumEnabled()) return;
     for (uint32_t i = 0; i < NodeList::GetNNodes(); ++i) {
         if (Ptr<Ipv4L3Protocol> l3 = NodeList::GetNode(i)->GetObject<Ipv4L3Protocol>()) {
             l3->TraceConnectWithoutContext("LocalDeliver",

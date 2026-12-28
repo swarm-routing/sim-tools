@@ -118,7 +118,8 @@ uint32_t SetHopTime(const ns3::NodeContainer& nodes, double seconds);
 /// they queued for a route (NS3-009), which only a node with several interfaces
 /// shows; FlowMonitor takes such a packet for an encapsulated one, so the row
 /// was lower than what the application received (sim-tools#534). Call after
-/// FlowMonitorHelper::InstallAll(). A run without such a packet is unchanged.
+/// FlowMonitorHelper::InstallAll(). With --ChecksumEnabled=1 it counts none:
+/// UDP and TCP drop such a packet. A run without such a packet is unchanged.
 void CountRewrittenSources(ns3::Ptr<ns3::FlowMonitor> monitor);
 
 /// Simulator::Run() under the livelock watch (NS3-001): a run whose simulated

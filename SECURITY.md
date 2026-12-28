@@ -68,7 +68,7 @@ first, so a release that fails either never goes out. With the
 
 ```bash
 NAME=sim-tools   # v1.1.3 on; v0.1.0 to v1.1.2: NAME=ns3-tools
-sha256sum -c SHA256SUMS --ignore-missing
+grep ' routing-bench-X.Y.Z.tar.gz$' SHA256SUMS | sha256sum -c -
 gh attestation verify routing-bench-X.Y.Z.tar.gz --repo "swarm-routing/$NAME" \
   --signer-workflow swarm-routing/.github/.github/workflows/reusable-release.yml
 gh attestation verify routing-bench-X.Y.Z.tar.gz --repo "swarm-routing/$NAME" \

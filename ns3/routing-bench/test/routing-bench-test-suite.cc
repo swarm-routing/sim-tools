@@ -2260,6 +2260,7 @@ private:
             with({"--breakLink=0,0,0,1.5", "--breakAt=10", "--protocols=olsr"}),  // 17
             with({"--removeLinks=0,0,0,1x", "--protocols=olsr"}),                 // 18
             with({"--breakLink=0,0,0,1,", "--breakAt=10", "--protocols=olsr"}),   // 19
+            with({"--ChecksumEnabled=1", "--protocols=aodv"}),                    // 20
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunIslGrid, "isl-grid");
@@ -2277,6 +2278,10 @@ private:
         // Every packet arrives, those AODV queued before it had a route included
         // (NS3-009: it rewrites their source, and FlowMonitor alone skips them).
         NS_TEST_ASSERT_MSG_EQ(pdr(res[0].output, "aodv"), 100.0, "aodv delivers on the torus");
+        // With checksums on UDP drops those packets, so none is counted.
+        NS_TEST_ASSERT_MSG_EQ(res[20].status, 0, "run 20; stderr:\n" << res[20].errors);
+        NS_TEST_ASSERT_MSG_LT(pdr(res[20].output, "aodv"), 100.0, "aodv with checksums on");
+        NS_TEST_ASSERT_MSG_GT(pdr(res[20].output, "aodv"), 90.0, "aodv with checksums on");
         NS_TEST_ASSERT_MSG_GT(pdr(res[2].output, "olsr"), 50.0, "olsr delivers on the torus");
         NS_TEST_ASSERT_MSG_GT(pdr(res[4].output, "dsdv"), 0.0,
                               "dsdv runs with one link per satellite");
@@ -2395,6 +2400,9 @@ private:
             {"--planes=8", "--sats=8", "--altitude=2000", "--minElevation=10",  // 14
              "--sagin", "--flows=4", "--time=40", "--delayUpdate=1000", "--clock=1000",
              "--clockOffset=1000", "--protocols=aodv"},
+            {"--planes=8", "--sats=8", "--altitude=2000", "--minElevation=10",  // 15
+             "--sagin", "--flows=4", "--time=40", "--delayUpdate=1000", "--clock=1000",
+             "--clockOffset=1000", "--ChecksumEnabled=1", "--protocols=aodv"},
         };
         const std::vector<ChildRun> res =
             RunHarnessInChildren(runs, true, &RunLeoWalker, "leo-walker");
@@ -2444,18 +2452,24 @@ private:
 
         // #534: a city's packets leave through several interfaces, so stock AODV
         // rewrites the source of those it queued (NS3-009): ##RUN## counts them
-        // as the books do.
-        NS_TEST_ASSERT_MSG_EQ(res[14].status, 0, "run 14; stderr:\n" << res[14].errors);
-        double offered = 0.0, delivered = 0.0;
-        std::istringstream books(MarkerLines(res[14].output, "# account aodv "));
-        for (std::string word; books >> word;) {
-            if (word.rfind("offered=", 0) == 0) offered += std::stod(word.substr(8));
-            if (word.rfind("delivered=", 0) == 0) delivered += std::stod(word.substr(10));
+        // as the books do. With checksums on (run 15) UDP drops them: neither does.
+        for (const std::size_t i : {14, 15}) {
+            NS_TEST_ASSERT_MSG_EQ(res[i].status, 0,
+                                  "run " << i << "; stderr:\n" << res[i].errors);
+            double offered = 0.0, delivered = 0.0;
+            std::istringstream books(MarkerLines(res[i].output, "# account aodv "));
+            for (std::string word; books >> word;) {
+                if (word.rfind("offered=", 0) == 0) offered += std::stod(word.substr(8));
+                if (word.rfind("delivered=", 0) == 0) delivered += std::stod(word.substr(10));
+            }
+            NS_TEST_ASSERT_MSG_GT(delivered, 0.0, "the books of run " << i);
+            NS_TEST_ASSERT_MSG_EQ_TOL(field(res[i].output, "aodv", kPdr),
+                                      100.0 * delivered / offered, 0.005 + 1e-9,
+                                      "run " << i << ": ##RUN## PDR = the # account books");
         }
-        NS_TEST_ASSERT_MSG_GT(delivered, 0.0, "the books of run 14");
-        NS_TEST_ASSERT_MSG_EQ_TOL(field(res[14].output, "aodv", kPdr),
-                                  100.0 * delivered / offered, 0.005 + 1e-9,
-                                  "##RUN## PDR = the # account books");
+        NS_TEST_ASSERT_MSG_LT(field(res[15].output, "aodv", kPdr),
+                              field(res[14].output, "aodv", kPdr),
+                              "checksums on: the packets AODV rewrote are lost");
 
         const std::array<std::pair<std::size_t, const char*>, 7> refused{{
             {6, "unknown protocol 'no-such-arm'"},

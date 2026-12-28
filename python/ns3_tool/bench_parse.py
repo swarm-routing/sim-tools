@@ -533,11 +533,12 @@ def fmt_paired(pstats):
     return f"paired 95% CI (n={n}): " + "  ".join(bits) + f" -> {v}"
 
 
-def versus(texts, proto, base):
+def versus(texts, proto, base, reader=None):
     """--vs (an anchor's read): `proto` minus `base`, paired seed by seed in the
     same runs, over every ##RUN## row of `texts` (one cell's files, e.g. its
-    seed blocks). Returns the fmt_paired() line, or raises ValueError."""
-    runs = parse_runs("\n".join(texts))
+    seed blocks), read with `reader` as parse_runs() does (#157). Returns the
+    fmt_paired() line, or raises ValueError."""
+    runs = parse_runs("\n".join(texts), reader)
     missing = [p for p in (proto, base) if p not in runs]
     if missing:
         raise ValueError(f"no ##RUN## rows for {', '.join(missing)}")
@@ -595,13 +596,14 @@ def verdict(base, cur):
 
 def ci_line(proto, per_run):
     """95% CI line for one protocol's per-run rows: t half-widths, except a
-    bootstrap interval for delay99 (#293 item 1). None when n < 2."""
+    bootstrap interval for delay99 (#293 item 1), fed in seed order so that it
+    does not depend on the order of the rows (#157). None when n < 2."""
     n = len(per_run)
     if n < 2:
         return None
     bits = []
     for metric in METRICS:
-        vals = [r[metric] for r in per_run.values() if metric in r]
+        vals = [per_run[s][metric] for s in sorted(per_run) if metric in per_run[s]]
         if len(vals) < 2:
             bits.append(f"{metric} n/a")
             continue
@@ -830,7 +832,8 @@ def _main(args):
         # numbers from a cell whose mapping is wrong are not compared.
         mapping_failed = False
         for path, text in zip(args.files, texts):
-            runs, sds = parse_runs(text), parse_stddev(text, blocks=True)
+            rd = reader(path)
+            runs, sds = parse_runs(text, rd), parse_stddev(text, blocks=True, reader=rd)
             if runs and sds:
                 checks, fails = mapping_check(runs, sds)
                 if fails:
@@ -840,10 +843,12 @@ def _main(args):
                         print(
                             f"  ! {proto} {metric}: recomputed sd {sd:.4g} != '# stddev' {rep:.4g}"
                         )
+        report()
         if mapping_failed:
             sys.exit(1)
         try:
-            print(versus(texts, args.proto, args.vs))
+            # What this second read drops is what report() just counted per file.
+            print(versus(texts, args.proto, args.vs, Reader(strict=not args.lenient)))
         except ValueError as e:
             sys.exit(f"bench_parse --vs: {e}")
         sys.exit(0)

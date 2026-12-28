@@ -212,11 +212,60 @@ def test_fixtures_unchanged():
     print(f"ok   {len(CELLS)} fixture cells: strict output == lenient output, nothing dropped")
 
 
+def test_vs_lenient(tmp):
+    """`--vs` reads with the CLI's reader (#157): strict names the file and the
+    line, `--lenient` drops the field and says so once. The bad row is a cut
+    one whose intact copy follows, as in swarm-routing/AntHocNet#976, so the
+    lenient read has every seed and prints the clean cell's line."""
+    with open(CELL) as f:
+        text = f.read()
+    protos = list(bp.parse_runs(text))
+    a, b = protos[0], protos[1]
+    marker = next(ln for ln in text.splitlines() if ln.startswith("##RUN##") and ln.split()[2] == a)
+    bad, lineno = corrupt(text, marker, 3 + bp.RUN_METRICS.index("delay99"), "72.##RSS##")
+    lines = bad.splitlines()
+    lines.insert(lineno, marker)
+    bad = "\n".join(lines) + "\n"
+    path = write(tmp, "vs.txt", bad)
+    args = [BENCH_PARSE, "--proto", a, "--vs", b, path]
+    expect_strict(args, path, lineno, "delay99")
+    proc = run(*args, "--lenient")
+    check(proc.returncode == 0, f"--vs --lenient: exit {proc.returncode}\n{proc.stderr}")
+    clean = run(BENCH_PARSE, "--proto", a, "--vs", b, CELL)
+    check(f"{a} - {b}, by seed: paired" in clean.stdout, f"--vs: {clean.stdout}{clean.stderr}")
+    check(proc.stdout == clean.stdout, f"--vs --lenient: {proc.stdout}\nwant {clean.stdout}")
+    want = f"lenient: {path}: dropped 1 malformed field(s), 0 row(s)\n"
+    check(proc.stderr == want, f"--vs --lenient: stderr {proc.stderr!r}, want {want!r}")
+    print("ok   --vs: strict names file and line, --lenient drops and reports")
+
+
+def test_bootstrap_row_order():
+    """A cell's intervals do not depend on the order of its ##RUN## rows (#157)."""
+    moved = 0
+    for path in CELLS:
+        with open(path) as f:
+            lines = f.read().splitlines()
+        rows = [i for i, ln in enumerate(lines) if bp.RUN.search(ln)]
+        shuffled = list(lines)
+        for i, j in zip(rows, reversed(rows)):
+            shuffled[i] = lines[j]
+        before = bp.parse_runs("\n".join(lines))
+        after = bp.parse_runs("\n".join(shuffled))
+        for proto in before:
+            moved += list(before[proto]) != list(after[proto])
+            a, b = bp.ci_line(proto, before[proto]), bp.ci_line(proto, after[proto])
+            check(a == b, f"{path} {proto}: the interval moved with the row order\n{a}\n{b}")
+    check(moved, "no fixture arm has two seeds: the test reorders nothing")
+    print(f"ok   bootstrap interval: {moved} fixture arms, the same with the rows reversed")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_cells(tmp)
         test_csv(tmp)
+        test_vs_lenient(tmp)
     test_inf_allowed()
+    test_bootstrap_row_order()
     test_fixtures_unchanged()
     print("test_strict: all ok")
 

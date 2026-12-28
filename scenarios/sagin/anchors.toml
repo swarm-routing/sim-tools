@@ -10,6 +10,6 @@ flags = { planes = 8, sats = 8, phasing = 1, altitude = 2000, inclination = 53, 
 arms = ["geo-greedy"]
 expected = "PDR 100 %: with no handover and no link failing, the path from New York to London through the platforms holds for the whole run"
 source = "derivation: as leo-frozen-shell (scenarios/leo-walker/anchors.toml): a platform is 1.3 degrees of arc from its city, so its satellite, too, stays above --minElevation; the air links are fixed point-to-point links. geo-greedy, the harness's own control, knows every position and sends no control traffic, so it waits for nothing"
-measured = "100.00 % for geo-greedy, seeds 1 and 2, ns-3.49; # handover prints scheduled=0 forced=0. aodv is left out: it has to discover the path first, and its rows follow the heap (NS3-002)"
+measured = "100.00 % for geo-greedy, seeds 1 and 2, ns-3.49; # handover prints scheduled=0 forced=0. aodv is left out: it has to discover the path first; it was not measured on this cell, and on the moving SAGIN cell its rows follow the heap (NS3-002)"
 floors = { sagin_frozen_shell_pdr_min = 100.0 }
 margin = "none: nothing in the cell can lose a packet, so one lost packet is a defect"
