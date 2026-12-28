@@ -223,7 +223,10 @@ Where the fields sit depends on whether the arm asked for the book
   unchanged by sim-tools#475.
 - **Every other arm** has them appended at the end of the line, after the
   hop fields, without `recovered=`/`recoveredPkts=`; its drop book, `overlap`
-  and every other line keep their event meaning, byte for byte.
+  and every other line keep their event meaning, byte for byte. A packet lost
+  twice counts twice there, so `# drops` can sum to more than 100 %:
+  `ns3-scenario-check` WARNs when the fates of every seed close, and FAILs
+  otherwise (#589).
 
 **An arm may book a packet's fate itself** (sim-tools#501). A protocol that
 drops a data packet for a reason the IP traces cannot see, on its own

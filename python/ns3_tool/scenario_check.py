@@ -2321,6 +2321,33 @@ def check_source_schedule(path):
         )
 
 
+def event_count_arms(path):
+    """#589: the arms whose drop columns count loss events, on sound books.
+
+    Unless an arm asked for the per-packet book, `mac` and `chan` count every
+    loss of a packet that was sent again, so the columns can pass 100 % on a
+    correct cell. The terminal fates on ##DROPID## (sim-tools#475) count each
+    packet once: where every seed of the arm has them and they close
+    (unseen=0), the excess is that count and not a broken book. An arm with
+    `recovered=` asked for the book, its columns come from the fates, and an
+    excess there is a fault.
+    """
+    with open(path) as fh:
+        text = fh.read()
+    seeds, sound = {}, {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*##(RUN|DROPID)##\s+(\d+)\s+([A-Za-z][\w-]*)\s", line)
+        if not m:
+            continue
+        kind, seed, proto = m.groups()
+        seeds.setdefault(proto, set()).add(seed)
+        if kind == "DROPID":
+            fate = DROPID_FATE.match(line)
+            closes = bool(fate) and int(fate.group(3)) == 0 and " recovered=" not in line
+            sound.setdefault(proto, {})[seed] = closes and sound.get(proto, {}).get(seed, True)
+    return {p for p, by in sound.items() if all(by.values()) and set(by) == seeds[p]}
+
+
 def check_drop_identity(path):
     """#377: the drop-cause books must not overlap.
 
@@ -3272,6 +3299,7 @@ def cmd_results(a):
         check_provenance(path)
         check_source_schedule(path)
         check_drop_identity(path)
+        event_arms = event_count_arms(path)
         check_attack(path)
         check_route(path)
         check_leo_dynamics(path)
@@ -3442,10 +3470,19 @@ def cmd_results(a):
             # sixth cause; absent everywhere else, so those rows read as before.
             if num("drop_attack") is not None:
                 causes["attack"] = num("drop_attack")
+            # #589: these columns count loss events, so they may pass 100 %.
+            events = r["proto"] in event_arms
             for k, v in causes.items():
                 if v is None:
                     continue
-                if not math.isfinite(v) or not (0.0 <= v <= 100.0):
+                if events and math.isfinite(v) and v > 100.0:
+                    report(
+                        "WARN",
+                        f"{tag}: drop_{k}_pct {r.get('drop_' + k)} is above "
+                        "100: the drop columns count loss events here, not "
+                        "packets (#589)",
+                    )
+                elif not math.isfinite(v) or not (0.0 <= v <= 100.0):
                     report(
                         "FAIL",
                         f"{tag}: drop_{k}_pct {r.get('drop_' + k)} "
@@ -3460,7 +3497,15 @@ def cmd_results(a):
                     + " + ".join(f"{k} {v:.2f}" for k, v in causes.items())
                     + f" = {total:.2f}"
                 )
-                if abs(gap) > 5.0:
+                if events and gap > 5.0:
+                    report(
+                        "WARN",
+                        f"{tag}: the drop columns count loss events, so a "
+                        f"packet lost twice counts twice ({detail}); each "
+                        "packet's fate is on ##DROPID## (term*) and closes: "
+                        "read those, not the columns (#589)",
+                    )
+                elif abs(gap) > 5.0:
                     report(
                         "FAIL",
                         f"{tag}: drop causes do not account for the "

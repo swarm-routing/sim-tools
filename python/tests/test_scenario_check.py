@@ -1896,6 +1896,61 @@ def _termite_761():
     )
 
 
+# #589: an arm that did not ask for the per-packet book, so its columns count
+# loss events (mac 45 %) while the fates on ##DROPID## count packets (20 %).
+EVENTS_589 = """\
+##DROPID## 1 hopnet hopTx=9000 hopRx=8000 ackedHops=8000 macDrops=450 reinjected=0 macTerminal=450 macLost=450 queue=0 hopLoss=600 overlap=-150 unackedRx=0 hopsMean=2.1000 hopsN=600 hopsDup=0 delivered=600 termMac=200 termRoute=50 termTtl=0 termOther=0 termTx=150 termAtNode=0 unseen=0
+##RUN## 1 hopnet 60.0 100.0 1000.0 4.77 0.81 50.00 inf inf 0.4563
+AntHocNet protocol comparison (mean of 1 run(s))
+
+protocol        PDR%  delay(ms)  delay99(ms) thrput(kbps)     NRL  jitter(ms)  dOff50(ms)  dOff90(ms)    nrlBytes
+-----------------------------------------------------------------------------------------------------------------
+hopnet          60.0      100.0       1000.0         4.77    0.81       50.00         inf         inf       0.456
+# drops hopnet pdr=60.00 route=5.00 queue=0.00 mac=45.00 chan=15.00 ttl=0.00 sum=125.00 other=0.00 [route: setup=- reconv=- repair=-]
+"""
+
+
+def drop_verdicts(out):
+    """The level of each line about the drop causes, in order."""
+    return [
+        line.split()[0].rstrip(":")
+        for line in out.splitlines()
+        if "drop causes" in line or "outside [0,100]" in line or "count loss events" in line
+    ]
+
+
+@case("#589 columns that count events WARN when the packets' fates close")
+def _drop_events_589():
+    _levels, out = run_cell(EVENTS_589)
+    expect(
+        drop_verdicts(out) == ["WARN"] and "count loss events" in out,
+        "drop-events",
+        f"expected one WARN naming the event count\n{out}",
+    )
+    # One column alone above 100 % is the same count, not a second fault.
+    _levels, out = run_cell(EVENTS_589.replace("mac=45.00", "mac=145.00"))
+    expect(drop_verdicts(out) == ["WARN", "WARN"], "drop-events-column", out)
+
+
+@case("#589 the drop columns still FAIL when the fates do not vouch for the cell")
+def _drop_events_589_fail():
+    fates = EVENTS_589[EVENTS_589.index(" delivered=") : EVENTS_589.index("\n")]
+    second_seed = EVENTS_589.replace(
+        "##RUN## 1 hopnet",
+        "##RUN## 2 hopnet 60.0 100.0 1000.0 4.77 0.81 50.00 inf inf 0.4563\n##RUN## 1 hopnet",
+    )
+    for name, cell in {
+        "no fates": EVENTS_589.replace(fates, ""),
+        "a packet no hook saw": EVENTS_589.replace("unseen=0", "unseen=7"),
+        "columns made from the fates": EVENTS_589.replace(" delivered=", " recovered=9 delivered="),
+        "a seed without fates": second_seed,
+        "a shortfall": EVENTS_589.replace("mac=45.00", "mac=10.00"),
+        "a negative column": EVENTS_589.replace("chan=15.00", "chan=-1.00"),
+    }.items():
+        _levels, out = run_cell(cell)
+        expect("FAIL" in drop_verdicts(out), "drop-events-fail", f"{name} passed\n{out}")
+
+
 @case("#377 a cell with no ##DROPID## rows is not flagged")
 def _dropid_absent_quiet():
     # TCP cells and every pre-#377 run carry no such row; absence is not a
