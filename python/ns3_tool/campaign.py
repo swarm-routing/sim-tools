@@ -865,6 +865,10 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
     artifact is only listed, not downloaded, and text is None.
     """
     hit = cache_get(key)
+    dropped = change_plan.read_dropped(work)
+    if hit and hit[1].removeprefix("run:") in dropped:  # cached while it was still whole
+        shutil.rmtree(os.path.join(CACHE, key))  # source_text would read it for any source
+        hit = None
     if hit is None and benchmarks:
         found = benchmarks_cell(benchmarks, key)
         hit = (found[1], found[0]) if found else None
@@ -872,7 +876,6 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
         return None
     if hit is None:
         live, expired = artifact_runs(key)
-        dropped = change_plan.read_dropped(work)
         for rid in live:
             if str(rid) in dropped or run_state(rid) != "success":
                 continue

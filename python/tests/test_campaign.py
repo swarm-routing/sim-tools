@@ -787,6 +787,11 @@ def test_resend_guards():
             )
             os.remove(os.path.join(work, "reused.tsv"))
             fake.partial = ()
+            # An earlier collect cached it whole, before a re-run on GitHub under its id.
+            _title, inputs = cp.cell_inputs(
+                plan, cp.load_state(work), labels[0], cp.jobs(plan)[0][2]
+            )
+            cp.cache_put(inputs["key"], fake.results(inputs), f"run:{log[labels[0]]}")
             code, _o, _e = run(["dispatch", path, "--work", work])
             check(
                 code is None and len(fake.dispatched) == sent + 1
