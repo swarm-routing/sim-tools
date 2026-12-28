@@ -173,13 +173,14 @@ Cost (#95, cost.py): `collect` appends every cell's ##PERF## rows, with the
 nNodes and time of its ##CONFIG##, to a sample store,
 ~/.cache/ns3-campaign/perf.jsonl (NS3_CAMPAIGN_PERF overrides it; the newest
 NS3_CAMPAIGN_PERF_MAX lines, default 20000, are kept), and for each run it
-dispatched one overhead sample: the run's duration minus its ##PERF## wall
-times (image pull, setup, upload). A session that starts with an empty store
+dispatched one overhead sample, with its repository: the run's duration minus its
+##PERF## wall times (image pull, setup, upload). A session that starts with an empty store
 reads the shared one (#467), campaigns/perf-samples.jsonl on sim-tools' `main`
 (from GitHub, else the copy its cache keeps); of a sample in both, the local
 reading counts unless the shared one records more. `cost.py share` merges the local
 store into a checkout's file, which changes only through a PR. From those
-samples, never mixing two images in one fit, `plan` prints on stderr, only when a sample exists,
+samples, the campaign's own image and repository first when they have any (#580)
+and never two images in one fit, `plan` prints on stderr, only when a sample exists,
 per arm and in total: the cells, the reusable ones (free), the estimated
 runner-minutes and the elapsed time at `cap` (a job runs its arms and seeds
 one after another, plus the median overhead; elapsed is a longest-first
@@ -892,25 +893,30 @@ def perf_samples():
     return cost.both_stores(local, shared_samples())
 
 
-def cost_lines(plan, todo):
+def job_image(plan, state):
+    """The image the campaign's jobs run, or the tag it will be built under."""
+    return state.get("image") or f"{IMAGE}:{image_tag(plan)}-optimized"
+
+
+def cost_lines(plan, todo, image=None):
     """(estimate lines, total runner-minutes or None) of the jobs `todo`
-    [(label, args, reusable)], or (None, None) when no sample exists."""
+    [(label, args, reusable)] on `image`, or (None, None) when no sample exists."""
     samples = perf_samples()
     if not samples:
         return None, None
-    fitted = cost.fits(samples)
-    over, nover = cost.overhead(samples)
+    fitted = cost.fits(samples, image)
+    over, which = cost.overhead(samples, REPO)
     rows = []
     for label, args, reusable in todo:
         p = parameters(args)
         rows.append((label, p.get("nNodes"), p.get("time"), p["runs"], reusable, cost.config_of(p)))
     est = cost.estimate(rows, plan["arms"], fitted, over, plan["cap"], plan["program"])
-    lines = cost.report(est, plan["cap"], fitted, plan["program"], nover=nover)
+    lines = cost.report(est, plan["cap"], fitted, plan["program"], which=which)
     return lines, est["total"]["minutes"]
 
 
-def limit_rows(plan, todo):
-    """cost.step_limit's rows of the jobs `todo` [(label, args, ...)]."""
+def limit_rows(plan, todo, image=None):
+    """cost.step_limit's rows of the jobs `todo` [(label, args, ...)] on `image`."""
     rows = []
     for label, args, *_ in todo:
         p = parameters(args)
@@ -923,16 +929,17 @@ def limit_rows(plan, todo):
                 p.get("time"),
                 p["runs"],
                 cost.config_of(p),
+                image,
             )
         )
     return rows
 
 
-def limit_lines(plan, todo, a):
+def limit_lines(plan, todo, a, image=None):
     """(limit lines, flagged labels) of the jobs `todo` (#460)."""
     margin = cost.step_margin(getattr(a, "step_limit_margin", None), plan.get("step_limit_margin"))
     samples = perf_samples()
-    return cost.step_limit(limit_rows(plan, todo), samples, margin)
+    return cost.step_limit(limit_rows(plan, todo, image), samples, margin)
 
 
 def run_seconds(rid, repo=None):
@@ -960,7 +967,7 @@ def record_samples(program, texts, repo=None):
             new += cost.samples_of_text(text, "optimized", program, src)
             secs = run_seconds(rid, repo) if dispatched and src not in timed else None
             if secs is not None:
-                over = cost.overhead_sample(rid, secs, text)
+                over = cost.overhead_sample(rid, secs, text, repo or REPO)
                 if over:
                     new.append(over)
         n = cost.append_samples(path, new)
@@ -986,8 +993,9 @@ def cmd_plan(plan, a):
     global OFFLINE
     OFFLINE = OFFLINE or a.offline
     state = load_state(work_dir(plan, a))
-    image = state.get("image") or f"{IMAGE}:{image_tag(plan)}-optimized (not built)"
-    print(f"image\t{image}\tFROM ghcr.io/swarm-routing/ns3-dev:{plan['base']}")
+    image = job_image(plan, state)
+    built = "" if state.get("image") else " (not built)"
+    print(f"image\t{image}{built}\tFROM ghcr.io/swarm-routing/ns3-dev:{plan['base']}")
     for m in modules(plan):
         how = "install" if m["name"] in plan["install"] else "dependency"
         sub = f":{m['subdir']}" if m["subdir"] else ""
@@ -1013,8 +1021,8 @@ def cmd_plan(plan, a):
     )
     if state.get("image"):
         print(f"{n} cells, {reusable} reusable, {n - reusable} to run", file=sys.stderr)
-    lines, _total = cost_lines(plan, todo)  # only when a sample exists (#95)
-    for line in (lines or []) + limit_lines(plan, todo, a)[0]:
+    lines, _total = cost_lines(plan, todo, image)  # only when a sample exists (#95)
+    for line in (lines or []) + limit_lines(plan, todo, a, image)[0]:
         print(line, file=sys.stderr)
 
 
@@ -1295,13 +1303,14 @@ def cmd_dispatch(plan, a):
             for label, _cell, args in jobs(plan)
             if not (label in done or (a.reuse and label in reused))
         ]
-        cost.budget_guard(budget, *cost_lines(plan, todo), len(todo), a.yes_over_budget)
+        lines = cost_lines(plan, todo, state["image"])
+        cost.budget_guard(budget, *lines, len(todo), a.yes_over_budget)
     todo = [
         (label, args)
         for label, _cell, args in jobs(plan)
         if not (label in done or (a.reuse and label in reused))
     ]
-    lines, flagged = limit_lines(plan, todo, a)
+    lines, flagged = limit_lines(plan, todo, a, state["image"])
     if flagged:  # the step limit (#460), before any cell is sent
         if not a.yes_over_limit:
             sys.exit(

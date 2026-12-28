@@ -401,8 +401,27 @@ def _budget():
             _code, _out, err = plan_out(keyed, offline=True)
             expect("estimate\ttotal\t1 job(s)\t~210.0 runner-min" in err
                    and "budget\t150 runner-min\tOVER" in err, "budget-plan", err)  # fmt: skip
+            err_of_keyed = err
             _code, _out, err = plan_out(plain, offline=True)
             expect("estimate" not in err, "budget-plan-none", err)
+            # The arm's own image and the plan's own repository, once they have samples
+            # (#580): 20 seeds x 60 s and 5 min of overhead, not 200 and 10.
+            expect("of an image not recorded" in err_of_keyed
+                   and "run(s), none recorded for swarm-routing/AntHocNet" in err_of_keyed,
+                   "budget-other-image", err_of_keyed)  # fmt: skip
+            with open(store) as f:
+                store_before = f.read()
+            digest = cp.campaign_module().cost.image_digest(IMAGE)
+            cp.campaign_module().cost.append_samples(store, [
+                *({**s, "id": f"own-{s['id']}", "image": digest, "wall_s": 30.0} for s in perf),
+                {**over, "id": "own", "seconds": 300.0, "repo": "swarm-routing/AntHocNet"},
+            ])  # fmt: skip
+            _code, _out, err = plan_out(keyed, offline=True)
+            expect("estimate\tcontrol/grid\t~25.0 runner-min" in err and "of an" not in err
+                   and "(median of 1 run(s) of swarm-routing/AntHocNet)" in err,
+                   "budget-own-image", err)  # fmt: skip
+            with open(store, "w") as f:
+                f.write(store_before)
             # A cost only known as an upper bound says so.
             third = {"jobs": [dict(only["jobs"][0], inputs={"protocols": "olsr"})]}
             _code, _out, err = plan_out(plan_of(d, budget_minutes=1000, **third), offline=True)

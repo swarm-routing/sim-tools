@@ -1438,13 +1438,14 @@ def test_cost():
             check(
                 lines[0].startswith(
                     "estimate\tanthocnet\t3 cells, 0 reusable\t~1.3 runner-min\t"
-                    "~0.7 min elapsed at cap 12\t(fit: cpu_s/sim_s, n=40, k=1.00"
+                    "~0.7 min elapsed at cap 12\t(fit: cpu_s/sim_s, of another image, n=40, k=1.00"
                 )
                 and lines[1].startswith("estimate\taodv\t3 cells, 0 reusable\t~0.7 runner-min"),
                 f"plan: per-arm runner-minutes and elapsed ({lines})",
             )
             check(
-                lines[2] == "estimate\toverhead\t9.5 min per run (median of 3 run(s))"
+                lines[2]
+                == "estimate\toverhead\t9.5 min per run (median of 3 run(s) of swarm-routing/sim-tools)"
                 and lines[3]
                 == "estimate\ttotal\t3 cells, 0 reusable\t~30.5 runner-min\t~10.5 min elapsed at cap 12",
                 f"plan: overhead and total ({lines[2:]})",
@@ -1629,7 +1630,7 @@ def test_step_limit():
                 # scenario=x is not the cell's: priced from the arm's curve and
                 # said to be an extrapolation (#504)
                 lines[0]
-                == "limit\tgrid-rwp\t~1.0 min\tok\t(wall_s, extrapolated: no samples of its "
+                == "limit\tgrid-rwp\t~1.0 min\tok\t(wall_s, of an image not recorded, extrapolated: no samples of its "
                 "configuration, the arm's curve over all its samples)"
                 and lines[-1].startswith("limit\t0 of 3 job(s) over 238 min"),
                 f"plan: each job's wall time, ok under the margin ({lines})",

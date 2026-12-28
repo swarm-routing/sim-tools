@@ -548,6 +548,113 @@ def test_shared():
     )
 
 
+def test_own_first():
+    """#580: a job is priced from its own image, a campaign from its own runs."""
+    mine, other = ("ghcr.io/o/i:t@sha256:" + c * 64 for c in "12")
+
+    def rows(image, wall, count, **keys):
+        return [{**s, "image": cost.image_digest(image), "id": f"{image}{keys}", **keys}
+                for s in samples("a", wall, count=count)]  # fmt: skip
+
+    def wall(stored, image, config=None):
+        fitted = cost.fits(stored, image)
+        secs = cost.arm_wall(fitted, "routing-compare", "a", "optimized", 50, 300, config)[0]
+        return round(secs, 6), cost.priced_by(fitted, "routing-compare", "a", "optimized", config)
+
+    both = rows(mine, 2.0, 3) + rows(other, 8.0, 9)
+    check(wall(both, mine) == (2.0, "wall_s"), "own image: its samples, though fewer")
+    check(
+        wall(both, None) == (8.0, "wall_s"),
+        "no image known: the most sampled, as before",
+    )
+    new = "ghcr.io/o/i:t@sha256:" + "3" * 64
+    for image in (new, "ghcr.io/o/i:t-optimized"):
+        check(
+            wall(both, image) == (8.0, "wall_s, of another image"),
+            f"another image: {image}",
+        )
+    check(wall(rows(None, 5.0, 2), mine) == (5.0, "wall_s, of an image not recorded"),
+          "older samples without an image still count, and the line says so")  # fmt: skip
+    # The configuration first: the job's cell on another image, not a heavier one on its own.
+    cells = rows(mine, 90.0, 5, flows=50) + rows(other, 8.0, 2, flows=10)
+    check(wall(cells, mine, {"flows": 10}) == (8.0, "wall_s, of another image"),
+          "the job's configuration comes before its image")  # fmt: skip
+
+    # Its own image only as far as its samples reach: from 20 and 50 nodes alone, 100
+    # would be priced on a line, below what the other image measured there.
+    def sized(image, *points):
+        return [{**s, "image": cost.image_digest(image), "id": f"{image}{n}"}
+                for n, w in points for s in samples("a", w, n=n)]  # fmt: skip
+
+    grown = sized(mine, (20, 1.0), (50, 2.5)) + sized(other, (50, 9.0), (100, 36.0), (200, 144.0))
+    for n, secs, of in ((50, 2.5, "wall_s"), (100, 36.0, "wall_s, of another image")):
+        for config, basis in ((None, "fit"), ({"flows": 7}, "extrapolated")):
+            fitted, job = cost.fits(grown, mine), ("routing-compare", "a", "optimized")
+            w, b = cost.arm_wall(fitted, *job, n, 300, config)
+            says = cost.priced_by(fitted, "routing-compare", ["a"], "optimized", config, n)
+            check(close(w, secs, 1e-3) and b == basis and says == of, f"reach {n}: {w} {b} {says}")
+    alone = cost.arm_wall(cost.fits(grown[:6], mine), "routing-compare", "a", "optimized", 100, 300)
+    check(close(alone[0], 5.0, 1e-3), f"no other image: its own, beyond its reach ({alone})")
+
+    # Jobs of one plan on two images are priced apart, and every line says whose.
+    jobs = [(name, "routing-compare", ["a"], 50, 300, 60, None, image)
+            for name, image in (("j1", mine), ("j2", other), ("j3", new))]  # fmt: skip
+    lines = cost.job_estimates(jobs, both, 2)[0]
+    check(lines[:3] == ["estimate\tj1\t~2.0 runner-min\t(wall_s)",
+                        "estimate\tj2\t~8.0 runner-min\t(wall_s)",
+                        "estimate\tj3\t~8.0 runner-min\t(wall_s, of another image)"],
+          f"estimate per image ({lines})")  # fmt: skip
+    lines = cost.step_limit(jobs, both, 0.7)[0]
+    check([ln.split("\t")[2:] for ln in lines[:3]]
+          == [["~2.0 min", "ok", "(wall_s)"], ["~8.0 min", "ok", "(wall_s)"],
+              ["~8.0 min", "ok", "(wall_s, of another image)"]],
+          f"limit per image ({lines})")  # fmt: skip
+    est = cost.estimate([("j", 50, 300, 60, False)], ["a"], cost.fits(both, new), None, 1,
+                        "routing-compare")  # fmt: skip
+    lines = cost.report(est, 1, {}, "routing-compare")
+    check(
+        "(fit: wall_s, of another image, n=9," in lines[0],
+        f"report: whose image ({lines[0]})",
+    )
+
+    # The overhead: the campaign's own repository, else every run, older ones included.
+    def runs(repo, *seconds):
+        return [{"kind": "overhead", "id": f"{repo}{x}", "seconds": x, "repo": repo}
+                for x in seconds]  # fmt: skip
+
+    old = [{"kind": "overhead", "id": "old", "seconds": 90.0}]
+    stored = runs("o/one", 10.0, 20.0, 30.0) + runs("o/two", 600.0) + old
+    check(
+        cost.overhead(stored, "o/one") == (20.0, "median of 3 run(s) of o/one"),
+        "own runs",
+    )
+    check(
+        cost.overhead(stored, "O/Two") == (600.0, "median of 1 run(s) of O/Two"),
+        "own runs: 2",
+    )
+    check(cost.overhead(stored, "o/new") == (30.0, "median of 5 run(s), none recorded for o/new"),
+          f"no own runs: all, the older sample too ({cost.overhead(stored, 'o/new')})")  # fmt: skip
+    check(cost.overhead(old, "o/one")[0] == 90.0, "only older samples: they count")
+    check(
+        cost.overhead(stored) == (30.0, "median of 5 run(s)"),
+        "no repository asked: all",
+    )
+    check(cost.overhead([], "o/one") == (None, None), "no run")
+    total = cost.job_estimates(jobs[:1], both + stored, 2, repo="o/two")[1]
+    check(
+        close(total, 12.0, 1e-9),
+        f"a job: its own image's 2 min and its own 10 ({total})",
+    )
+    check(
+        cost.overhead_sample(7, 600, CELL, "o/one")["repo"] == "o/one",
+        "a sample names its repo",
+    )
+    check(
+        not cost.usable({**old[0], "repo": 3}),
+        "a repository that is no name is not usable",
+    )
+
+
 def test_bases():
     """An arm priced from both kinds of fit names both, whatever the job order."""
     base = {"kind": "perf", "arm": "x", "program": "p", "profile": "optimized", "nNodes": 50,
@@ -685,6 +792,7 @@ def test_refresh():
 
 
 if __name__ == "__main__":
+    test_own_first()
     test_bases()
     test_guard()
     test_appends()
