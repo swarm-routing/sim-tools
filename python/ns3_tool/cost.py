@@ -13,11 +13,30 @@ its wall seconds. An overhead sample is what one cell run cost beyond its
 and a `perf-seed.jsonl` beside this file, when present, is read with the
 store (the seed table).
 
-The fit, per (program, arm, profile): wall_s ~ a + b * (nNodes^k * time).
+The shared store (#467): campaigns/perf-samples.jsonl of swarm-routing/sim-tools,
+so a session with an empty ~/.cache still has samples. `ns3-campaign` reads it
+from `main` through the GitHub API (--dispatcher rest included), keeps the copy
+in its cache for when GitHub does not answer, and adds it to the local store.
+It changes only through a pull request: `share FILE` merges the local store
+into a checkout's file and `collect` names that command. The file is bounded
+(thin): the newest SHARED_PER_POINT samples of each image, program, arm,
+configuration, nNodes and time, and SHARED_MAX lines in all, below the 1 MB the
+API serves. Every sample in it names the image digest it ran on (from
+##PROV##); one without a digest is not shared.
+
+The fit, per (program, arm, profile): the CPU seconds of one simulated second,
+cpu_s/time ~ a + b * nNodes^k (#514), times the simulated time asked for. It
+prices a run's wall time on a campaign runner, where the harness has a core of
+its own (over the committed cells wall_s is cpu_s); wall_s on a shared machine
+also counts the waiting. Where no sample of the image has cpu_s, the older
+curve is kept: wall_s ~ a + b * (nNodes^k * time). `fit` and the `estimate`
+and `limit` lines name the basis, cpu_s/sim_s or wall_s. Either is fitted over
+the samples of one image, never of several: the image with most samples (the
+newest on a tie), chosen again for each configuration below (#467).
 k is a least-squares grid search over 0.50..3.00 when the samples have two
 node counts or more, else 1. a and b are ordinary least squares; one distinct
 x, a < 0 or b <= 0 gives a fit through the origin (a = 0, b = sum wall /
-sum x). The error reported is n and the RMSE in seconds. An arm without
+sum x). The error reported is n and the RMSE, in the basis' unit. An arm without
 samples is unknown: it gets the slowest fitted arm's prediction as a stated
 upper bound, and with no fitted arm at all there is no number.
 
@@ -33,6 +52,7 @@ is an extrapolation. `fit` prints the per-arm curves.
 
     python3 cost.py fit [PATH...]       # every fit and its error (default: the store)
     python3 cost.py seed DIR [--append] # samples of a benchmarks checkout or a cells dir
+    python3 cost.py share FILE [PATH...] # merge the store (or PATHs) into the shared file
 
 A PATH is a JSON-line sample file, a cell's results (.txt) or a directory of
 them (every .txt under it). `seed` reads a swarm-routing/benchmarks checkout
@@ -41,6 +61,9 @@ has no runs/, every .txt under it: a protocol repository's results/cells/,
 whose cells have no manifest (the harness program comes from each block's
 ##ARGS##). It prints the samples as JSON lines, or with --append adds them to
 the store (deduplicated and bounded as `collect` does), so `plan` uses them.
+A stored row it reads again is replaced when the new one names more: a store
+seeded by an older version (before #508: no propagation, pause, ...; before
+#467: no image) gains the keys by seeding again, and needs no fresh start.
 Before #460 a protocol repository's cells reached no fit: the ##PERF## rows
 of bee-anchor-2 (swarm-routing/BeeAdHoc) parse, but `fit` read only JSON
 lines and `seed` only a benchmarks checkout.
@@ -73,6 +96,11 @@ import re
 import statistics
 import sys
 
+try:
+    import fcntl
+except ImportError:  # not a POSIX system: the store is not locked
+    fcntl = None
+
 try:  # as the ns3_tool package, or as a script beside its siblings
     from . import bench_parse
 except ImportError:
@@ -80,6 +108,10 @@ except ImportError:
 
 SEED_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf-seed.jsonl")
 STORE_MAX = int(os.environ.get("NS3_CAMPAIGN_PERF_MAX", "20000"))  # lines kept, newest
+SHARED_FILE = "campaigns/perf-samples.jsonl"  # in swarm-routing/sim-tools (#467)
+SHARED_PER_POINT = 5  # samples kept per image, arm, configuration, nNodes and time
+SHARED_MAX = 2000  # lines
+SHARED_BYTES = 990_000  # and bytes: the contents API serves no file above 1 MB
 STEP_LIMIT_MIN = 340  # reusable-benchmark-cell.yml's run step, timeout-minutes (#460)
 STEP_MARGIN = 0.70  # flag a job above this share of the step limit
 K_GRID = [round(0.5 + 0.05 * i, 2) for i in range(51)]  # 0.50 .. 3.00
@@ -113,6 +145,11 @@ def store_path(cache):
 # --- samples ------------------------------------------------------------------
 
 
+def shared_copy(cache):
+    """Where ns3-campaign keeps the shared file it last read (#467)."""
+    return os.path.join(cache, "perf-shared.jsonl")
+
+
 def _num(v):
     for conv in (int, float):
         try:
@@ -122,12 +159,18 @@ def _num(v):
     return None
 
 
+def image_digest(ref):
+    """The sha256:... of an image reference, None without one."""
+    m = re.search(r"@(sha256:[0-9a-f]{64})$", ref or "")
+    return m[1] if m else None
+
+
 def samples_of_text(text, profile="optimized", program=None, source=None):
     """The per-arm ##PERF## rows of a cell's text as sample dicts.
 
     Each row takes nNodes, time, flows and cbrBps from the last ##CONFIG##
-    key=value line before it, and its id from the ##PROV## line closing its
-    block (key=, else run_id=, else `source`). Rows without a seed, an arm
+    key=value line before it, and its id and image digest from the ##PROV##
+    line closing its block (id: key=, else run_id=, else `source`). Rows without a seed, an arm
     or a wall time (AntHocNet's per-process 'all' form) are skipped."""
     out, block, config, prog = [], [], {}, program
     for line in text.splitlines() + ["##PROV## (end)"]:
@@ -143,6 +186,7 @@ def samples_of_text(text, profile="optimized", program=None, source=None):
             sid = prov.get("key") or (f"run:{prov['run_id']}" if "run_id" in prov else source)
             for row in block:
                 row["id"] = sid
+                row["image"] = image_digest(prov.get("image"))
                 row["program"] = row["program"] or prog
                 out.append(row)
             block = []
@@ -174,12 +218,21 @@ def samples_of_text(text, profile="optimized", program=None, source=None):
 
 
 def overhead_sample(run_id, seconds, text):
-    """One run's overhead: its duration minus its ##PERF## wall times (None if < 0)."""
-    walls = sum(r["wall_s"] or 0 for r in bench_parse.parse_perf(text) if r["arm"] != "all")
-    over = seconds - walls
+    """One run's overhead: its duration minus its ##PERF## wall times. None if
+    < 0, or without a wall time for every arm: the simulation would count too."""
+    walls = [r["wall_s"] for r in bench_parse.parse_perf(text) if r["arm"] != "all"]
+    if not walls or None in walls:
+        return None
+    over = seconds - sum(walls)
     if over < 0:
         return None
-    return {"kind": "overhead", "id": f"run:{run_id}", "seconds": round(over, 3)}
+    image = re.search(r"^##PROV## .*\bimage=(\S+)", text, re.M)
+    return {
+        "kind": "overhead",
+        "id": f"run:{run_id}",
+        "seconds": round(over, 3),
+        "image": image_digest(image[1]) if image else None,
+    }
 
 
 # --- per-arm cost under the verdicts (ns3-tools#91) ---------------------------
@@ -236,49 +289,126 @@ def _sample_id(s):
 
 
 def read_samples(*paths):
-    """Every sample of the JSON-line files that exist, in order (bad lines skipped)."""
+    """Every usable sample of the JSON-line files that exist, in order (bad lines skipped)."""
     out = []
     for path in paths:
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except OSError:
             continue
         for line in lines:
             try:
                 s = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
-            if isinstance(s, dict):
+            if usable(s):
                 out.append(s)
     return out
 
 
+def usable(s):
+    """Whether an estimate can read `s`: its numbers are finite, none negative, and its
+    names strings (or absent), a perf sample names its arm and an overhead
+    sample has its seconds."""
+    if not isinstance(s, dict):
+        return False
+
+    def number(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e15
+
+    if not all(isinstance(s.get(k), (str, type(None))) for k in ("program", "profile", "image")):
+        return False
+
+    if s.get("kind") == "overhead":
+        return number(s.get("seconds"))
+    keys = ("nNodes", "time", "wall_s", "cpu_s")
+    return isinstance(s.get("arm"), str) and all(s.get(k) is None or number(s[k]) for k in keys)
+
+
 def append_samples(path, new, limit=None):
-    """Add the samples not yet stored (same kind, id, scenario, arm, seed), then
-    keep the newest `limit` lines (STORE_MAX). Returns how many were added."""
-    limit = STORE_MAX if limit is None else limit
-    old = read_samples(path)
-    seen = {_sample_id(s) for s in old}
-    added = []
-    for s in new:
-        sid = _sample_id(s)
-        if s.get("id") is not None and sid not in seen:
-            seen.add(sid)
-            added.append(s)
-    if not added and len(old) <= limit:
-        return 0
-    kept = (old + added)[-limit:] if limit > 0 else []
+    """Add the samples not yet stored (same kind, id, scenario, arm, seed), replace
+    a stored one by a fuller reading of it (merge), then keep the newest `limit`
+    lines (STORE_MAX). Returns how many were added."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path + ".lock", "w") as lock:  # two collects at once lose no sample
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released when it closes
+        return _append(path, new, STORE_MAX if limit is None else limit)
+
+
+def _append(path, new, limit):
+    old = read_samples(path)
+    kept = merge(old, [s for s in new if s.get("id") is not None])
+    added = len(kept) - len(merge(old))
+    if kept == old and len(old) <= limit:
+        return 0
+    kept = kept[-limit:] if limit > 0 else []
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         for s in kept:
             f.write(json.dumps(s, sort_keys=True) + "\n")
     os.replace(tmp, path)
-    return len(added)
+    return added
+
+
+def merge(*groups):
+    """The samples of every group, one of each (_sample_id): the first, or a
+    later one that names every key the first does and more (#514), in its place."""
+    out = {}
+    for group in groups:
+        for s in group:
+            sid = _sample_id(s) if s.get("id") is not None else id(s)
+            if sid not in out or _keys(out[sid]) < _keys(s):
+                out[sid] = s
+    return list(out.values())
+
+
+def _keys(s):
+    return {k for k, v in s.items() if v is not None}
+
+
+def thin(samples):
+    """`samples` that name an image, bounded: the newest (last) SHARED_PER_POINT
+    of each point of a curve, then the newest SHARED_MAX lines in SHARED_BYTES."""
+
+    def same(v):  # as _same compares: 30 is 30.0
+        n = _float(v)
+        return str(v) if n is None else n
+
+    kept, count, size = [], {}, 0
+    for s in reversed(samples):
+        if not re.fullmatch("sha256:[0-9a-f]{64}", s.get("image") or ""):
+            continue
+        keys = ("kind", "image", "program", "arm", "profile", "nNodes", "time", *COST_KEYS)
+        point = tuple(same(s.get(k)) for k in keys)
+        count[point] = count.get(point, 0) + 1
+        if count[point] <= SHARED_PER_POINT:
+            size += len(_shared_line(s))
+            if len(kept) == SHARED_MAX or size > SHARED_BYTES:
+                break
+            kept.append(s)
+    return kept[::-1]
+
+
+def _shared_line(s):
+    return json.dumps(s, sort_keys=True, separators=(",", ":")) + "\n"  # ASCII: a byte each
+
+
+def share(path, new):
+    """Merge `new` into the shared file at `path`; (samples now, how many new)."""
+    old = read_samples(path)
+    kept = thin(merge(old, new))
+    known = {_sample_id(s) for s in old}
+    with open(path, "w") as f:
+        for s in kept:
+            f.write(_shared_line(s))
+    return len(kept), sum(_sample_id(s) not in known for s in kept)
 
 
 # --- the fit ------------------------------------------------------------------
+
+RATE, WALL = "cpu_s/sim_s", "wall_s"  # what a fit is of (#514)
 
 
 def _ols(xs, ys):
@@ -319,6 +449,9 @@ def fit(points):
 
 
 def predict(f, nodes, time):
+    """Seconds of one run of `time` simulated seconds on `nodes` nodes."""
+    if f.get("of") == RATE:
+        return time * predict({**f, "of": None}, nodes, 1)
     return max(0.0, f["a"] + f["b"] * nodes ** f["k"] * time)
 
 
@@ -333,18 +466,31 @@ class Fits(dict):
         self.by_config = {}
 
 
+def image_fit(samples):
+    """fit() over the samples of one image, the one with most usable samples
+    (the newest, last recorded, on a tie), with its digest as `image` (#467) and
+    `of`: RATE over its samples with cpu_s, WALL when it has none (#514)."""
+    by = {}
+    for s in samples:
+        if (s.get("nNodes") or 0) > 0 and (s.get("time") or 0) > 0 and s.get("wall_s") is not None:
+            mine = by.pop(s.get("image"), [])  # re-inserted: the last key is the newest
+            by[s.get("image")] = [*mine, s]
+    if not by:
+        return None
+    image = max(reversed(by), key=lambda i: len(by[i]))
+    # A CPU time of 0 is no reading: fitted, it would price a job at nothing.
+    rates = [(s["nNodes"], 1, s["cpu_s"] / s["time"]) for s in by[image] if s.get("cpu_s")]
+    f = fit(rates or [(s["nNodes"], s["time"], s["wall_s"]) for s in by[image]])
+    return f and {**f, "image": image, "of": RATE if rates else WALL}
+
+
 def fits(samples):
     """{(program, arm, profile): fit} of the perf samples (a Fits)."""
     perf = [s for s in samples if s.get("kind", "perf") == "perf"]
     groups = {}
     for s in perf:
-        key = (s.get("program"), s.get("arm"), s.get("profile"))
-        groups.setdefault(key, []).append((s.get("nNodes"), s.get("time"), s.get("wall_s")))
-    out = {}
-    for key, pts in groups.items():
-        f = fit(pts)
-        if f:
-            out[key] = f
+        groups.setdefault((s.get("program"), s.get("arm"), s.get("profile")), []).append(s)
+    out = {key: f for key, group in groups.items() if (f := image_fit(group))}
     return Fits(out, perf)
 
 
@@ -391,13 +537,13 @@ def config_fit(fitted, program, arm, profile, config):
         return None
     ck = (program, arm, profile, tuple(sorted((k, str(v)) for k, v in config.items())))
     if ck not in fitted.by_config:
-        pts = [
-            (s.get("nNodes"), s.get("time"), s.get("wall_s"))
+        mine = [
+            s
             for s in samples
             if (s.get("program"), s.get("arm"), s.get("profile")) == (program, arm, profile)
             and all(s.get(k) is not None and _same(s.get(k), v) for k, v in config.items())
         ]
-        fitted.by_config[ck] = fit(pts)
+        fitted.by_config[ck] = image_fit(mine)
     return fitted.by_config[ck]
 
 
@@ -413,6 +559,12 @@ def arm_fit(fitted, program, arm, profile, config=None):
     if f:
         return f, ("extrapolated" if config else "fit")
     return None, None
+
+
+def priced_by(fitted, program, arms, profile, config=None):
+    """What the arms' fits are of: 'cpu_s/sim_s', 'wall_s' or both (#514)."""
+    of = [arm_fit(fitted, program, arm, profile, config)[0] for arm in arms]
+    return ", ".join(sorted({f.get("of", WALL) for f in of if f}))
 
 
 def overhead(samples):
@@ -469,7 +621,7 @@ def estimate(jobs, arms, fitted, over, cap, program, profile="optimized"):
     run = [j for j in jobs if not j[4]]
     for arm in arms:
         row = {"cells": len(jobs), "reusable": len(jobs) - len(run), "basis": "fit"}
-        row["extrapolated"], row["fit"] = 0, None
+        row["extrapolated"], row["fit"], row["of"] = 0, None, []
         secs = []
         for label, nodes, time, n, *rest in run:
             config = rest[1] if len(rest) > 1 else None
@@ -481,8 +633,10 @@ def estimate(jobs, arms, fitted, over, cap, program, profile="optimized"):
                 row["extrapolated"] += 1
             elif basis != "fit":
                 row["basis"] = basis
-            if row["fit"] is None and basis in ("fit", "extrapolated"):
-                row["fit"] = arm_fit(fitted, program, arm, profile, config)[0]
+            if basis in ("fit", "extrapolated"):
+                f = arm_fit(fitted, program, arm, profile, config)[0]
+                row["fit"] = row["fit"] or f
+                row["of"] = sorted({*row["of"], f.get("of", WALL)})
             secs.append(w * n)
         if row["basis"] is None:
             row.update(minutes=None, elapsed=None)
@@ -520,8 +674,12 @@ def report(est, cap, fitted, program, profile="optimized", nover=0):
     lines = []
     for arm, r in est["arms"].items():
         if r["basis"] == "fit":
-            f = r.get("fit") or fitted[(program, arm, profile)]
-            why = f"fit: n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2f} s"
+            f = r.get("fit") or fitted.get((program, arm, profile))
+        if r["basis"] == "fit" and not f:
+            why = "nothing to run"
+        elif r["basis"] == "fit":
+            of = ", ".join(r.get("of") or [f.get("of", WALL)])
+            why = f"fit: {of}, n={f['n']}, k={f['k']:.2f}, rmse {f['rmse']:.2g}"
             if r.get("extrapolated"):  # #504
                 why += (
                     f"; extrapolated for {r['extrapolated']} of {r['cells'] - r['reusable']} "
@@ -582,7 +740,7 @@ def budget_of(a, plan):
 
 def over_budget(total, budget):
     """Why an estimate of `total` runner-minutes (None: unknown) breaks `budget`, or None."""
-    if total is None:
+    if total is None or not math.isfinite(total):
         return f"no estimate (unknown cost) against the budget of {budget}"
     if total > budget:
         return f"estimated {total:.1f} runner-minutes, over the budget of {budget}"
@@ -631,9 +789,10 @@ def job_estimates(rows, samples, cap, profile="optimized"):
         b = basis not in ("fit", "extrapolated")
         bound = bound or b
         secs.append(per * seeds + (over or 0))
-        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if b else ""
+        of = priced_by(fitted, program, arms, profile, rest[0] if rest else None)
+        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if b else f"\t({of})"
         if basis == "extrapolated":
-            why = "\t(extrapolated: no samples of its configuration)"
+            why = f"\t({of}, extrapolated: no samples of its configuration)"
         lines.append(f"estimate\t{label}\t{_mins(secs[-1] / 60, b)} runner-min{why}")
     lines.append(_overhead_line(over, nover))
     total = None if unknown else sum(secs) / 60
@@ -700,9 +859,10 @@ def step_limit(rows, samples, margin, limit=STEP_LIMIT_MIN, profile="optimized")
         bound = basis not in ("fit", "extrapolated")
         minutes = per * seeds / 60
         est = f"{'<=' if bound else '~'}{minutes:.1f} min"
-        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if bound else ""
+        of = priced_by(fitted, program, arms, profile, config)
+        why = f"\t(upper bound from the slowest known arm, {basis[6:]})" if bound else f"\t({of})"
         if basis == "extrapolated":  # #504
-            why = "\t(extrapolated: no samples of its configuration, the arm's curve over all its samples)"
+            why = f"\t({of}, extrapolated: no samples of its configuration, the arm's curve over all its samples)"
         if minutes <= cap:
             lines.append(f"limit\t{label}\t{est}\tok{why}")
             continue
@@ -796,6 +956,9 @@ def main(argv=None):
     )
     s.add_argument("benchmarks", help="a benchmarks checkout, or a protocol's results/cells/")
     s.add_argument("--append", action="store_true", help="add them to the store instead")
+    s = sub.add_parser("share", help="merge samples into the shared file, to commit in a PR")
+    s.add_argument("file", help=f"a sim-tools checkout's {SHARED_FILE}")
+    s.add_argument("paths", nargs="*", help="sample files or cells (default: the local store)")
     a = p.parse_args(argv)
     cache = os.environ.get("NS3_CAMPAIGN_CACHE") or os.path.join(
         os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ns3-campaign"
@@ -813,11 +976,24 @@ def main(argv=None):
         for s in new:
             print(json.dumps(s, sort_keys=True))
         return
-    samples = path_samples(*(a.files or [store_path(cache), SEED_TABLE]))
+    if a.cmd == "share":
+        new = path_samples(*(a.paths or [store_path(cache)]))
+        total, added = share(a.file, new)
+        bare = sum(not s.get("image") for s in new)
+        print(
+            f"{len(new)} sample(s) read, {added} added, {total} in {a.file}"
+            + (f"; {bare} without an image digest not shared" if bare else ""),
+            file=sys.stderr,
+        )
+        return
+    if a.files:
+        samples = path_samples(*a.files)
+    else:
+        samples = merge(read_samples(SEED_TABLE, shared_copy(cache), store_path(cache)))
     for (program, arm, profile), f in sorted(fits(samples).items(), key=str):
         print(
-            f"{program}\t{arm}\t{profile}\tn={f['n']}\ta={f['a']:.4g}\tb={f['b']:.4g}\t"
-            f"k={f['k']:.2f}\trmse={f['rmse']:.3g} s"
+            f"{program}\t{arm}\t{profile}\t{f['of']}\tn={f['n']}\ta={f['a']:.4g}\tb={f['b']:.4g}\t"
+            f"k={f['k']:.2f}\trmse={f['rmse']:.3g}\timage={f['image'] or '-'}"
         )
     over, n = overhead(samples)
     print(f"overhead\t{'-' if over is None else f'{over:.1f} s'}\t(median of {n} run(s))")

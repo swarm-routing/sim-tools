@@ -44,7 +44,7 @@ mkdir -p byo && cd byo
 mkdir -p contrib out
 curl -fsSLO https://github.com/swarm-routing/sim-tools/releases/download/v1.1.4/routing-bench-1.1.4.tar.gz
 curl -fsSLO https://github.com/swarm-routing/sim-tools/releases/download/v1.1.4/SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
+grep ' routing-bench-1.1.4.tar.gz$' SHA256SUMS | sha256sum -c -
 tar -xzf routing-bench-1.1.4.tar.gz -C contrib
 python3 -m venv venv && . venv/bin/activate
 pip install swarm-sim-tools==1.1.4

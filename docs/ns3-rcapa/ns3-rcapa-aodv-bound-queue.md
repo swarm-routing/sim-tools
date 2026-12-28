@@ -25,10 +25,11 @@ derived from ns-3's AODV.
 
 ## Reproduction
 
-[`aodv-bound-queue.cc`](aodv-bound-queue.cc), stock ns-3 models only: S has two
-interfaces, and D is two hops behind the second. While S has no route, a socket
-bound to the first interface sends one packet to D, then an ordinary socket
-sends four.
+[`aodv-bound-queue.cc`](aodv-bound-queue.cc) (as run:
+[at `85a865c`](https://github.com/swarm-routing/sim-tools/blob/85a865c60c2f044a265f83fc56f4ddd7db9b0c63/docs/ns3-rcapa/aodv-bound-queue.cc)),
+stock ns-3 models only: S has two interfaces, and D is two hops behind the
+second. While S has no route, a socket bound to the first interface sends one
+packet to D, then an ordinary socket sends four.
 
 ```bash
 cp docs/ns3-rcapa/aodv-bound-queue.cc <ns-3>/scratch/
@@ -87,6 +88,36 @@ sequenceDiagram
     R->>S: RREP
     Note over S: SendPacketFromQueue takes packet 1,<br/>the device does not match: dropped, return
     Note over S: packets 2 to 5 stay in the queue
+```
+
+### ns-3 types involved
+
+```mermaid
+classDiagram
+    class aodv_RoutingProtocol {
+      RouteOutput()
+      SendPacketFromQueue(dst, route)
+    }
+    class aodv_RequestQueue {
+      Dequeue(dst, entry)
+    }
+    class aodv_QueueEntry {
+      GetPacket()
+    }
+    class DeferredRouteOutputTag {
+      GetInterface()
+    }
+    class Ipv4Route {
+      GetOutputDevice()
+    }
+    class Ipv4 {
+      GetInterfaceForDevice(device)
+    }
+    aodv_RoutingProtocol --> aodv_RequestQueue : takes the next packet by destination only
+    aodv_RequestQueue *-- aodv_QueueEntry
+    aodv_QueueEntry ..> DeferredRouteOutputTag : its packet carries the bound interface
+    aodv_RoutingProtocol ..> Ipv4Route : the route just found
+    aodv_RoutingProtocol --> Ipv4 : the route's interface, compared with the tag's
 ```
 
 ## Source excerpts

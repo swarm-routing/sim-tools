@@ -16,6 +16,7 @@ Run: python3 test_campaign.py     (no pytest dependency; exits non-zero on the
                                    first failure)
 """
 
+import base64
 import contextlib
 import copy
 import datetime
@@ -53,6 +54,7 @@ def _load(name):
 
 cp = _load("campaign")
 cp.POLL = 0
+cp.SHARED = []  # never the committed shared store; test_shared_store covers it
 cp.CACHE = tempfile.mkdtemp(prefix="ns3-campaign-cache-")  # never the user's ~/.cache
 REAL_IMAGE_GONE = cp.image_gone
 cp.image_gone = lambda image: False  # no registry here; test_image_gone covers it
@@ -1436,7 +1438,7 @@ def test_cost():
             check(
                 lines[0].startswith(
                     "estimate\tanthocnet\t3 cells, 0 reusable\t~1.3 runner-min\t"
-                    "~0.7 min elapsed at cap 12\t(fit: n=40, k=1.00"
+                    "~0.7 min elapsed at cap 12\t(fit: cpu_s/sim_s, n=40, k=1.00"
                 )
                 and lines[1].startswith("estimate\taodv\t3 cells, 0 reusable\t~0.7 runner-min"),
                 f"plan: per-arm runner-minutes and elapsed ({lines})",
@@ -1518,6 +1520,81 @@ def test_cost():
             os.environ["NS3_CAMPAIGN_PERF"] = old_env
 
 
+def test_shared_store():
+    """#467: an empty ~/.cache, and plan's limit line from the shared store."""
+    old, old_env = os.getcwd(), os.environ.pop("NS3_CAMPAIGN_PERF", None)
+    old_cache, old_gh = cp.CACHE, cp.gh
+    os.chdir(os.path.join(HERE, "..", ".."))
+    plan_path = "campaigns/anthocnet-aodv-smoke.toml"
+    args = cp.parameters(cp.load_plan(plan_path)["cells"]["grid-rwp"]["args"])
+    rows = [
+        {"kind": "perf", "id": f"{arm}{seed}", "arm": arm, "program": "routing-compare",
+         "profile": "optimized", "image": BASE, "nNodes": args["nNodes"], "time": args["time"],
+         "seed": seed, "wall_s": 3.0}
+        for arm in ("anthocnet", "aodv") for seed in range(3)
+    ]  # fmt: skip
+    body = "".join(json.dumps(r) + "\n" for r in rows).encode()
+    asked = []
+
+    def served(*a, **_kw):
+        asked.append(a)
+        return base64.encodebytes(body).decode()
+
+    def refused(*_a, **_kw):
+        raise RuntimeError("HTTP 404")
+
+    def limits(gh, d):
+        cp.gh, cp.SHARED, cp.CACHE = gh, None, os.path.join(d, "cache")
+        err = run(["plan", plan_path, "--work", os.path.join(d, "none")])[2]
+        return err, [ln for ln in err.splitlines() if ln.startswith("limit\tgrid-rwp")]
+
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            err, lines = limits(refused, d)
+            check(not lines and "using the local store only: HTTP 404" in err,
+                  f"shared store: unreachable and no copy, said and not fatal ({err})")  # fmt: skip
+            err, lines = limits(served, d)
+            check(lines and "~2.0 min\tok" in lines[0] and "not read" not in err,
+                  f"shared store: an empty cache has a limit line ({err})")  # fmt: skip
+            check(asked == [("repos/swarm-routing/sim-tools/contents/campaigns/perf-samples.jsonl",
+                             "--jq", ".content")], f"shared store: read once ({asked})")  # fmt: skip
+            err, again = limits(refused, d)
+            check(again == lines and "using its last copy" in err,
+                  f"shared store: GitHub gone, the cached copy ({err})")  # fmt: skip
+            for bad in (
+                "",
+                base64.b64encode(body[:-9]).decode(),
+                base64.b64encode(b"[1]\n").decode(),
+            ):
+                err, again = limits(lambda *_a, _b=bad, **_kw: _b, d)
+                check(again == lines and "using its last copy" in err,
+                      f"shared store: an unusable answer keeps the cached copy ({bad[:9]!r}: {err})")  # fmt: skip
+            cp.gh = served  # one shared row re-measured here, one fuller there, one only here
+            cp.SHARED = [{**rows[0], "wall_s": 3.0}, {**rows[1], "cpu_s": 3.0}]
+            mine = [{**rows[2], "wall_s": 5.0}, {**rows[0], "wall_s": 9.0}, rows[1]]
+            store = os.path.join(d, "own.jsonl")
+            os.environ["NS3_CAMPAIGN_PERF"] = store
+            cp.cost.append_samples(store, mine)
+            got = cp.perf_samples()[-3:]
+            check([(s["id"], s["wall_s"], s.get("cpu_s")) for s in got]
+                  == [("anthocnet2", 5.0, None), ("anthocnet0", 9.0, None), ("anthocnet1", 3.0, 3.0)],
+                  f"shared store: the local reading wins unless the shared one says more ({got})")  # fmt: skip
+            del os.environ["NS3_CAMPAIGN_PERF"]
+            cp.gh = lambda *_a, **_kw: open(os.path.join(d, "no", "gh"))  # gh not installed
+            check(cp.run_seconds(7) is None, "a run's duration without gh is unknown, not an error")
+            cp.OFFLINE = True
+            check(limits(served, d)[1] == lines and len(asked) == 1, "shared store: --offline")
+            cp.OFFLINE, cp.SHARED, cp.gh = False, None, served
+            err = run(["plan", plan_path, "--offline", "--work", os.path.join(d, "none")])[2]
+            check(cp.OFFLINE and len(asked) == 1 and lines[0] in err,
+                  f"plan --offline: a TOML plan asks GitHub nothing ({asked}, {err})")  # fmt: skip
+    finally:
+        cp.gh, cp.SHARED, cp.CACHE, cp.OFFLINE = old_gh, [], old_cache, False
+        os.chdir(old)
+        if old_env is not None:
+            os.environ["NS3_CAMPAIGN_PERF"] = old_env
+
+
 def test_step_limit():
     """#460: plan's limit lines, the margin (flag, plan key), dispatch's refusal."""
     root = os.path.join(HERE, "..", "..")
@@ -1550,7 +1627,7 @@ def test_step_limit():
                 # scenario=x is not the cell's: priced from the arm's curve and
                 # said to be an extrapolation (#504)
                 lines[0]
-                == "limit\tgrid-rwp\t~1.0 min\tok\t(extrapolated: no samples of its "
+                == "limit\tgrid-rwp\t~1.0 min\tok\t(wall_s, extrapolated: no samples of its "
                 "configuration, the arm's curve over all its samples)"
                 and lines[-1].startswith("limit\t0 of 3 job(s) over 238 min"),
                 f"plan: each job's wall time, ok under the margin ({lines})",
@@ -1651,5 +1728,6 @@ if __name__ == "__main__":
         test_reuse()
         test_image_gone()
         test_cost()
-        test_step_limit()
+        test_shared_store()
+    test_step_limit()
     print("test_campaign: all ok")
