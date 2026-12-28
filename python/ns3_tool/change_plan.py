@@ -17,7 +17,7 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
     ns3-campaign recover  PLAN [--arm A]            # state.json + runs.tsv rebuilt from GitHub (#497)
     ns3-campaign status   PLAN [--arm A] [--brief]
     ns3-campaign collect  PLAN --out DIR [--from DIR] [--arm A] [--redispatch]
-    ns3-campaign verdicts PLAN --dir DIR [--arm A]
+    ns3-campaign verdicts PLAN --dir DIR [--arm A] [--control B]
 
 Every GitHub command takes `--repo owner/name` (default: the plan's `repo`)
 and `--workflow FILE` (default: the plan's `workflow`, else
@@ -208,7 +208,11 @@ control arm and `<cell>-<generation>-<arm>.txt` for the others; `verdicts`
 runs bench_parse.py --ab --proto P on every arm's file against the control
 file of the same cell, for every protocol P the cell's command line names, and
 prints one line per (arm, cell, protocol): byte for byte AntHocNet's output on
-the same files.
+the same files. `--control B` pairs every other arm, the plan's own control
+included, against arm B instead (#371: a switch read on top of another one), and
+prints `# control B (the plan's is A)` first; the files keep their names, so
+never copy a plan with another `control` for this. An arm the plan does not
+define is refused.
 
 An anchor pairs two protocols within one cell, not two commits (#152): ARA's
 runs `--protocols=ara,aodv` in one invocation per seed, and its rule reads ARA
@@ -2130,11 +2134,16 @@ def cmd_collect(plan, a):
 
 def cmd_verdicts(plan, a):
     parser = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bench_parse.py")
+    control = getattr(a, "control", None) or plan["control"]
+    if control not in plan["arms"]:
+        sys.exit(f"--control {control}: the plan's arms are {', '.join(plan['arms'])}")
+    if control == a.arm:
+        sys.exit(f"--arm {a.arm} is the control: no pair to read")
     pairs = sorted(
         {
             (cell, arm)
             for _l, cell, arm, *_ in jobs(plan)
-            if arm != plan["control"] and (not a.arm or arm == a.arm)
+            if arm != control and (not a.arm or arm == a.arm)
         },
         key=lambda p: (p[1], list(plan["cells"]).index(p[0])),
     )
@@ -2144,8 +2153,10 @@ def cmd_verdicts(plan, a):
         got = roll(plan, load_state(work), "recorded", work)
         for tag in tags:
             print(f"# image {tag} = {got.get(tag, f'? (no digest in {work}/state.json)')}")
+    if control != plan["control"]:
+        print(f"# control {control} (the plan's is {plan['control']})")
     for cell, arm in pairs:
-        base = os.path.join(a.dir, out_name(plan, cell, plan["control"]))
+        base = os.path.join(a.dir, out_name(plan, cell, control))
         test = os.path.join(a.dir, out_name(plan, cell, arm))
         if not (os.path.exists(base) and os.path.exists(test)):
             print(
@@ -2302,6 +2313,11 @@ def main(argv=None):
             )
         if name == "verdicts":
             s.add_argument("--dir", required=True, help="the directory collect wrote")
+            s.add_argument(
+                "--control",
+                metavar="ARM",
+                help="pair every other arm against ARM (default: the plan's control; #371)",
+            )
     a = p.parse_args(argv)
     set_dispatcher(getattr(a, "dispatcher", None))
     COMMANDS[a.cmd](load_plan(a.plan), a)

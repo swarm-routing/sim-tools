@@ -1619,6 +1619,55 @@ def _verdicts_protos():
            and "quiet\tsat\t-\t(missing" in lines[3], "verdicts-lines", lines)  # fmt: skip
 
 
+@case("verdicts --control: every other arm against the named one, by seed (#371)")
+def _verdicts_control():
+    def text(pdr):  # five seeds, each with its own level: only the pairing removes it
+        return (
+            "".join(
+                f"##RUN## {seed} aodv {pdr + 3 * seed + 0.1 * (seed % 2):.1f} "
+                "35.5 1072.5 6.43 2.17 44.38 1.5 5.5 1.2244\n"
+                for seed in range(1, 6)
+            )
+            + "aodv 60.0 35.5 1072.5 6.43 2.17 44.38 1.5 5.5 1.2244\n"
+        )
+
+    with tempfile.TemporaryDirectory() as d:
+        arms = {"default": {}, "buf": {}, "stat_buf": {}}
+        plan = plan_of(d, control="default", arms=arms, pins={}, cells={"grid": PLAN["cells"]["grid"]},
+                       jobs=[{"arms": list(arms), "cells": "*",
+                              "inputs": {"protocols": "aodv"}}])  # fmt: skip
+        for arm, pdr in (("default", 50.0), ("buf", 60.0), ("stat_buf", 64.0)):
+            with open(os.path.join(d, cp.out_name(plan, "grid", arm)), "w") as f:
+                f.write(text(pdr))
+
+        def lines(*extra):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cp.main(["verdicts", os.path.join(d, "plan.json"), "--dir", d, *extra])
+            return out.getvalue().splitlines()
+
+        def shifts(got):
+            return [(ln.split("\t")[0], re.search(r"dPDR ([+-][\d.]+)", ln)[1]) for ln in got]
+
+        plain = lines()
+        expect(shifts(plain) == [("buf", "+10.00"), ("stat_buf", "+14.00")], "control-plan", plain)
+        expect(lines("--control", "default") == plain, "control-same", plain)
+        got = lines("--control", "buf")
+        expect(got[0] == "# control buf (the plan's is default)"
+               and shifts(got[1:]) == [("default", "-10.00"), ("stat_buf", "+4.00")],
+               "control-buf", got)  # fmt: skip
+        got = lines("--control", "buf", "--arm", "stat_buf")
+        expect(shifts(got[1:]) == [("stat_buf", "+4.00")], "control-arm", got)
+        for extra, why in (
+            (["--control", "nope"], "the plan's arms are default, buf, stat_buf"),
+            (["--control", "buf", "--arm", "buf"], "no pair to read"),
+        ):
+            try:
+                refused = f"not refused: {lines(*extra)}"
+            except SystemExit as e:
+                refused = str(e)
+            expect(why in refused, "control-refused", refused)
+
+
 @case("ns3-campaign routes a change plan here, a release plan to campaign.py")
 def _routing():
     campaign = os.path.join(PKG, "campaign.py")
