@@ -491,7 +491,7 @@ def test_shared():
             for t in range(1, 1001)
             for r in rows(two, 2, 1.0, t)
         ]
-        total, _new = cost.share(path, long)
+        total, *_ = cost.share(path, long)
         check(0 < total < cost.SHARED_MAX and os.path.getsize(path) < 1e6
               and cost.read_samples(path)[-1] == long[-1],
               f"share: bounded in bytes, the newest kept ({total}, {os.path.getsize(path)})")  # fmt: skip
@@ -522,16 +522,18 @@ def test_shared():
                 f.write(json.dumps({"kind": "overhead", "id": "run:1", **bad}) + "\n")
         check(cost.read_samples(path) == [], "read: a row the estimate cannot use is skipped")
         os.remove(path)
-        check(cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5), "share: 5 a point, none bare")
+        check(
+            cost.share(path, rows(one, 9, 10.0) + bare) == (5, 5, 0), "share: 5 a point, none bare"
+        )
         check([x["seed"] for x in cost.read_samples(path)] == [4, 5, 6, 7, 8], "share: the newest")
         tag = rows("ghcr.io/o/i:latest", 3, 1.0)
-        check(cost.share(path, tag) == (5, 0), "share: a tag is no image digest")
+        check(cost.share(path, tag) == (5, 0, 0), "share: a tag is no image digest")
         with open(path, "ab") as f:
             f.write(b"\xff\xfe\n")
         check(len(cost.read_samples(path)) == 5, "read: a line that is not UTF-8 is skipped")
-        check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0), "share: again, nothing new")
+        check(cost.share(path, rows(one, 9, 10.0)[4:]) == (5, 0, 0), "share: again, nothing new")
         many = [r for t in range(1, cost.SHARED_MAX) for r in rows(two, 2, 1.0, t)]
-        total, _new = cost.share(path, many)
+        total, *_ = cost.share(path, many)
         check(total == cost.SHARED_MAX and os.path.getsize(path) < 1e6,
               f"share: bounded ({total} lines, {os.path.getsize(path)} bytes)")  # fmt: skip
     committed = os.path.join(
@@ -541,10 +543,168 @@ def test_shared():
     check(
         kept
         and all(re.fullmatch("sha256:[0-9a-f]{64}", x["image"]) for x in kept)
+        and not any(map(cost.unlisted, kept))
         and cost.thin(kept) == kept
         and len({cost._sample_id(x) for x in kept}) == len(kept)
         and os.path.getsize(committed) < 1_000_000,
         f"{cost.SHARED_FILE}: bounded, no duplicate, every sample with its image ({len(kept)})",
+    )
+
+
+def test_own_first():
+    """#580: a job is priced from its own image, a campaign from its own runs."""
+    mine, other = ("ghcr.io/o/i:t@sha256:" + c * 64 for c in "12")
+
+    def rows(image, wall, count, **keys):
+        return [{**s, "image": cost.image_digest(image), "id": f"{image}{keys}", **keys}
+                for s in samples("a", wall, count=count)]  # fmt: skip
+
+    def wall(stored, image, config=None):
+        fitted = cost.fits(stored, image)
+        secs = cost.arm_wall(fitted, "routing-compare", "a", "optimized", 50, 300, config)[0]
+        return round(secs, 6), cost.priced_by(fitted, "routing-compare", "a", "optimized", config)
+
+    both = rows(mine, 2.0, 3) + rows(other, 8.0, 9)
+    check(wall(both, mine) == (2.0, "wall_s"), "own image: its samples, though fewer")
+    check(
+        wall(both, None) == (8.0, "wall_s"),
+        "no image known: the most sampled, as before",
+    )
+    new = "ghcr.io/o/i:t@sha256:" + "3" * 64
+    for image in (new, "ghcr.io/o/i:t-optimized"):
+        check(
+            wall(both, image) == (8.0, "wall_s, of another image"),
+            f"another image: {image}",
+        )
+    check(wall(rows(None, 5.0, 2), mine) == (5.0, "wall_s, of an image not recorded"),
+          "older samples without an image still count, and the line says so")  # fmt: skip
+    # The configuration first: the job's cell on another image, not a heavier one on its own.
+    cells = rows(mine, 90.0, 5, flows=50) + rows(other, 8.0, 2, flows=10)
+    check(wall(cells, mine, {"flows": 10}) == (8.0, "wall_s, of another image"),
+          "the job's configuration comes before its image")  # fmt: skip
+
+    # Its own image only as far as its samples reach: from 20 and 50 nodes alone, 100
+    # would be priced on a line, below what the other image measured there.
+    def sized(image, *points):
+        return [{**s, "image": cost.image_digest(image), "id": f"{image}{n}"}
+                for n, w in points for s in samples("a", w, n=n)]  # fmt: skip
+
+    grown = sized(mine, (20, 1.0), (50, 2.5)) + sized(other, (50, 9.0), (100, 36.0), (200, 144.0))
+    for n, secs, of in ((50, 2.5, "wall_s"), (100, 36.0, "wall_s, of another image")):
+        for config, basis in ((None, "fit"), ({"flows": 7}, "extrapolated")):
+            fitted, job = cost.fits(grown, mine), ("routing-compare", "a", "optimized")
+            w, b = cost.arm_wall(fitted, *job, n, 300, config)
+            says = cost.priced_by(fitted, "routing-compare", ["a"], "optimized", config, n)
+            check(close(w, secs, 1e-3) and b == basis and says == of, f"reach {n}: {w} {b} {says}")
+    # Its own image has most samples and does not reach the job: an image that does.
+    most = grown + [{**s, "id": f"again{i}{s['id']}"} for i in range(4) for s in grown[:6]]
+    for arm, basis in (("a", "fit"), ("none", "bound:a")):
+        w, b = cost.arm_wall(
+            cost.fits(most, mine), "routing-compare", arm, "optimized", 100, 300, None
+        )
+        check(close(w, 36.0, 1e-3) and b == basis, f"most samples, no reach: {w} {b}")
+    alone = cost.arm_wall(cost.fits(grown[:6], mine), "routing-compare", "a", "optimized", 100, 300)
+    check(close(alone[0], 5.0, 1e-3), f"no other image: its own, beyond its reach ({alone})")
+
+    # Its reach is that of the samples the fit uses: a larger one without a CPU
+    # time is not among them once others have one. (The other image has most samples.)
+    grown += [{**s, "id": f"more{s['id']}"} for s in grown[-6:]]
+    cpu = [{**s, "cpu_s": s["wall_s"]} for s in grown]
+    blind = [{**s, "id": f"blind{s['id']}"} for s in sized(mine, (100, 36.0))]
+    fitted = cost.fits(cpu + blind, mine)
+    w = cost.arm_wall(fitted, "routing-compare", "a", "optimized", 100, 300)[0]
+    says = cost.priced_by(fitted, "routing-compare", ["a"], "optimized", None, 100)
+    check(close(w, 36.0, 1e-3) and says == "cpu_s/sim_s, of another image", f"fit's: {w} {says}")
+    # The bound of an arm without samples follows the same rule.
+    for n, secs in ((50, 2.5), (100, 36.0)):
+        fitted = cost.fits(grown, mine)
+        w, b = cost.arm_wall(fitted, "routing-compare", "none", "optimized", n, 300)
+        check(close(w, secs, 1e-3) and b == "bound:a", f"bound's reach {n}: {w} {b}")
+
+    # Jobs of one plan on two images are priced apart, and every line says whose.
+    jobs = [(name, "routing-compare", ["a"], 50, 300, 60, None, image)
+            for name, image in (("j1", mine), ("j2", other), ("j3", new))]  # fmt: skip
+    lines = cost.job_estimates(jobs, both, 2)[0]
+    check(lines[:3] == ["estimate\tj1\t~2.0 runner-min\t(wall_s)",
+                        "estimate\tj2\t~8.0 runner-min\t(wall_s)",
+                        "estimate\tj3\t~8.0 runner-min\t(wall_s, of another image)"],
+          f"estimate per image ({lines})")  # fmt: skip
+    lines = cost.step_limit(jobs, both, 0.7)[0]
+    check([ln.split("\t")[2:] for ln in lines[:3]]
+          == [["~2.0 min", "ok", "(wall_s)"], ["~8.0 min", "ok", "(wall_s)"],
+              ["~8.0 min", "ok", "(wall_s, of another image)"]],
+          f"limit per image ({lines})")  # fmt: skip
+    est = cost.estimate([("j", 50, 300, 60, False)], ["a"], cost.fits(both, new), None, 1,
+                        "routing-compare")  # fmt: skip
+    lines = cost.report(est, 1, {}, "routing-compare")
+    check(
+        "(fit: wall_s, of another image, n=9," in lines[0],
+        f"report: whose image ({lines[0]})",
+    )
+
+    # The overhead: the campaign's own repository, else every run, older ones included.
+    def runs(repo, *seconds):
+        return [{"kind": "overhead", "id": f"{repo}{x}", "seconds": x, "repo": repo}
+                for x in seconds]  # fmt: skip
+
+    old = [{"kind": "overhead", "id": "old", "seconds": 90.0}]
+    stored = runs("o/one", 10.0, 20.0, 30.0) + runs("o/two", 600.0) + old
+    check(
+        cost.overhead(stored, "o/one") == (20.0, "median of 3 run(s) of o/one"),
+        "own runs",
+    )
+    check(
+        cost.overhead(stored, "O/Two") == (600.0, "median of 1 run(s) of O/Two"),
+        "own runs: 2",
+    )
+    check(cost.overhead(stored, "o/new") == (30.0, "median of 5 run(s), none recorded for o/new"),
+          f"no own runs: all, the older sample too ({cost.overhead(stored, 'o/new')})")  # fmt: skip
+    check(cost.overhead(old, "o/one")[0] == 90.0, "only older samples: they count")
+    check(
+        cost.overhead(stored) == (30.0, "median of 5 run(s)"),
+        "no repository asked: all",
+    )
+    check(cost.overhead([], "o/one") == (None, None), "no run")
+    # The shared file keeps the newest of each repository, not of all together.
+    shared = [{**s, "image": cost.image_digest(mine)}
+              for s in runs("o/one", 10.0) + old + runs("o/two", *range(1, 9))]  # fmt: skip
+    kept = cost.thin(shared)
+    check(cost.overhead(kept, "o/one")[0] == 10.0 and len(kept) == 2 + cost.SHARED_PER_POINT,
+          f"share: each repository's own runs ({kept})")  # fmt: skip
+    # The shared file is public: only a listed repository is named in it.
+    named = [{**s, "image": cost.image_digest(mine)}
+             for s in runs("swarm-routing/AntHocNet", 10.0) + runs("o/secret", 20.0)]  # fmt: skip
+    with tempfile.TemporaryDirectory() as d:
+        local, shared = os.path.join(d, "perf.jsonl"), os.path.join(d, "shared.jsonl")
+        named[1]["id"] = "run:2"
+        cost.append_samples(local, named)
+        for _again in range(2):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                cost.main(["share", shared, local])
+            with open(shared) as f:
+                text = f.read()
+            check("secret" not in text and "secret" not in err.getvalue()
+                  and [s["repo"] for s in cost.read_samples(shared)]
+                  == ["swarm-routing/AntHocNet", None]
+                  and "; 1 without their repository's name" in err.getvalue(),
+                  f"share: an unlisted repository is not named ({text}, {err.getvalue()})")  # fmt: skip
+        check(cost.read_samples(local) == named, "share: the local store keeps the name")
+        many = [{**s, "image": cost.image_digest(mine), "id": f"run:{n}"}
+                for n, s in enumerate(runs("o/secret", *range(9)))]  # fmt: skip
+        check(cost.share(os.path.join(d, "x"), many + runs("o/secret", 1.0)) == (5, 5, 5),
+              "share: counts the unnamed rows it writes, not those it reads")  # fmt: skip
+    total = cost.job_estimates(jobs[:1], both + stored, 2, repo="o/two")[1]
+    check(
+        close(total, 12.0, 1e-9),
+        f"a job: its own image's 2 min and its own 10 ({total})",
+    )
+    check(
+        cost.overhead_sample(7, 600, CELL, "o/one")["repo"] == "o/one",
+        "a sample names its repo",
+    )
+    check(
+        not cost.usable({**old[0], "repo": 3}),
+        "a repository that is no name is not usable",
     )
 
 
@@ -685,6 +845,7 @@ def test_refresh():
 
 
 if __name__ == "__main__":
+    test_own_first()
     test_bases()
     test_guard()
     test_appends()

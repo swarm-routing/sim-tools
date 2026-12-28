@@ -305,7 +305,8 @@ The budget (#95, #543): with
     budget_minutes: 600           # optional; dispatch --budget-minutes N overrides it
 
 `dispatch` estimates the jobs it would send (--arm's, not yet in runs.tsv)
-from the same fits, plus the median overhead per run, and refuses, before it
+from the same fits, each job's own image first (#580), plus the median overhead per
+run, the repository's own runs first, and refuses, before it
 creates any run, tag or state, an estimate over the budget or unknown, unless
 `--yes-over-budget`. A dry run prints the estimate and refuses nothing; `plan`
 prints that of every job. Cells found reusable during that `dispatch` are not
@@ -1662,7 +1663,7 @@ def cmd_plan(plan, a):
         print(line, file=sys.stderr)
     budget = cost.budget_of(a, plan)
     if budget is not None:
-        print("\n".join(budget_lines(plan, selected(plan, a), budget)[0]), file=sys.stderr)
+        print("\n".join(budget_lines(plan, selected(plan, a), budget, a)[0]), file=sys.stderr)
     if check_confounds(plan, rows):
         sys.exit(1)
 
@@ -1671,16 +1672,18 @@ def cost_rows(plan, mine):
     """cost.step_limit's rows of the jobs `mine`."""
     cm = campaign_module()
     rows = []
-    for label, _cell, _arm, wf, inp in mine:
-        harness, args, _version = legacy_command(wf, inp, plan["program"])
+    for label, _cell, arm, wf, inp in mine:
+        harness, args, version = legacy_command(wf, inp, plan["program"])
         p = cm.parameters(args)
+        legacy = legacy_images(plan, arm)
+        pinned_image = plan["pins"].get(arm, {}).get("image", plan.get("image"))
+        image = legacy.get(version) if legacy else pinned_image
         # No --protocols: the harness runs its default arms, filtered to those
         # installed beside it, which this cannot know: the job is unknown.
         protos = str(p["protocols"]).split(",") if p.get("protocols") else None
         runs = p.get("runs") or (20 if p.get("scenario") == "thesis" else 1)  # the harness's
-        rows.append(
-            (label, harness, protos, p.get("nNodes"), p.get("time"), runs, cost.config_of(p))
-        )
+        size = (p.get("nNodes"), p.get("time"), runs)
+        rows.append((label, harness, protos, *size, cost.config_of(p), image))
     return rows
 
 
@@ -1694,11 +1697,12 @@ def limit_lines(plan, mine, a):
     return cost.step_limit(cost_rows(plan, mine), perf_samples(), margin)
 
 
-def budget_lines(plan, mine, budget, cap=None):
+def budget_lines(plan, mine, budget, a, cap=None):
     """(estimate lines ending in the budget's verdict, total or None) of `mine`
     (#543); cap: --cap, else the plan's."""
+    repo = getattr(a, "repo", None) or plan.get("repo")
     rows = cost_rows(plan, mine)
-    lines, total = cost.job_estimates(rows, perf_samples(), cap or plan["cap"])
+    lines, total = cost.job_estimates(rows, perf_samples(), cap or plan["cap"], repo=repo)
     why = cost.over_budget(total, budget)
     lines.append(f"estimate\tbudget\t{budget:g} runner-min\t" + (f"OVER: {why}" if why else "ok"))
     return lines, total
@@ -1722,22 +1726,28 @@ def cmd_dispatch(plan, a):
     work = work_dir(plan, a)
     budget = cost.budget_of(a, plan)
     sent = read_log(work)
-    if budget is not None:  # the guard (#543), before any run, tag or state exists
-        todo = [j for j in mine if j[0] not in sent]
-        lines, total = budget_lines(plan, todo, budget, a.cap)
-        if a.dry_run:
-            print("\n".join(lines), file=sys.stderr)
-        elif todo:
-            cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
     state = load_state(work)
+    refresh = False
     if rolling_tags(plan):  # one digest per tag for the campaign's whole life
-        refresh = not a.reuse and not read_log(work)
+        # before the guard, which prices the image the jobs will run (#580); saved after it
+        refresh = not a.reuse and not sent
         if not a.reuse and not refresh and state.get("images"):
             print(f"--no-reuse: {work}/runs.tsv logs cells already, so the recorded digest "
                   "stays (start a new generation to follow the tag)", file=sys.stderr)  # fmt: skip
         if refresh and state.get("images"):
             state["pins"] = {}  # nothing ran on them: the arms' pins follow the new digest
         roll(plan, state, "peek" if a.dry_run else "record", work, refresh)
+    if budget is not None:  # the guard (#543), before any run, tag or state exists
+        todo = [j for j in mine if j[0] not in sent]
+        lines, total = budget_lines(plan, todo, budget, a, a.cap)
+        if a.dry_run:
+            print("\n".join(lines), file=sys.stderr)
+        elif todo:
+            cost.budget_guard(budget, lines, total, len(todo), getattr(a, "yes_over_budget", False))
+    # The guard takes time: keep what a parallel `collect` recorded since (its
+    # deps), and of the state read before the guard only what roll() decided.
+    rolled = {k: state[k] for k in ("images", "pins") if k in state} if plan.get("_rolled") else {}
+    state = {**load_state(work), **rolled}
     if plan.get("isolates") and check_confounds(plan, arm_rows(plan)):
         # a declared control: refuse its confounds before any run (#89)
         sys.exit("dispatch: the plan's arms differ in more than it isolates (see above)")
@@ -1764,6 +1774,11 @@ def cmd_dispatch(plan, a):
                 f"dispatch refused: the plan's dependencies: {repo} {wf} at {at} "
                 f"builds {'; '.join(why)}"
             )
+    # The guard takes time: a parallel dispatch may have run on the old digest since.
+    if refresh and read_log(work):
+        sys.exit(
+            f"dispatch: {work}/runs.tsv logs cells since: the recorded digest stays, run again"
+        )
     ref = frozen_ref(plan, repo, state, a.dry_run, tagged)
     if not a.dry_run:
         save_state(work, state)
