@@ -22,7 +22,9 @@ into a checkout's file and `collect` names that command. The file is bounded
 (thin): the newest SHARED_PER_POINT samples of each image, repository (of an
 overhead sample, #580), program, arm, configuration, nNodes and time, and
 SHARED_MAX lines in all, below the 1 MB the API serves. Every sample in it names the image digest it ran on (from
-##PROV##); one without a digest is not shared.
+##PROV##); one without a digest is not shared. An overhead sample names its
+repository only when that is one of PUBLIC_REPOS: the file is public, so `share`
+leaves any other name out and says how many (the local store keeps them).
 
 The fit, per (program, arm, profile): the CPU seconds of one simulated second,
 cpu_s/time ~ a + b * nNodes^k (#514), times the simulated time asked for. It
@@ -118,6 +120,22 @@ except ImportError:
 SEED_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf-seed.jsonl")
 STORE_MAX = int(os.environ.get("NS3_CAMPAIGN_PERF_MAX", "20000"))  # lines kept, newest
 SHARED_FILE = "campaigns/perf-samples.jsonl"  # in swarm-routing/sim-tools (#467)
+# The public repositories that run cells: the only names `share` writes (#580). A
+# private repository is never named in the shared file, which is public.
+PUBLIC_REPOS = tuple(
+    f"swarm-routing/{r}"
+    for r in (
+        "sim-tools",
+        "AntHocNet",
+        "ARA",
+        "BeeAdHoc",
+        "BeeSensor",
+        "HOPNET",
+        "POSANT",
+        "Q-Swarm",
+        "Termite",
+    )
+)
 SHARED_PER_POINT = 5  # samples kept per image, arm, configuration, nNodes and time
 SHARED_MAX = 2000  # lines
 SHARED_BYTES = 990_000  # and bytes: the contents API serves no file above 1 MB
@@ -418,10 +436,17 @@ def _shared_line(s):
     return json.dumps(s, sort_keys=True, separators=(",", ":")) + "\n"  # ASCII: a byte each
 
 
+def unlisted(s):
+    """Whether `s` names a repository that is not one of PUBLIC_REPOS."""
+    repo = s.get("repo")
+    return repo is not None and repo.lower() not in {r.lower() for r in PUBLIC_REPOS}
+
+
 def share(path, new):
-    """Merge `new` into the shared file at `path`; (samples now, how many new)."""
+    """Merge `new` into the shared file at `path`; (samples now, how many new). A
+    sample of an unlisted repository is written without the name."""
     old = read_samples(path)
-    kept = thin(merge(old, new))
+    kept = thin([{**s, "repo": None} if unlisted(s) else s for s in merge(old, new)])
     known = {_sample_id(s) for s in old}
     with open(path, "w") as f:
         for s in kept:
@@ -1048,9 +1073,15 @@ def main(argv=None):
         new = path_samples(*(a.paths or [store_path(cache)]))
         total, added = share(a.file, new)
         bare = sum(not s.get("image") for s in new)
+        unnamed = sum(map(unlisted, new))
         print(
             f"{len(new)} sample(s) read, {added} added, {total} in {a.file}"
-            + (f"; {bare} without an image digest not shared" if bare else ""),
+            + (f"; {bare} without an image digest not shared" if bare else "")
+            + (
+                f"; {unnamed} without their repository's name, not in PUBLIC_REPOS"
+                if unnamed
+                else ""
+            ),
             file=sys.stderr,
         )
         return

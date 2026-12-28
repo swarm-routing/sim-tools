@@ -541,6 +541,7 @@ def test_shared():
     check(
         kept
         and all(re.fullmatch("sha256:[0-9a-f]{64}", x["image"]) for x in kept)
+        and not any(map(cost.unlisted, kept))
         and cost.thin(kept) == kept
         and len({cost._sample_id(x) for x in kept}) == len(kept)
         and os.path.getsize(committed) < 1_000_000,
@@ -661,6 +662,24 @@ def test_own_first():
     kept = cost.thin(shared)
     check(cost.overhead(kept, "o/one")[0] == 10.0 and len(kept) == 2 + cost.SHARED_PER_POINT,
           f"share: each repository's own runs ({kept})")  # fmt: skip
+    # The shared file is public: only a listed repository is named in it.
+    named = [{**s, "image": cost.image_digest(mine)}
+             for s in runs("swarm-routing/AntHocNet", 10.0) + runs("o/secret", 20.0)]  # fmt: skip
+    with tempfile.TemporaryDirectory() as d:
+        local, shared = os.path.join(d, "perf.jsonl"), os.path.join(d, "shared.jsonl")
+        named[1]["id"] = "run:2"
+        cost.append_samples(local, named)
+        for _again in range(2):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                cost.main(["share", shared, local])
+            with open(shared) as f:
+                text = f.read()
+            check("secret" not in text and "secret" not in err.getvalue()
+                  and [s["repo"] for s in cost.read_samples(shared)]
+                  == ["swarm-routing/AntHocNet", None]
+                  and "; 1 without their repository's name" in err.getvalue(),
+                  f"share: an unlisted repository is not named ({text}, {err.getvalue()})")  # fmt: skip
+        check(cost.read_samples(local) == named, "share: the local store keeps the name")
     total = cost.job_estimates(jobs[:1], both + stored, 2, repo="o/two")[1]
     check(
         close(total, 12.0, 1e-9),
