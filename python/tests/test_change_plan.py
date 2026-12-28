@@ -201,7 +201,8 @@ class FakeGh:
             if "key" in i:
                 self.cells[self.next_id] = (
                     f"benchmark-cell-{i['key']}",
-                    f"##RUN## 1 anthocnet 90\n##ARGS## {i['harness']} {i['args']}\n"
+                    (every_seed(i["args"], "") or "##RUN## 1 anthocnet 90\n")
+                    + f"##ARGS## {i['harness']} {i['args']}\n"
                     f"##PROV## commit={i['source_sha']} ref=main run_id={self.next_id} attempt=1 "
                     f"image={i['image']} modules={self.modules} key={i['key']}\n",
                 )
@@ -919,6 +920,23 @@ def _dispatch_reuse_mismatch():
                and len(fake.dispatched) == 1, "mismatch", err)  # fmt: skip
 
 
+@case("dispatch: a keyed run that lacks a seed is not reused again and again (#604)")
+def _dispatch_reuse_short():
+    fake = keyed()
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d, jobs=[{"arms": ["quiet"], "cells": ["sat"]}])
+        dispatch(plan, os.path.join(d, "first"), fake)
+        rid = fake.next_id
+        name, text = fake.cells[rid]
+        rows = "".join(f"##RUN## {s} {p} 1\n" for s in (1, 2) for p in ("anthocnet", "aodv"))
+        rest = "".join(ln for ln in text.splitlines(True) if not ln.startswith("##RUN##"))
+        fake.cells[rid] = (name, rows + rest)
+        err = dispatch(plan, os.path.join(d, "again"), fake)
+        expect("reuse: quiet/sat: run 101" in err and "anthocnet lacks 1 of 3 seeds (3)" in err
+               and "--no-reuse" in err and len(fake.dispatched) == 1
+               and not cp.read_log(os.path.join(d, "again")), "short", err)  # fmt: skip
+
+
 @case("dispatch: a plan with legacy_images is refused (no in-job legacy build)")
 def _dispatch_legacy_images():
     with tempfile.TemporaryDirectory() as d:
@@ -928,7 +946,26 @@ def _dispatch_legacy_images():
         expect("legacy_images" in err and not fake.dispatched, "legacy-images", err)
 
 
-def write_run(src, label, text, name="results.txt"):
+def every_seed(args, text):
+    """text with a ##RUN## row for each seed of the job and no other, as a finished run has."""
+    p = cp.campaign_module().parameters(args)
+    have = {tuple(ln.split()[1:3]) for ln in text.splitlines() if ln.startswith("##RUN##")}
+    seeds = range(p.get("firstRun", 1), p.get("firstRun", 1) + p.get("runs", 0))
+    if seeds:
+        text = "".join(ln for ln in text.splitlines(True)
+                       if not ln.startswith("##RUN##") or int(ln.split()[1]) in seeds)  # fmt: skip
+    want = [(str(s), arm) for arm in p.get("protocols", "").split(",") for s in seeds]
+    return "".join(f"##RUN## {s} {arm} 90\n" for s, arm in want if (s, arm) not in have) + text
+
+
+def args_of(label):
+    """The harness flags of one of PLAN's jobs."""
+    return next(cp.legacy_command(*j[3:])[1] for j in cp.jobs(PLAN) if j[0] == label)
+
+
+def write_run(src, label, text, name="results.txt", whole=True, job=None):
+    if whole and "##RUN##" in text:
+        text = every_seed(args_of(job or label), text)
     os.makedirs(os.path.join(src, label), exist_ok=True)
     with open(os.path.join(src, label, name), "w") as f:
         f.write(text)
@@ -961,6 +998,22 @@ def log_file(work, text):
     os.makedirs(work, exist_ok=True)
     with open(os.path.join(work, "runs.tsv"), "w") as f:
         f.write(text)
+
+
+@case("jobs: two cell and arm pairs that would share one file are refused (#601's review)")
+def _shared_file():
+    with tempfile.TemporaryDirectory() as d:
+        cell = PLAN["cells"]["sat"]
+        plan = plan_of(d, arms={"control": "", "c": "", "b-vtest-c": ""},
+                       cells={"a": cell, "a-vtest-b": cell},
+                       jobs=[{"arms": ["b-vtest-c"], "cells": ["a"]}, {"arms": ["c"], "cells": ["a-vtest-b"]}])  # fmt: skip
+        try:
+            why = cp.jobs(plan)
+        except SystemExit as e:
+            why = e.code
+        expect(
+            why == "b-vtest-c/a and c/a-vtest-b share the file a-vtest-b-vtest-c.txt", "shared", why
+        )
 
 
 @case("collect: seed blocks concatenate into one file per cell and arm")
@@ -1055,8 +1108,9 @@ def _collect_damaged_store():
                 log_file(work, f"quiet/sat\t{good}\nquiet/vanet-s1\t{bad}\n")
                 runs = os.path.join(work, "artifacts")
                 row = "##PERF## s x 1 2 2 10 -\n##RUN## 1 anthocnet 40\n"
-                write_run(runs, good, row + prov())
-                write_run(runs, bad, row + prov(sha=SHA2))
+                write_run(runs, good, row + prov(), job="quiet/sat")
+                write_run(runs, bad, row + prov(sha=SHA2), whole=False)
+                cp.gh = FakeGh()  # both runs succeeded
                 code, err = collect(plan, work, None, os.path.join(d, "out"), redispatch=True)
                 expect(code == 1 and cp.read_log(work) == {"quiet/sat": good},
                        f"damaged-store-{name}", (code, cp.read_log(work), err))  # fmt: skip
@@ -1236,6 +1290,12 @@ def _validate_cells():
         work = os.path.join(d, "w")
         code, _ = go(plan=rolling_of(d, dependencies=PINS), work=work)
         expect("no digest recorded" in str(code), "cells-tag-unrecorded", code)
+        # an unrecorded tag of an arm that --arm leaves out does not matter (#601's review)
+        pins = {"control": {"image": IMAGE}}
+        for arm in ("control", "quiet"):
+            code, out = go(plan=rolling_of(d, dependencies=PINS, pins=pins), work=work, arm=arm)
+            expect((code == 0 and ": ok" in out) if arm == "control" else
+                   "no digest recorded" in str(code), f"cells-tag-arm-{arm}", (code, out))  # fmt: skip
         cp.save_state(work, {"images": {TAG: IMAGE}})
         code, out = go(plan=rolling_of(d, dependencies=PINS), work=work)
         expect(code == 0 and ": ok" in out, "cells-tag-recorded", (code, out))
@@ -1468,6 +1528,144 @@ def _collect_partial():
         write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 40\n" + prov())
         code, err = collect(plan, work, src, out, arm="quiet")
         expect(code == 0 and "SKIP vanet-vtest-quiet.txt: 1 of 2" in err, "partial", (code, err))
+        expect("not checked now" not in err, "partial-no-file", err)
+        # what an earlier collect wrote stays, and is said to be unchecked
+        old = os.path.join(out, "vanet-vtest-quiet.txt")
+        open(old, "w").close()
+        code, err = collect(plan, work, src, out, arm="quiet")
+        expect(code == 0 and os.path.exists(old) and f"{old} is an earlier collect's, not checked "
+               "now" in err, "partial-old-file", (code, err))  # fmt: skip
+
+
+@case("collect: a run without every seed of every protocol is rejected, its seeds named (#604)")
+def _collect_whole():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d)
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "w"))
+        log = {"control/sat": "10", "control/vanet-s1": "11", "control/vanet-s5": "12", "quiet/sat": "13"}  # fmt: skip
+        log_file(work, "".join(f"{k}\t{v}\n" for k, v in log.items()))
+        for label in log:
+            write_run(src, label, "##RUN## 0 x 1\n" + prov())
+        code, err = collect(plan, work, src, out)
+        expect(code == 0 and "warning" not in err, "whole", (code, err))
+        # Cut off after seed 6 of the first protocol; the satellite job (its
+        # program has no --firstRun) after the first protocol.
+        write_run(src, "control/vanet-s5", "##RUN## 5 anthocnet 1\n##RUN## 6 anthocnet 1\n" + prov(),
+                  whole=False)  # fmt: skip
+        write_run(src, "control/sat", "".join(f"##RUN## {s} anthocnet 1\n" for s in (1, 2, 3)) + prov(),
+                  whole=False)  # fmt: skip
+        write_run(src, "quiet/sat", "##RUN## 1 anthocnet x\n" + prov(), whole=False)
+        code, err = collect(plan, work, src, out)
+        expect(code == 1 and "control/vanet-s5\trun 12\tanthocnet lacks 2 of 4 seeds (7, 8); "
+               "aodv lacks 4 of 4 seeds (5, 6, 7, 8)\n" in err
+               and "control/sat\trun 10\taodv lacks 3 of 3 seeds (1, 2, 3)\n" in err
+               and "quiet/sat\trun 13\ta damaged result row: " in err, "short", (code, err))  # fmt: skip
+        # verdicts must not read what an earlier collect wrote for these cells
+        expect(sorted(os.listdir(out)) == [f"{n}.txt.rejected" for n in
+               ("sat-vtest-quiet", "sat-vtest", "vanet-vtest")], "short-old", os.listdir(out))  # fmt: skip
+        collect(plan, work, src, out, redispatch=True)
+        expect(cp.read_log(work) == {"control/vanet-s1": "11"}, "short-drop", cp.read_log(work))
+
+
+@case("collect: seeds come from ##CONFIG## when the flags name none, else a warning (#604)")
+def _collect_undeclared():
+    config = "##CONFIG## harness=leo-walker runs=2 firstRun=3 protocols=aodv,olsr sagin=1\n"
+    rows = "".join(f"##RUN## {s} {p} 1\n" for s in (3, 4) for p in ("aodv", "olsr"))
+    want = {"aodv": {3, 4}, "olsr": {3, 4}}
+    for args in ("", "--runs=2", "--protocols=aodv", "--runs=0 --protocols=aodv"):
+        expect(cp.declared_seeds(args, config + rows) == want, "config-seeds", args)
+        expect(cp.declared_seeds(args, rows) is None, "no-seeds", args)
+    # In plain numbers, not from the function every_seed() also uses; the harness
+    # skips an empty name.
+    flags = "--runs=4 --firstRun=5 --protocols=anthocnet,,aodv,"
+    want = cp.declared_seeds(flags, "")
+    expect(want == {"anthocnet": {5, 6, 7, 8}, "aodv": {5, 6, 7, 8}}, "seeds", want)
+    ran = "".join(f"##RUN## {s} {p} 1\n" for s in (5, 6, 7, 8) for p in ("anthocnet", "aodv"))
+    expect(cp.seeds_problem(want, ran) == "", "seeds-whole", ran)
+    expect(cp.declared_seeds("--runs=1 --protocols=,", "") is None, "no-names", "")
+    expect(cp.declared_seeds("--runs=1 --protocols=dsdv", config) == {"dsdv": {1}}, "flags-win", "")
+    cells = {"old": {"workflow": "benchmark-cell.yml", "inputs": {"args": "--time=9"}}}
+    for text, problem in ((rows, "warning"), (config + rows + "##RUN## 5 olsr 1\n", "olsr has seeds that are not the job's (5)"), (config + rows, ""), ("##BENCH## aodv 1\n", "warning"),
+                          (config + rows[:rows.rindex("##RUN##")], "olsr lacks 1 of 2 seeds (4)")):  # fmt: skip
+        with tempfile.TemporaryDirectory() as d:
+            plan = plan_of(d, cells=cells, jobs=[{"arms": ["control"], "cells": "*"}])
+            src, out, work = (os.path.join(d, x) for x in ("src", "out", "w"))
+            log_file(work, "control/old\t11\n")
+            write_run(src, "control/old", text + prov(), whole=False)
+            code, err = collect(plan, work, src, out)
+            expect(problem in err and (problem != "" or "warning" not in err)
+                   and code == ("olsr" in problem), "undeclared", (code, err))  # fmt: skip
+
+
+@case("collect: a run that did not succeed is rejected, one still running is kept (#604)")
+def _collect_conclusion():
+    states = {"11": ("completed", "failure"), "12": ("in_progress", None), "13": ("completed", "timed_out")}  # fmt: skip
+
+    def fake(*args, **_k):
+        rid = args[0].rsplit("/", 1)[1]
+        if args[0].endswith("/runs/13/artifacts"):
+            return json.dumps({"artifacts": []})
+        if rid not in states:  # nothing is downloaded
+            raise AssertionError(args[0])
+        return json.dumps(dict(zip(("status", "conclusion"), states[rid])))
+
+    cp.gh = fake
+    with tempfile.TemporaryDirectory() as d:
+        plan, out, work = plan_of(d), os.path.join(d, "out"), os.path.join(d, "w")
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\nquiet/sat\t13\n")
+        # Every seed is there, and the run failed all the same.
+        write_run(os.path.join(work, "artifacts"), "11", "##RUN## 1 anthocnet 1\n" + prov(),
+                  job="quiet/vanet-s1")  # fmt: skip
+        code, err = collect(plan, work, None, out, redispatch=True)
+        expect(code == 1 and os.listdir(out) == [], "conclusion", (code, err))
+        expect("quiet/vanet-s1\trun 11\tthe run is failure, not success\n" in err
+               and "quiet/sat\trun 13\tthe run is timed_out, not success; no results to "
+               "read for its seeds 1 to 3\n" in err
+               and "smaller seed blocks" in err
+               and "quiet/vanet-s5: run 12 is in_progress\n" in err, "conclusion-why", err)  # fmt: skip
+        expect(cp.read_log(work) == {"quiet/vanet-s5": "12"}, "conclusion-log", cp.read_log(work))
+        # A block that is not ready does not hide the next one, nor keep the
+        # file an earlier collect wrote for the cell.
+        states.update({"11": ("in_progress", None), "12": ("completed", "failure")})
+        old = os.path.join(out, "vanet-vtest-quiet.txt")
+        for first in ("quiet/vanet-s1\t11\n", ""):  # still running; not sent
+            log_file(work, first + "quiet/vanet-s5\t12\n")
+            open(old, "w").close()
+            write_run(os.path.join(work, "artifacts"), "12",
+                      "##RUN## 5 anthocnet 1\n##RUN## 6 anthocnet 1\n" + prov(), whole=False)  # fmt: skip
+            code, err = collect(plan, work, None, out, redispatch=True)
+            expect("run 12\tthe run is failure, not success; anthocnet lacks 2 of 4 seeds (7, 8)" in err
+                   and not os.path.exists(old) and "quiet/vanet-s5" not in cp.read_log(work),
+                   "conclusion-next", (first, err))  # fmt: skip
+
+
+@case("collect: a failed run that declares no seeds says so (#604)")
+def _collect_failed_undeclared():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(
+            d,
+            cells={"old": {"workflow": "benchmark-cell.yml", "inputs": {"args": "--time=9"}}},
+            jobs=[{"arms": ["control"], "cells": "*"}],
+        )
+        work = os.path.join(d, "w")
+        log_file(work, "control/old\t11\n")
+        write_run(os.path.join(work, "artifacts"), "11", prov(), whole=False)
+        cp.gh = lambda *_a, **_k: json.dumps({"status": "completed", "conclusion": "failure"})
+        code, err = collect(plan, work, None, os.path.join(d, "out"))
+        expect(code == 1 and "run is failure, not success; seeds unknown\n" in err, "unknown", err)
+
+
+@case("collect: a run rejected for its seeds sets no dependency commits (#606's review)")
+def _collect_partial_deps():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d)
+        src, out, work = (os.path.join(d, x) for x in ("src", "out", "w"))
+        log_file(work, "quiet/vanet-s1\t11\nquiet/vanet-s5\t12\n")
+        write_run(src, "quiet/vanet-s1", "##RUN## 1 anthocnet 1\n" + prov(deps=DEPS2), whole=False)
+        write_run(src, "quiet/vanet-s5", "##RUN## 5 anthocnet 1\n" + prov(deps=DEPS))
+        code, err = collect(plan, work, src, out)
+        expect("vanet-s1\trun 11\tanthocnet lacks" in err and "vanet-s5" not in err
+               and cp.load_state(work)["deps"]["swarm-core"] == CORE, "partial-deps", err)  # fmt: skip
 
 
 @case("collect: downloads each run's benchmark-cell artifact by run id")
@@ -1481,8 +1679,10 @@ def _collect_fetch():
         if url.endswith("/artifacts/7/zip"):
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w") as z:
-                z.writestr("results.txt", "##RUN## 1 anthocnet 1\n" + prov())
+                z.writestr("results.txt", every_seed(args_of("quiet/sat"), prov()))
             return buf.getvalue()
+        if url.endswith("/runs/21"):
+            return json.dumps({"status": "completed", "conclusion": "success"})
         raise AssertionError(url)
 
     cp.gh = fake
