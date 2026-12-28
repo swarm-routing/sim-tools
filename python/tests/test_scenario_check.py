@@ -690,6 +690,34 @@ def _street_prob():
     )
 
 
+@case("#164 urban_obstacle_db agrees with the hand-computed cases the C++ model is tested on")
+def _urban_obstacle_cases():
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "../../ns3/routing-bench/test/urban-obstacle-cases.txt",
+    )
+    with open(path, encoding="utf-8") as fh:
+        lines = [ln.split() for ln in fh if ln.strip() and not ln.startswith("#")]
+    defaults = [[float(v) for v in ln[1:]] for ln in lines if ln[0] == "defaults"]
+    expect(
+        defaults == [[sc.URBAN_DB_PER_CUT, sc.URBAN_DB_PER_M]],
+        "urban-cases",
+        f"the file's defaults {defaults} are not URBAN_DB_PER_CUT, URBAN_DB_PER_M",
+    )
+    cases = [ln for ln in lines if ln[0] != "defaults"]
+    expect(len(cases) > 0, "urban-cases", "no case in the file")
+    for ln in cases:
+        ax, ay, bx, by, street, x1, y1, x2, y2, walls, metres = map(float, ln)
+        want = walls * sc.URBAN_DB_PER_CUT + metres * sc.URBAN_DB_PER_M
+        for p, q in (((x1, y1), (x2, y2)), ((x2, y2), (x1, y1))):
+            got = sc.urban_obstacle_db(p, q, ax, ay, int(bx), int(by), street)
+            expect(
+                abs(got - want) < 1e-9,
+                "urban-cases",
+                f"{p} -> {q} on {ln[:5]}: {got} dB, by hand {want} dB",
+            )
+
+
 @case("#488 preflight's urban degree matches the harness's measured graph")
 def _pre_vanet_degree():
     _, out = run_preflight(**VANET)
