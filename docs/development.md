@@ -1,6 +1,6 @@
 # Developer guide
 
-ns3-tools holds the org's protocol-agnostic comparison tooling: the
+sim-tools holds the org's protocol-agnostic comparison tooling: the
 `routing-bench` harness (an ns-3 contrib module in `ns3/routing-bench/`,
 whose program `routing-compare` runs every protocol "arm" on the same
 scenarios and seeds) and the Python package `ns3-tool` in `python/` (the
@@ -29,8 +29,8 @@ the harness builds inside the org's prebuilt image
 ## Get the code
 
 ```bash
-git clone https://github.com/swarm-routing/ns3-tools.git
-cd ns3-tools
+git clone https://github.com/swarm-routing/sim-tools.git
+cd sim-tools
 ```
 
 There are no submodules. Some tests compare against AntHocNet's committed
@@ -83,8 +83,8 @@ skips the Docker suite and the wheel check.
 | the harness suite, strict warnings as errors | `docker run --rm -v "$PWD:/src:ro" ghcr.io/swarm-routing/ns3-dev:latest-debug ns3-build-contrib --strict-warnings --test routing-bench=/src/ns3/routing-bench` | `module / ns-latest debug`, `module / ns-latest sanitized` |
 | every stock arm delivers | `docker run --rm -v "$PWD:/src:ro" ghcr.io/swarm-routing/ns3-dev:latest-debug bash -c 'ns3-build-contrib routing-bench=/src/ns3/routing-bench && bash /src/tools/checks/check-stock-arms.sh /opt/ns-3 "aodv olsr dsdv hwmp"'` | `stock arms deliver` |
 
-The stock AODV arm is checked on the `3.48-debug` image only, because
-ns-3.49's AODV livelocks (swarm-routing/sim-containers#35). CI also runs,
+The `aodv` arm runs behind an ICMP no-route guard, because ns-3.49's own AODV
+livelocks ([ns3-bugs.md](ns3-bugs.md), NS3-001). CI also runs,
 on the image only: the determinism gate (`routing-compare ... --protocols=olsr`
 twice per seed, byte-identical), the `##PERF##` marker check
 (`tools/checks/check-perf-markers.sh`), and `ns3-tool scaffold`, which
@@ -134,8 +134,20 @@ this checkout at `/src`; ns-3 is at `/opt/ns-3`, and `ns3-build-contrib
 mount its repository too and list the harness first, e.g.
 `ns3-build-contrib routing-bench=/src/ns3/routing-bench ara=/src-ara/ns3`
 with `-v ../ARA:/src-ara:ro`, plus that protocol's own dependencies
-(swarm-core). Campaign images (`ns3-tools-dev`) are built by CI only. There
-is no `.devcontainer/` yet.
+(swarm-core). Campaign images (`ns3-tools-dev`) are built by CI only.
+
+**Dev container** ([`.devcontainer/`](../.devcontainer/)): open the repository
+in GitHub Codespaces, or in VS Code with "Dev Containers: Reopen in Container",
+or run `devcontainer up --workspace-folder .`. It starts from
+`ns3-dev:latest-debug` pinned by digest (how to bump it is beside the pin in
+`devcontainer.json`). `post-create.sh` builds `routing-bench` on the image's
+warm ns-3 tree, runs its suite, and installs `ns3-tool` and `ns3-campaign` from
+`python/` into the virtual environment `/opt/ns3-tool`, which is on `PATH`, so
+`pip install ./python` works there too. The ns-3 tree links to the checkout:
+after an edit, `cd /opt/ns-3 && ./ns3 build && ./test.py -n -s routing-bench`
+compiles only what changed. `make build` and `make shell` need Docker, so they
+are for the host; `make check` also needs ruff (`pip install ruff==0.17.1`, the
+version under "Prerequisites").
 
 ## Lint and format
 
@@ -201,13 +213,16 @@ separately. Like any publish, it is dispatched on the maintainer's request only.
 - **A change to a marker line.** Fields are only appended; anything else
   bumps the schema version and updates the readers and swarm-routing/benchmarks
   in the same change ([markers.md](markers.md)).
-- **The AODV arm hangs on the latest image.** Known ns-3.49 livelock; use
-  `ghcr.io/swarm-routing/ns3-dev:3.48-debug` for it.
+- **AODV hangs on the latest image.** Known ns-3.49 livelock (NS3-001). The
+  harness's `aodv` arm is guarded against it; a program that installs ns-3's
+  own AODV is not.
 - **The corpus tests say a path is missing.** They need a clone of
   swarm-routing/AntHocNet and the environment variables in "Test"; without
   them they test the fixtures only.
 - **Docker on Apple silicon is slow or fails with an exec format error.** The
   `ns3-dev` images are `linux/amd64` only; `make shell PLATFORM=linux/amd64`.
+  For the dev container, pull its image once by hand first:
+  `docker pull --platform linux/amd64 "$(grep -o 'ghcr.io/[^"]*@sha256:[0-9a-f]*' .devcontainer/devcontainer.json)"`.
 - **`ns3-campaign dispatch` is refused.** It dispatches workflows in a
   repository, so it needs `gh` logged in with write access there (with
   `--dispatcher rest`: a token with write access in `GH_TOKEN` or
