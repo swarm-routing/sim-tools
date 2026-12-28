@@ -56,7 +56,10 @@ instead of being skipped, so no verdict runs on fewer seeds than it says.
 `inf` stays allowed where the harness prints it (the offered-load
 percentiles). `--lenient` (`bench_parse`, `sweep_summary`) restores the old
 skipping for exploring partial logs and reports on stderr how many fields and
-rows it dropped; its standard output is the old output byte for byte. Nine
+rows it dropped; its standard output is the old output byte for byte, except
+that `sweep_summary` gives no paired verdict from a `-runs.csv` without one of
+its columns (#590) or for a point that two files of one side hold (#594; strict
+reading refuses both). Nine
 older cells in AntHocNet's `results/cells/` (the `grid-*` cells without a
 generation suffix, `static-mesh-jitter-cap1s.txt`, `fanet-main.txt` and
 `fanet-main-oracle100ms.txt`) carry a monitor's `##RSS##` line written into a
