@@ -1575,8 +1575,8 @@ def _collect_conclusion():
         code, err = collect(plan, work, None, out, redispatch=True)
         expect(code == 1 and os.listdir(out) == [], "conclusion", (code, err))
         expect("quiet/vanet-s1\trun 11\tthe run is failure, not success\n" in err
-               and "quiet/sat\trun 13\tthe run is timed_out, not success; anthocnet lacks 3 of 3 "
-               "seeds (1, 2, 3); aodv lacks" in err
+               and "quiet/sat\trun 13\tthe run is timed_out, not success; no results to "
+               "read for its seeds 1 to 3\n" in err
                and "smaller seed blocks" in err
                and "quiet/vanet-s5: run 12 is in_progress\n" in err, "conclusion-why", err)  # fmt: skip
         expect(cp.read_log(work) == {"quiet/vanet-s5": "12"}, "conclusion-log", cp.read_log(work))

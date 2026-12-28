@@ -2146,9 +2146,15 @@ def cmd_collect(plan, a):
                                 fetch(repo, rid, src)
                         except RuntimeError:
                             pass
-                        text = results_text(src) or ""
-                        want = declared_seeds(flags[label], text)
-                        why = "seeds unknown" if want is None else seeds_problem(want, text)
+                        text = results_text(src)
+                        want = declared_seeds(flags[label], text or "")
+                        if want is None:
+                            why = "seeds unknown"
+                        elif text is None:
+                            ran = sorted(set().union(*want.values()))
+                            why = f"no results to read for its seeds {ran[0]} to {ran[-1]}"
+                        else:
+                            why = seeds_problem(want, text)
                         rejected.append(
                             (label, rid, f"the run is {run}, not success; {why}".rstrip("; "))
                         )
