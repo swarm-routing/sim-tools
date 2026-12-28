@@ -482,6 +482,8 @@ def test_shared():
         {**r, "id": f"{p}-{r['id']}", "pause": p} for p in (30, 30.0) for r in rows(one, 5, 1.0)
     ]
     check(len(cost.thin(alike)) == cost.SHARED_PER_POINT, "share: 30 and 30.0 are one point")
+    huge = {**alike[0], "scenario": "x" * cost.SHARED_BYTES}
+    check(len(cost.thin([*alike, huge])) == cost.SHARED_PER_POINT, "share: a row over the budget")
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "shared.jsonl")
         long = [
@@ -637,6 +639,25 @@ def test_rate():
     check(close(w, 2e-4 * 200**1.5 * 300, 0.02), f"rate: a function of nNodes ({w:.1f} s)")
 
 
+def test_fit_both_stores():
+    """Plain `fit` reads both stores as plan does: the local reading wins."""
+    keep = {k: os.environ.pop(k, None) for k in ("NS3_CAMPAIGN_PERF", "NS3_CAMPAIGN_CACHE")}
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            os.environ["NS3_CAMPAIGN_CACHE"] = d
+            row = {"kind": "perf", "id": "1", "arm": "x", "program": "p", "nNodes": 50, "time": 100}
+            for path, wall in ((cost.store_path(d), 9.0), (cost.shared_copy(d), 3.0)):
+                with open(path, "w") as f:
+                    f.write(json.dumps({**row, "wall_s": wall}) + "\n")
+            both, _e = run_main(["fit"])
+            local, _e = run_main(["fit", cost.store_path(d)])
+            mine = [ln for ln in both.splitlines() if ln.startswith("p\tx")]
+            check(mine and mine[0] in local, f"fit: the local reading wins ({both} / {local})")
+    finally:
+        os.environ.pop("NS3_CAMPAIGN_CACHE", None)
+        os.environ.update({k: v for k, v in keep.items() if v is not None})
+
+
 def test_refresh():
     """#514: seeding again gives an old store's rows the keys they lack."""
     new = cost.cells_samples(SMOKE)
@@ -669,6 +690,7 @@ if __name__ == "__main__":
     test_appends()
     test_rate()
     test_refresh()
+    test_fit_both_stores()
     test_shared()
     test_fit()
     test_config_fit()
