@@ -18,6 +18,8 @@
 #include "ns3/aodv-helper.h"
 #include "ns3/aodv-routing-protocol.h"
 #include "ns3/boolean.h"
+#include "ns3/constant-position-mobility-model.h"
+#include "ns3/double.h"
 #include "ns3/energy-source-container.h"
 #include "ns3/energy-source.h"
 #include "ns3/failure-schedule.h"
@@ -46,10 +48,12 @@
 #include "ns3/simple-net-device.h"
 #include "ns3/simulator.h"
 #include "ns3/stock-arms.h"
+#include "ns3/string.h"
 #include "ns3/test.h"
 #include "ns3/udp-header.h"
 #include "ns3/udp-socket-factory.h"
 #include "ns3/uinteger.h"
+#include "ns3/urban-obstacle-loss-model.h"
 #include "ns3/wifi-helper.h"
 #include "ns3/wifi-net-device.h"
 
@@ -3084,6 +3088,126 @@ private:
     }
 };
 
+// Set the Buildings attribute to argv[1] and nothing else: a malformed list
+// aborts, so the test runs this in a child process.
+int SetBuildingsMain(int, char** argv) {
+    CreateObject<UrbanObstacleShadowingLossModel>()->SetAttribute("Buildings",
+                                                                  StringValue(argv[1]));
+    return 0;
+}
+
+// --propagation=urban's building loss against hand-computed lines (#164). The
+// lines on a street grid are in urban-obstacle-cases.txt, which the preflight's
+// copy of the model is tested on too (python/tests/test_scenario_check.py).
+class UrbanObstacleLossTest : public TestCase {
+public:
+    UrbanObstacleLossTest()
+        : TestCase("urban: the building loss of hand-computed lines, both ways, and the "
+                   "building list's parser (#164)") {}
+
+private:
+    static constexpr double kTol = 1e-9;
+
+    // The loss of a -> b, and that b -> a and the received power agree with it.
+    double Loss(Ptr<UrbanObstacleShadowingLossModel> model, const Vector& a, const Vector& b) {
+        const double loss = model->ObstacleLossDb(a, b);
+        NS_TEST_EXPECT_MSG_EQ_TOL(model->ObstacleLossDb(b, a), loss, kTol,
+                                  "the loss is the same both ways: " << a << " " << b);
+        auto na = CreateObject<ConstantPositionMobilityModel>();
+        auto nb = CreateObject<ConstantPositionMobilityModel>();
+        na->SetPosition(a);
+        nb->SetPosition(b);
+        NS_TEST_EXPECT_MSG_EQ_TOL(model->CalcRxPower(16.0, na, nb), 16.0 - loss, kTol,
+                                  "the loss comes off the received power: " << a << " " << b);
+        return loss;
+    }
+
+    void DoRun() override {
+        const std::string path = std::string(NS_TEST_SOURCEDIR) + "/urban-obstacle-cases.txt";
+        std::ifstream in(path);
+        NS_TEST_ASSERT_MSG_EQ(in.is_open(), true, "cannot read " << path);
+        // The file's defaults must be the attributes' own; then every line again
+        // with other losses, so a constant in the code cannot pass for an attribute.
+        double dbPerCut = -1.0, dbPerMeter = -1.0;
+        const double otherCut = 2.5, otherMeter = 0.125;
+        std::size_t cases = 0;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream f(line);
+            if (line.rfind("defaults ", 0) == 0) {
+                std::string word;
+                f >> word >> dbPerCut >> dbPerMeter;
+                continue;
+            }
+            double areaX, areaY, street, walls, metres;
+            uint32_t blocksX, blocksY;
+            Vector a, b;
+            f >> areaX >> areaY >> blocksX >> blocksY >> street >> a.x >> a.y >> b.x >> b.y >>
+                walls >> metres;
+            NS_TEST_ASSERT_MSG_EQ(f.fail(), false, "malformed case: " << line);
+            auto model = CreateObject<UrbanObstacleShadowingLossModel>();
+            model->SetAttribute("AreaX", DoubleValue(areaX));
+            model->SetAttribute("AreaY", DoubleValue(areaY));
+            model->SetAttribute("BlocksX", UintegerValue(blocksX));
+            model->SetAttribute("BlocksY", UintegerValue(blocksY));
+            model->SetAttribute("StreetWidth", DoubleValue(street));
+            NS_TEST_EXPECT_MSG_EQ_TOL(Loss(model, a, b), walls * dbPerCut + metres * dbPerMeter,
+                                      kTol, "default losses: " << line);
+            model->SetAttribute("DbPerCut", DoubleValue(otherCut));
+            model->SetAttribute("DbPerMeter", DoubleValue(otherMeter));
+            NS_TEST_EXPECT_MSG_EQ_TOL(Loss(model, a, b), walls * otherCut + metres * otherMeter,
+                                      kTol, "DbPerCut 2.5, DbPerMeter 0.125: " << line);
+            ++cases;
+        }
+        NS_TEST_ASSERT_MSG_GT(cases, 0u, "no case in " << path);
+
+        // An explicit list replaces the grid. Two buildings, 100..200 and 300..350 m
+        // along x: the line at y = 50 cuts four walls and runs 150 m inside.
+        auto model = CreateObject<UrbanObstacleShadowingLossModel>();
+        const Vector west(0, 50, 0), east(400, 50, 0);
+        const double grid = Loss(model, west, east);
+        const std::string two = "100,0,200,100; 300,0,350,100;";
+        model->SetAttribute("Buildings", StringValue(two));
+        NS_TEST_EXPECT_MSG_EQ_TOL(Loss(model, west, east), 4 * dbPerCut + 150 * dbPerMeter, kTol,
+                                  "two listed buildings");
+        NS_TEST_EXPECT_MSG_EQ_TOL(Loss(model, Vector(150, 50, 0), Vector(250, 50, 0)),
+                                  dbPerCut + 50 * dbPerMeter, kTol, "from inside one, out");
+        NS_TEST_EXPECT_MSG_EQ_TOL(Loss(model, Vector(0, 150, 0), Vector(400, 150, 0)), 0.0, kTol,
+                                  "past both: the grid's own blocks are gone");
+        StringValue back;
+        model->GetAttribute("Buildings", back);
+        NS_TEST_EXPECT_MSG_EQ(back.Get(), two, "the attribute reads back as given");
+        for (const std::string empty : {"", " ; "}) {
+            model->SetAttribute("Buildings", StringValue(empty));
+            NS_TEST_EXPECT_MSG_EQ_TOL(Loss(model, west, east), grid, kTol,
+                                      "an empty list is the street grid: '" << empty << "'");
+        }
+
+        // Each malformed list stops the run and names the building at fault.
+        const std::vector<std::pair<std::string, std::string>> bad{
+            {"100,0,200", "100 0 200"},
+            {"100,0,200,x", "100 0 200 x"},
+            {"200,0,100,100", "200 0 100 100"},
+            {"100,100,200,100", "100 100 200 100"},
+            {"100,0,200,100;300,0,250,100", "300 0 250 100"},
+        };
+        std::vector<std::vector<std::string>> runs{{two}};
+        for (const auto& [spec, item] : bad) runs.push_back({spec});
+        const std::vector<ChildRun> res =
+            RunHarnessInChildren(runs, true, &SetBuildingsMain, "set-buildings");
+        NS_TEST_EXPECT_MSG_EQ(res[0].status, 0, "a valid list is accepted: " << res[0].errors);
+        for (std::size_t i = 0; i < bad.size(); ++i) {
+            NS_TEST_EXPECT_MSG_NE(res[i + 1].status, 0, "refused: " << bad[i].first);
+            NS_TEST_EXPECT_MSG_NE(
+                res[i + 1].errors.find("--buildings: '" + bad[i].second +
+                                       "' is not 'xmin,ymin,xmax,ymax'"),
+                std::string::npos,
+                "the message names the building: " << bad[i].first << ": " << res[i + 1].errors);
+        }
+    }
+};
+
 class RoutingBenchTestSuite : public TestSuite {
 public:
     RoutingBenchTestSuite() : TestSuite("routing-bench", BENCH_TEST_TYPE_UNIT) {
@@ -3110,6 +3234,7 @@ public:
         AddTestCase(new ArmBookedFateTest, BENCH_TEST_QUICK);
         AddTestCase(new EnergySourceTest, BENCH_TEST_QUICK);
         AddTestCase(new WsnConvergecastTest, BENCH_TEST_QUICK);
+        AddTestCase(new UrbanObstacleLossTest, BENCH_TEST_QUICK);
     }
 };
 

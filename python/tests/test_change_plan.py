@@ -1041,6 +1041,8 @@ def _collect_damaged_store():
                 code, err = collect(plan, work, None, os.path.join(d, "out"), redispatch=True)
                 expect(code == 1 and cp.read_log(work) == {"quiet/sat": good},
                        f"damaged-store-{name}", (code, cp.read_log(work), err))  # fmt: skip
+                expect(err.index("dropped 1 label") < err.index("cost sample"),
+                       f"damaged-store-{name}: the samples are recorded last", err)  # fmt: skip
     finally:
         if old is None:
             os.environ.pop("NS3_CAMPAIGN_PERF", None)

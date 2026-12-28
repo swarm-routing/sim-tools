@@ -231,15 +231,15 @@ def test_repeated_point(tmp):
             check(want in proc.stderr, f"{args}: no {want!r} in {proc.stderr!r}")
     check(not os.path.exists(out), "a refused export wrote its file")
     # Lenient: the later file's numbers, the unpaired verdict, and a warning.
-    proc = run(SWEEP, one, two, "--vs", before, "--lenient")
-    line = next(ln for ln in proc.stdout.splitlines() if ln.startswith("area"))
-    check("-30.0" in line and line.endswith("WORSE"), f"lenient: {proc}")
-    check("PAIRED-" not in proc.stdout, f"lenient, another file's verdict: {proc}")
-    check(one in proc.stderr and two in proc.stderr, f"lenient does not say why: {proc}")
     # The same when the later file's sibling is skipped for a missing column.
-    write(tmp, "rep-two-runs.csv", "kind,group,x,protocol,run,delay99_ms,nrl\n")
-    proc = run(SWEEP, one, two, "--vs", before, "--lenient")
-    check("PAIRED-" not in proc.stdout, f"lenient, sibling skipped: {proc}")
+    for sibling in (False, True):
+        if sibling:
+            write(tmp, "rep-two-runs.csv", "kind,group,x,protocol,run,delay99_ms,nrl\n")
+        proc = run(SWEEP, one, two, "--vs", before, "--lenient")
+        line = next((ln for ln in proc.stdout.splitlines() if ln.startswith("area")), "")
+        check(proc.returncode == 0 and "-30.0" in line, f"lenient, sibling {sibling}: {proc}")
+        check(line.endswith(" WORSE") and "PAIRED-" not in proc.stdout, f"lenient: {proc}")
+        check(one in proc.stderr and two in proc.stderr, f"lenient does not say why: {proc}")
     # Different points in two files stay fine, and --group reads only its own.
     other = side("rep-other", 60, group="pause")
     clean = run(SWEEP, one, other, "--vs", before)
@@ -247,6 +247,8 @@ def test_repeated_point(tmp):
     more = side("rep-more", 60, group="pause")
     proc = run(SWEEP, one, other, more, "--vs", before, "--group", "area")
     check(proc.stdout.startswith("group") and proc.stderr == "", f"--group: {proc}")
+    proc = run(SWEEP, one, two, other, more, "--vs", before)
+    check("(and 1 more repeated point(s))" in proc.stderr, f"two repeated points: {proc}")
     print("ok   csv: a point in two files of one side gets no other file's verdict (#594)")
 
 
