@@ -225,8 +225,9 @@ def ns(**kw):
     return argparse.Namespace(**base)
 
 
-def dispatch(plan, work, fake, **kw):
-    cp.gh = fake
+def dispatch(plan, work, fake, code=False, **kw):
+    """Its stderr; with `code`, how it exited is the last line."""
+    cp.gh, end = fake, "exit 0"
     with (
         contextlib.redirect_stderr(io.StringIO()) as err,
         contextlib.redirect_stdout(io.StringIO()),
@@ -235,7 +236,8 @@ def dispatch(plan, work, fake, **kw):
             cp.cmd_dispatch(plan, ns(work=work, **kw))
         except SystemExit as e:
             print(e, file=sys.stderr)
-    return err.getvalue()
+            end = f"exit {int(bool(e.code))}"
+    return err.getvalue() + (end if code else "")
 
 
 @case("jobs: labels, seed blocks, input overrides and arm attributes")
@@ -1685,6 +1687,8 @@ def _collect_lost():
                and cp.read_log(work) == {}, "lost", (code, err))  # fmt: skip
         # Nothing says that what was collected from them then was wrong.
         expect(os.path.exists(old) and "smaller seed blocks" not in err, "lost-kept", err)
+        got = cp.read_dropped(work)
+        expect(got == {"11": "lost", "12": "lost"}, "lost-recorded", got)
 
 
 @case(
@@ -1714,7 +1718,8 @@ def _dispatch_killed():
                 expect(f"control/grid (run {rid})" in err, "killed-dry-run", err)
                 # Stopped at the cap, it still names the cell it held back.
                 if status == "queued":  # later, the other cell is sent
-                    err = dispatch(plan, work, fake, arm="control", cap=1)
+                    err = dispatch(plan, work, fake, arm="control", cap=1, code=True)
+                    expect(err.endswith("exit 1"), "killed-cap-exit", err)
                     expect("cap 1 reached" in err and f"control/grid (run {rid})" in err
                            and len(fake.dispatched) == total, "killed-cap", err)  # fmt: skip
                 err = dispatch(plan, work, fake, arm="control", cap=99)
@@ -1773,6 +1778,8 @@ def _own_runs():
     got = cp.unkeyed_run(runs, "t", {"a/b": "6"}, check)
     expect(got == 3, "own-newest", got)
     expect(cp.unkeyed_run(runs[1:2] + runs[3:], "t", {"a/b": "6"}, check) is None, "own-none", "")
+    got = cp.unkeyed_run(runs, "t", {"a/b": "6"}, check, {"3": "rejected"})
+    expect(got == 1, "own-dropped", got)
 
     pages = {("queued", "1"): [{"id": i, "display_title": "x"} for i in range(100)],
              ("queued", "2"): [{"id": 200, "display_title": "t"}],
@@ -1794,6 +1801,56 @@ def _own_runs():
             plan = {"dependencies": {"swarm-core": commit}}
             got = cp.own_deps_problem(plan, {"deps": {"swarm-core": CORE2}}, d, 7, SHA)
             expect(why in got and bool(got) == bool(why), "own-deps", got)
+
+
+@case("dispatch: a run that collect --redispatch dropped is not taken for its cell again (#603)")
+def _dropped_runs():
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d)
+        for caller in (CALLER, KEY_CALLER):
+            work = os.path.join(d, "keyed" if caller == KEY_CALLER else "plain")
+            fake = FakeGh(caller=caller, modules=KEY_MODULES if caller == KEY_CALLER else "")
+            dispatch(plan, work, fake, arm="control", cap=99)
+            log = cp.read_log(work)
+            rid = log["control/grid"]
+            for r in fake.runs:
+                r.update(status="completed", conclusion="success")
+            # Its results stay on GitHub, and lack a seed: dispatch must not find them again.
+            name, text = fake.cells.get(int(rid), ("benchmark-cell", ""))
+            text = text.replace("##RUN## 1 ", "##RUN## 999 ") or "##RUN## 1 anthocnet 1\n"
+            fake.cells[int(rid)] = (name, text)
+            cp.drop_runs(work, {("control/grid", rid): "rejected"})
+            expect(cp.read_log(work) == {k: v for k, v in log.items() if k != "control/grid"}
+                   and cp.read_dropped(work) == {rid: "rejected"}, "dropped-row", "")  # fmt: skip
+            total = len(fake.dispatched)
+            err = dispatch(plan, work, fake, arm="control", cap=99)
+            expect(len(fake.dispatched) == total + 1
+                   and cp.read_log(work)["control/grid"] not in ("", rid), "dropped", err)  # fmt: skip
+
+
+@case("dispatch: the first run it finds sets the campaign's dependencies (#603)")
+def _found_deps():
+    with tempfile.TemporaryDirectory() as d:
+        plan, work, fake = plan_of(d), os.path.join(d, "w"), FakeGh()
+        sha, image = cp.pin(plan, "control")
+        dispatch(plan, work, fake, arm="control", cap=99)
+        log = cp.read_log(work)
+        log_file(work, "")
+        for (label, *_x, wf, inp), deps in zip(
+            [j for j in cp.jobs(plan) if j[2] == "control"], (DEPS, DEPS2, DEPS, DEPS)
+        ):
+            harness, args, _v = cp.legacy_command(wf, inp, plan["program"])
+            text = f"##ARGS## {harness} {args}\n" + prov(sha, image, deps=deps)
+            text += "" if "--runs" in args else "##BENCH## anthocnet 1\n"
+            fake.cells[int(log[label])] = ("benchmark-cell", every_seed(args, text) or text)
+        for r in fake.runs:
+            r.update(status="completed", conclusion="success")
+        total = len(fake.dispatched)
+        err = dispatch(plan, work, fake, arm="control", cap=99)
+        now = cp.read_log(work)
+        expect(cp.load_state(work)["deps"]["swarm-core"] == CORE, "found-deps", err)
+        expect([k for k in log if now[k] != log[k]] == [list(log)[1]]
+               and len(fake.dispatched) == total + 1, "found-deps-other", (log, now))  # fmt: skip
 
 
 @case("collect: a failed run that declares no seeds says so (#604)")
@@ -2420,6 +2477,14 @@ def _rolling_refresh():
         expect(f"image {TAG} = {ROLL1} (what the tag names now" in err
                and cp.load_state(work)["images"] == {TAG: ROLL2}, "rolling-refresh-dry-run",
                err)  # fmt: skip
+        # A cell collected on the recorded digest whose artifact is gone: its file stays.
+        lost = os.path.join(d, "lost")
+        shutil.copytree(work, lost)
+        cp.drop_runs(lost, {("control/grid", "7"): "lost"})
+        err = dispatch(rolling_of(d), lost, FakeGh(), cap=10, reuse=False)
+        expect("so the recorded digest stays" in err
+               and cp.load_state(lost)["images"] == {TAG: ROLL2}, "rolling-lost", err)  # fmt: skip
+        cp.drop_runs(work, {("control/grid", "7"): "rejected"})
         fake = FakeGh()
         dispatch(rolling_of(d), work, fake, cap=10, reuse=False)
         expect({b["inputs"]["image"] for _u, b in fake.dispatched} == {ROLL1}

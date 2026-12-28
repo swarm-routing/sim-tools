@@ -762,6 +762,74 @@ def test_resend():
         os.chdir(old)
 
 
+def test_resend_guards():
+    """#612's review: what a drop may not undo, and what a held cell may not hide."""
+    old, cache = os.getcwd(), cp.CACHE
+    os.chdir(os.path.join(HERE, "..", ".."))
+    path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan = cp.load_plan(path)
+    labels = [j[0] for j in cp.jobs(plan)]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cp.CACHE = os.path.join(d, "cache")
+            work, out = os.path.join(d, "work"), os.path.join(d, "runs")
+            # A successful run without all its seeds: its artifact stays, under the cell's key.
+            fake = cp.gh = FakeGitHub(plan, partial=[labels[0]])
+            run(["build", path, "--work", work])
+            run(["dispatch", path, "--work", work])
+            log, sent = cp.read_log(work), len(fake.dispatched)
+            with open(os.path.join(work, "reused.tsv"), "w") as f:  # what it was run to replace
+                f.write(f"{labels[0]}\trun:7\n{labels[1]}\trun:8\n")
+            run(["collect", path, "--work", work, "--out", out, "--redispatch"])
+            check(
+                labels[0] not in cp.read_log(work) and cp.read_reused(work) == {labels[1]: "run:8"},
+                "collect --redispatch: a dropped cell does not fall back to an older source",
+            )
+            os.remove(os.path.join(work, "reused.tsv"))
+            fake.partial = ()
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent + 1
+                and cp.read_log(work)[labels[0]] != log[labels[0]],
+                f"dispatch: the rejected run is not found by its key again ({code})",
+            )  # fmt: skip
+
+            # A label dropped after the budget and the step limit were checked.
+            sent, rid = len(fake.dispatched), cp.read_log(work)[labels[0]]
+
+            def meanwhile(*args, **k):
+                if "status=queued" in args[0] and "per_page=100" in args[0]:
+                    cp.change_plan.drop_runs(work, {(labels[0], rid): "rejected"})
+                return fake(*args, **k)
+
+            cp.gh = meanwhile
+            code, _o, err = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent
+                and f"dropped from runs.tsv meanwhile, run dispatch again: {labels[0]}" in err,
+                f"dispatch: sends no cell its guards did not check ({code}, {err})",
+            )  # fmt: skip
+
+            # The cap is reached before the held cell's turn.
+            cp.gh = fake
+            last = labels[-1]
+            fake.runs[int(log[last])].update(status="in_progress", conclusion=None)
+            os.remove(os.path.join(work, "runs.tsv"))
+            for r in fake.artifacts:
+                fake.expired.add(r)
+            shutil.rmtree(cp.CACHE, ignore_errors=True)
+            fake.active = 99
+            code, _o, err = run(["dispatch", path, "--work", work])
+            check(
+                "cap" in err and code and f"{last} (run {log[last]})" in code
+                and len(fake.dispatched) == sent,
+                f"dispatch: at the cap, a held cell further on is named, and it fails ({code})",
+            )  # fmt: skip
+    finally:
+        cp.CACHE = cache
+        os.chdir(old)
+
+
 def test_build_inline():
     # build --inline: the plan's text as campaign-image.yml's plan_toml (#448).
     plan = example()
@@ -1843,6 +1911,7 @@ if __name__ == "__main__":
         test_stage()
         test_campaign()
         test_resend()
+        test_resend_guards()
         test_build_inline()
         test_recover()
         test_pinned_base()

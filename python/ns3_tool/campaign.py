@@ -55,6 +55,8 @@ ports: throttling, the run log, collect from artifacts).
     state.json   image (by digest), tag, image_run, ref, plan, image_inputs, date
     runs.tsv     label<TAB>run id, one line per dispatched cell
     reused.tsv   label<TAB>source, one line per reused cell (#94)
+    dropped.tsv  label<TAB>run id<TAB>rejected, one line per run that `collect
+                 --redispatch` dropped: `dispatch` never takes it again (#603)
 
 A campaign whose dispatching session is gone (#459): in a new session, with
 an empty --work, `recover PLAN` rebuilds state.json and runs.tsv from GitHub,
@@ -721,6 +723,18 @@ def read_reused(work):
         return dict(line.rstrip("\n").split("\t")[:2] for line in f if "\t" in line)
 
 
+def forget_reused(work, labels):
+    """Drop `labels` from reused.tsv: a cell run anew with --no-reuse and then dropped
+    must not fall back to the source it was run to replace (#603)."""
+    with change_plan.log_lock(work):
+        rows = read_reused(work)
+        if labels & set(rows):
+            p = os.path.join(work, "reused.tsv")
+            with open(p + ".tmp", "w") as f:
+                f.writelines(f"{k}\t{v}\n" for k, v in rows.items() if k not in labels)
+            os.replace(p + ".tmp", p)
+
+
 # --- the local cache and the reuse lookup (#94) ---------------------------------
 
 
@@ -841,7 +855,8 @@ def source_text(work, key, source):
 
 
 def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True):
-    """(source, text) of an earlier run of exactly this cell, or None (#94).
+    """(source, text) of an earlier run of exactly this cell, or None (#94), never
+    one that `collect --redispatch` dropped.
 
     Looks in the local cache, then a benchmarks checkout, then this
     repository's workflow artifacts. With verify, the text passes every check
@@ -857,8 +872,9 @@ def find_reuse(plan, state, work, label, args, key, benchmarks=None, verify=True
         return None
     if hit is None:
         live, expired = artifact_runs(key)
+        dropped = change_plan.read_dropped(work)
         for rid in live:
-            if run_state(rid) != "success":
+            if str(rid) in dropped or run_state(rid) != "success":
                 continue
             if not verify:
                 return f"run:{rid}", None
@@ -1337,15 +1353,21 @@ def cmd_dispatch(plan, a):
     cap = a.cap or plan["cap"]
     checked = False
     active = active_titled()
-    done = read_log(work)  # after it: a parallel dispatch's run is in one of them
-    waiting = {}  # label -> the active run that may be its own
+    now = read_log(work)  # after it: a parallel dispatch's run is in one of them
+    # What a parallel `collect --redispatch` dropped since is in neither estimate
+    # above: the next `dispatch` sends it.
+    held = [label for label in done if label not in now]
+    done.update(now)
+    waiting = {}  # label -> the active run that may be its own: never a second one (#603)
     for label, _cell, args in jobs(plan):
-        if label in done or (a.reuse and label in reused):
+        if not (label in done or (a.reuse and label in reused)):
+            title, _inputs = cell_inputs(plan, state, label, args)
+            if rid := change_plan.unlogged(active, title, done):
+                waiting[label] = rid
+    for label, _cell, args in jobs(plan):
+        if label in done or label in waiting or (a.reuse and label in reused):
             continue  # with --no-reuse a reused label runs, and its run then wins
         title, inputs = cell_inputs(plan, state, label, args)
-        if rid := change_plan.unlogged(active, title, done):  # never a second run of it (#603)
-            waiting[label] = rid
-            continue
         if a.reuse:
             key = job_key(plan, state, args)
             try:
@@ -1353,7 +1375,10 @@ def cmd_dispatch(plan, a):
             except RuntimeError as e:
                 sys.exit(f"reuse: {e}\n(a mismatch is an error; --no-reuse runs every cell anew)")
             if hit:
-                with open(os.path.join(work, "reused.tsv"), "a") as f:
+                with (
+                    change_plan.log_lock(work),
+                    open(os.path.join(work, "reused.tsv"), "a") as f,
+                ):
                     f.write(f"{label}\t{hit[0]}\n")
                 reused[label] = hit[0]
                 print(f"{label}\treused {hit[0]}")
@@ -1366,7 +1391,7 @@ def cmd_dispatch(plan, a):
                     file=sys.stderr,
                 )
                 if waiting:
-                    print(change_plan.held_text(waiting), file=sys.stderr)
+                    sys.exit(change_plan.held_text(waiting))
                 return
             time.sleep(POLL * 8)
         if not checked:  # once, before the first cell this call sends
@@ -1384,6 +1409,10 @@ def cmd_dispatch(plan, a):
         print(f"{label}\t{rid}")
     if waiting:
         sys.exit(change_plan.held_text(waiting))
+    if held:
+        print(f"dropped from runs.tsv meanwhile, run dispatch again: {', '.join(held)}",
+              file=sys.stderr)  # fmt: skip
+        return
     n, r = len(jobs(plan)), len(set(reused) - set(read_log(work)))
     print(f"all {n} job(s) dispatched" + (f" ({r} reused)" if r else ""), file=sys.stderr)
 
@@ -1538,9 +1567,8 @@ def cmd_collect(plan, a):
     if errs:
         note = ""
         if unusable and a.redispatch:
-            with change_plan.log_lock(work):  # read again: a dispatch may have logged runs since
-                kept = {k: v for k, v in read_log(work).items() if (k, v) not in unusable}
-                change_plan.write_log(work, kept)
+            change_plan.drop_runs(work, dict.fromkeys(unusable, "rejected"))
+            forget_reused(work, {label for label, _rid in unusable})
             note = f"\ndropped {len(unusable)} label(s) from {work}/runs.tsv; run dispatch again"
         elif unusable:
             note = (
