@@ -27,6 +27,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -212,7 +213,7 @@ class FakeGh:
 
 def ns(**kw):
     base = dict(arm=None, work=None, repo=None, workflow=None, cap=None, wait=False,
-                brief=False, src=None, redispatch=False, dry_run=False, reuse=True)  # fmt: skip
+                cells=None, require_dependencies=False, brief=False, src=None, redispatch=False, dry_run=False, reuse=True)  # fmt: skip
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -1163,6 +1164,67 @@ def validate(plan, fake, **kw):
     return 0, out.getvalue()
 
 
+@case("validate --cells: the stored cells against the plan alone (#454)")
+def _validate_cells():
+    def no_github(*_a, **_k):
+        raise AssertionError("validate --cells read GitHub")
+
+    prov = f"##PROV## commit={SHA} image={IMAGE} base={IMAGE} modules="
+    mods = f"swarm-core@{CORE},routing-bench@{BENCH},anthocnet@{SHA}"
+    good = f"##RUN## 1 anthocnet 1.0\n{prov}{mods}\n"
+    with tempfile.TemporaryDirectory() as d:
+        plan = plan_of(d, dependencies=PINS)
+        cells = os.path.join(d, "cells")
+        names = sorted({cp.out_name(plan, c, arm) for _l, c, arm, *_ in cp.jobs(plan)})
+
+        def go(change=None, plan=plan, **kw):
+            shutil.rmtree(cells, ignore_errors=True)
+            os.mkdir(cells)
+            for name in names:
+                with open(os.path.join(cells, name), "w") as f:
+                    f.write(good + good)  # two seed blocks in one file
+            with open(os.path.join(cells, "another-campaign.txt"), "w") as f:
+                f.write("no provenance\n")
+            if change:
+                with open(os.path.join(cells, names[0]), "w") as f:
+                    f.write(change)
+            return validate(plan, no_github, cells=cells, **kw)
+
+        code, out = go()
+        expect(code == 0 and f"ok, {len(names)} cell file(s), {2 * len(names)} ##PROV##" in out,
+               "cells-ok", (code, out))  # fmt: skip
+        for change, why in (  # each on the first of two blocks: every line is read
+            (good.replace(CORE, CORE2) + good, f"dependencies swarm-core {CORE2}, not {CORE}"),
+            (good.replace(f"modules={mods}", "") + good, "dependencies not named"),
+            (good.replace(f"commit={SHA}", f"commit={SHA2}") + good, f"commit {SHA2}, not {SHA}"),
+            (good.replace(f"image={IMAGE}", f"image={IMAGE2}") + good, "image digest"),
+            ("##RUN## 1 anthocnet 1.0\n", "no ##PROV## line"),
+        ):
+            code, _ = go(change)
+            expect(str(code).startswith(f"validate: {names[0]}: ") and why in str(code)
+                   and "\n" not in str(code), "cells-bad", (why, code))  # fmt: skip
+        code, out = go(
+            good.replace(f"modules={mods}", "").replace(f"base={IMAGE}", f"base={IMAGE2}")
+        )
+        expect(code == 0, "cells-prebuilt", (code, out))
+        go()
+        os.remove(os.path.join(cells, names[-1]))
+        code, _ = validate(plan, no_github, cells=cells)
+        expect(f"{names[-1]}: not read" in str(code), "cells-missing", code)
+        code, _ = go(plan=plan_of(d))
+        expect("names no dependencies" in str(code), "cells-none-named", code)
+        # a rolling image: held to the digest the campaign recorded, refused without it
+        work = os.path.join(d, "w")
+        code, _ = go(plan=rolling_of(d, dependencies=PINS), work=work)
+        expect("no digest recorded" in str(code), "cells-tag-unrecorded", code)
+        cp.save_state(work, {"images": {TAG: IMAGE}})
+        code, out = go(plan=rolling_of(d, dependencies=PINS), work=work)
+        expect(code == 0 and ": ok" in out, "cells-tag-recorded", (code, out))
+        cp.save_state(work, {"images": {TAG: IMAGE2}})
+        code, _ = go(plan=rolling_of(d, dependencies=PINS), work=work)
+        expect("image digest" in str(code), "cells-tag-other", code)
+
+
 @case("validate: the plan's dependencies and lock against the caller's (#454)")
 def _validate():
     if no_yaml():
@@ -1185,6 +1247,10 @@ def _validate():
                "in-step", (code, out))  # fmt: skip
         code, out = go(plan_of(d))
         expect(code == 0 and "names no dependencies" in out, "none-named", (code, out))
+        code, _ = go(plan_of(d), require_dependencies=True)
+        expect("names no dependencies" in str(code), "none-required", code)
+        code, out = go(plan_of(d, dependencies=PINS), require_dependencies=True)
+        expect(code == 0 and ": ok" in out, "required", (code, out))
         code, _ = go(plan_of(d, dependencies=dict(PINS, **{"swarm-core": CORE2})))
         expect(f"builds swarm-core {CORE}, not {CORE2}" in str(code), "stale", code)
         code, _ = go(plan_of(d, dependencies={"swarm-core": CORE}))

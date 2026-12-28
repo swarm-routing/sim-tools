@@ -11,7 +11,8 @@ epic #156). `ns3-campaign` routes a plan here when it has a `generation` key
 (a .yaml/.yml plan always does); the multi-protocol release plans
 (campaigns/*.toml) stay in campaign.py.
 
-    ns3-campaign validate PLAN                      # the plan's commits against the caller's (#454)
+    ns3-campaign validate PLAN [--require-dependencies]   # its commits against the caller's (#454)
+    ns3-campaign validate PLAN --cells DIR          # its stored cells against the plan (#454)
     ns3-campaign plan     PLAN                      # every job; dispatches nothing
     ns3-campaign dispatch PLAN [--arm A] [--cap N] [--wait] [--dry-run] [--no-reuse]
     ns3-campaign recover  PLAN [--arm A]            # state.json + runs.tsv rebuilt from GitHub (#497)
@@ -108,7 +109,14 @@ fails when an arm's `source_sha` locks another swarm-core (its
 swarm-core.lock) than its cells would build: the caller's own when it builds
 that repository, else the one its swarm-core module locks (an ns-3 adapter). A
 lock it cannot read (an older commit, a repository out of the session's reach)
-is not compared, and a line says so.
+is not compared, and a line says so. A plan without the key passes `validate`,
+which says that nothing was compared; `--require-dependencies` refuses it.
+`validate --cells DIR` holds the cells `collect` wrote, wherever they are kept
+now, to the plan alone: the file of every (cell, arm) of the plan must be in DIR,
+and each of its ##PROV## lines must name the arm's commit and image and the
+plan's `dependencies`, which it needs. It reads nothing from GitHub, so the
+command under a published result keeps its answer after the caller moved on.
+Other files in DIR are not read.
 An arm on a prebuilt image builds nothing, so nothing is compared for it (in
 `collect`: a cell whose ##PROV## base= is another digest than its image=); any
 other cell of a plan that names `dependencies` must name its own (modules=).
@@ -1534,8 +1542,41 @@ def write_log(work, log):
 # --- commands -----------------------------------------------------------------
 
 
+def validate_cells(plan, a):
+    """The stored cells in --cells DIR against the plan's own commits (#454)."""
+    if rolling_tags(plan):
+        work = work_dir(plan, a)
+        missing = set(rolling_tags(plan)) - set(roll(plan, load_state(work), "recorded", work))
+        if missing:
+            sys.exit(f"validate: {', '.join(sorted(missing))}: no digest recorded in {work}")
+    bad, lines = [], 0
+    files = dict.fromkeys((cell, arm) for _l, cell, arm, *_ in selected(plan, a))
+    for cell, arm in files:
+        name = out_name(plan, cell, arm)
+        try:
+            with open(os.path.join(a.cells, name), encoding="utf-8") as f:
+                provs = [prov_of(ln) for ln in f if ln.startswith("##PROV##")]
+        except (OSError, UnicodeDecodeError) as e:
+            bad.append(f"{name}: not read: {e}")
+            continue
+        lines += len(provs)
+        for prov in provs or [None]:
+            why = prov_problem(prov, *pin(plan, arm))
+            why = why or named_deps_problem(prov, pin(plan, arm)[0], plan["dependencies"])
+            if why:
+                bad.append(f"{name}: {why}")
+    if bad:
+        sys.exit("validate: " + "\nvalidate: ".join(dict.fromkeys(bad)))
+    print(f"{plan['_path']}: ok, {len(files)} cell file(s), {lines} ##PROV## line(s) in {a.cells}")
+
+
 def cmd_validate(plan, a):
-    """The plan's commits against what the caller builds at the campaign's ref (#454)."""
+    """The plan's commits against what the caller builds at the campaign's ref, or
+    with --cells against the cells it collected (#454)."""
+    if (a.require_dependencies or a.cells is not None) and not plan.get("dependencies"):
+        sys.exit(f"validate: {plan['_path']}: the plan names no dependencies: nothing to compare")
+    if a.cells is not None:
+        return validate_cells(plan, a)
     repo, wf = target(plan, a)
     ref = campaign_ref(plan, load_state(work_dir(plan, a)))
     pins = {arm: pin(plan, arm) for arm in sorted({j[2] for j in selected(plan, a)})}
@@ -2002,6 +2043,17 @@ def deps_problem(got, want):
     return "; ".join(bad)
 
 
+def named_deps_problem(prov, sha, named):
+    """Why a cell's ##PROV## does not hold the dependencies the plan names."""
+    if prebuilt_cell(prov):  # it built none of them
+        return ""
+    deps = deps_of(prov, sha, named)
+    if deps is None:
+        return "dependencies not named: no modules= in ##PROV## (the plan names them)"
+    why = deps_problem(deps, named)
+    return why and f"dependencies {why} (the plan)"
+
+
 def cmd_collect(plan, a):
     work = work_dir(plan, a)
     log = read_log(work)
@@ -2046,19 +2098,16 @@ def cmd_collect(plan, a):
             prov = prov_of(text)
             why = prov_problem(prov, sha, image)
             named = plan.get("dependencies")  # the plan's own (#454)
-            deps = None if why else deps_of(prov, sha, named)
-            if named and not why:
-                if prebuilt_cell(prov):  # it built none of them
-                    deps = None
-                elif deps is None:
-                    why = "dependencies not named: no modules= in ##PROV## (the plan names them)"
-            if deps is not None:  # one dependency set per campaign (#148)
-                if not named and "deps" not in state:
+            deps = None if why or named else deps_of(prov, sha)
+            if named:
+                why = why or named_deps_problem(prov, sha, named)
+            elif deps is not None:  # one dependency set per campaign (#148)
+                if "deps" not in state:
                     state["deps"] = deps
                     save_state(work, state)
-                why = deps_problem(deps, named or state["deps"])
+                why = deps_problem(deps, state["deps"])
                 if why:
-                    why = f"dependencies {why} ({'the plan' if named else 'state.json deps'})"
+                    why = f"dependencies {why} (state.json deps)"
             if why:
                 rejected.append((label, rid, why))
                 continue
@@ -2243,6 +2292,17 @@ def main(argv=None):
             s.add_argument(
                 "--workflow",
                 help="that caller workflow (default: plan's workflow, else benchmark-cell.yml)",
+            )
+        if name == "validate":
+            s.add_argument(
+                "--cells",
+                metavar="DIR",
+                help="check the plan's stored cells in DIR instead of the caller (#454)",
+            )
+            s.add_argument(
+                "--require-dependencies",
+                action="store_true",
+                help="refuse a plan that names no `dependencies`",
             )
         if name in ("plan", "verdicts"):
             s.add_argument(
