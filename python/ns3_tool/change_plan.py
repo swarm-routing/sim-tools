@@ -373,6 +373,9 @@ ARTIFACT = "benchmark-cell"  # what reusable-benchmark-cell.yml uploads; -<key> 
 ARTIFACT_RE = re.compile(rf"{ARTIFACT}(-[0-9a-f]{{64}})?")
 RESULTS = ("results.txt", "paper-results.txt", "satellite-results.txt")
 UNFINISHED = ("queued", "in_progress", "waiting", "requested", "pending")  # a run's status
+# The statuses of a run that was just sent, in the order it goes through them: listed in
+# that order, a run that moves on meanwhile is still seen.
+ACTIVE = ("requested", "queued", "in_progress")
 IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+@sha256:[0-9a-f]{64}")
 # An ns-3 base image, which holds no module: a cell on it builds its own.
 BASE_IMAGE_RE = re.compile(r"ghcr\.io/[a-z0-9._-]+/ns3(-dev)?[@:]")
@@ -1158,7 +1161,7 @@ class Unusable(RuntimeError):
 def active_titled(repo, wf):
     """{run-name: [run id]} of the workflow's runs that are queued or running (#603)."""
     out = {}
-    for status in ("queued", "in_progress"):  # in this order: a run that starts meanwhile is seen
+    for status in ACTIVE:
         page = 1
         while True:
             url = f"repos/{repo}/actions/workflows/{wf}/runs?status={status}"
@@ -1190,7 +1193,7 @@ def held_text(waiting):
 def active_runs(repo, wf):
     """Cell runs holding or waiting for a runner."""
     n = 0
-    for status in ("queued", "in_progress"):
+    for status in ACTIVE:
         out = gh(
             f"repos/{repo}/actions/workflows/{wf}/runs?status={status}&per_page=1",
             "--jq",

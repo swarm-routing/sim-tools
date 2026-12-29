@@ -731,7 +731,7 @@ def test_resend():
             sent, rid = len(fake.dispatched), int(now[bad])
             with open(os.path.join(work, "runs.tsv"), "w") as f:
                 f.writelines(f"{k}\t{v}\n" for k, v in rest.items())
-            for status in ("queued", "in_progress"):
+            for status in ("requested", "queued", "in_progress"):
                 fake.runs[rid].update(status=status, conclusion=None)
                 code, _o, _e = run(["dispatch", path, "--work", work])
                 check(
@@ -924,6 +924,63 @@ def test_resend_reused():
                 and cp.read_reused(work) == {**rest, label: f"run:{rid}"},
                 f"dispatch: then taken, not the source it replaces ({code})",
             )  # fmt: skip
+
+            # Killed between its writes to dropped.tsv and reused.tsv.
+            with open(os.path.join(work, "reused.tsv"), "w") as f:
+                f.writelines(f"{k}\t{v}\n" for k, v in was.items())
+            _c, out_s, _e = run(["status", path, "--work", work])
+            code, _o, _e = run(collect)
+            check(
+                f"{label}: not dispatched" in code and f"{label}\t-\tnot-dispatched" in out_s,
+                f"collect, status: a replaced source is not taken from reused.tsv ({code})",
+            )
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and cp.read_reused(work) == {**was, label: f"run:{rid}"},
+                f"dispatch: nor is it ({code})",
+            )
+
+            # The reused source is being run again, or GitHub does not say.
+            shutil.rmtree(cp.CACHE)
+            shutil.rmtree(os.path.join(work, "artifacts"))
+            fake.expired.add(rid)
+            fake.runs[rid].update(status="in_progress", conclusion=None)
+            now = cp.read_reused(work)
+
+            def silent(*a, **k):
+                if a[0].endswith(f"/actions/runs/{rid}"):
+                    raise RuntimeError("HTTP 502")
+                return fake(*a, **k)
+
+            for gh, why in ((fake, "running"), (silent, "unknown")):
+                cp.gh = gh
+                code, _o, _e = run([*collect, "--redispatch"])
+                check(
+                    "has no artifact" in code and "dropped" not in code
+                    and cp.read_reused(work) == now,
+                    f"collect --redispatch: a reused run whose state is {why} is kept ({code})",
+                )  # fmt: skip
+            cp.gh = fake
+            fake.expired.discard(rid)
+            fake.runs[rid].update(status="completed", conclusion="success")
+
+            # The cache entry goes between the read of its files and the timestamp.
+            cp.cache_put(key, cp.source_text(work, key, f"run:{rid}"), f"run:{rid}")
+            utime = os.utime
+
+            def late(p, *a, **k):
+                shutil.rmtree(p)
+                return utime(p, *a, **k)
+
+            os.utime = late
+            try:
+                check(cp.cache_get(key) is None, "cache_get: an entry removed meanwhile is a miss")
+            finally:
+                os.utime = utime
+            cp.gh = lambda url, *_a: "1" if "status=requested" in url else "0"
+            check(cp.active_runs() == 1, "the cap counts a requested run")
+            cp.gh = fake
+            cp.cache_put(key, cp.source_text(work, key, f"run:{rid}"), f"run:{rid}")
 
             # Two commands remove the cache entry of a dropped run at once.
             cp.change_plan.drop_runs(work, {(label, str(rid)): "rejected"})
