@@ -1750,7 +1750,7 @@ def _dispatch_killed():
             sat = next(r for r in fake.runs if r["id"] == int(log["control/sat"]))
             sat.update(status="completed", conclusion="failure")
             fake.cells.pop(sat["id"], None)
-            for status in ("queued", "in_progress"):
+            for status in ("queued", "requested", "in_progress"):
                 run["status"] = status
                 err = dispatch(plan, work, fake, arm="control", cap=99, dry_run=True)
                 expect(f"control/grid (run {rid})" in err, "killed-dry-run", err)
@@ -1819,7 +1819,8 @@ def _own_runs():
     got = cp.unkeyed_run(runs, "t", {"a/b": "6"}, check, {"3": "rejected"})
     expect(got == 1, "own-dropped", got)
 
-    pages = {("queued", "1"): [{"id": i, "display_title": "x"} for i in range(100)],
+    pages = {("requested", "1"): [],
+             ("queued", "1"): [{"id": i, "display_title": "x"} for i in range(100)],
              ("queued", "2"): [{"id": 200, "display_title": "t"}],
              ("in_progress", "1"): [{"id": 150, "display_title": "t"}]}  # fmt: skip
 
@@ -1831,6 +1832,9 @@ def _own_runs():
     active = cp.active_titled("o/r", "w.yml")
     expect(active["t"] == [200, 150], "active-pages", active["t"])
     expect(cp.unlogged(active, "t", {"a/b": "200"}) == 150, "active-logged", "")
+
+    cp.gh = lambda url, *_a: "1\n" if "status=requested" in url else "0\n"
+    expect(cp.active_runs("o/r", "w.yml") == 1, "active-requested", "")
 
     # The dependencies the plan names decide, whatever state.json recorded.
     with tempfile.TemporaryDirectory() as d:
