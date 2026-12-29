@@ -220,6 +220,9 @@ plan yet. Once it has finished, `dispatch` takes it by its key, as above, or,
 where the caller forwards none, by its name and the same checks (commit, image,
 command line, seeds, the campaign's dependencies); a run that is not this very
 cell is never recorded, and the job is sent. `--no-reuse` always sends it.
+The same holds for a run whose id GitHub's answer did not give (#619). Both
+need GitHub's run list to show the run: it can lag by minutes, and a `dispatch`
+run again before that sends the job twice.
 
 Finish a campaign with the ns3-campaign version that started it. What a key
 covers can change between versions (#559 took the dependencies out of a
@@ -1203,6 +1206,19 @@ def active_runs(repo, wf):
     return n
 
 
+def lagging(sent, active, state):
+    """How many of the `sent` runs may be active though GitHub's list does not
+    show them yet (#619). One in `active`, or over by `state`, leaves the set."""
+    listed = {rid for ids in active.values() for rid in ids}
+    for rid in sorted(sent):
+        try:
+            if rid in listed or state(rid) not in UNFINISHED:
+                sent.discard(rid)
+        except RuntimeError:  # no answer: it counts
+            pass
+    return len(sent)
+
+
 def runs_titled(repo, wf, title):
     """Ids of the workflow's dispatched runs whose run-name is `title`."""
     data = json.loads(
@@ -1212,13 +1228,15 @@ def runs_titled(repo, wf, title):
 
 
 def dispatch_run(repo, wf, ref, inputs, title):
-    """Dispatch and return the new run's id, found by its run-name `title`."""
+    """Dispatch and return the new run's id: GitHub's answer, else by its run-name `title`."""
     before = runs_titled(repo, wf, title)
-    gh(
+    out = gh(
         "-X", "POST", f"repos/{repo}/actions/workflows/{wf}/dispatches", "--input", "-",
-        stdin=json.dumps({"ref": ref, "inputs": inputs}),
+        stdin=json.dumps({"ref": ref, "inputs": inputs, "return_run_details": True}),
     )  # fmt: skip
-    for _ in range(30):  # the dispatch API returns no run id
+    if rid := json.loads(out or "{}").get("workflow_run_id"):
+        return rid
+    for _ in range(30):  # an answer without the id
         new = runs_titled(repo, wf, title) - before
         if new:
             return max(new)
@@ -1886,6 +1904,7 @@ def cmd_dispatch(plan, a):
               file=sys.stderr)  # fmt: skip
     cap = a.cap or plan["cap"]
     active = active_titled(repo, wf)  # before the log: a parallel dispatch's run is in one of them
+    fresh = set()  # this call's runs that GitHub's list may not show yet
     runs = None  # the caller's runs, listed once, and only when it forwards no key
     done = read_log(work)
     # A label a parallel `collect --redispatch` dropped since is not in the
@@ -1958,7 +1977,12 @@ def cmd_dispatch(plan, a):
             print(f"{label}\t{reused}\treused")
             counts["reuse"] += 1
             continue
-        while active_runs(repo, wf) >= cap:
+        while True:
+            late = 0
+            if fresh:
+                late = lagging(fresh, active_titled(repo, wf), lambda r: run_state(repo, r))
+            if late + active_runs(repo, wf) < cap:
+                break
             if not a.wait:
                 print(
                     f"cap {cap} reached; {len(read_log(work))} of {len(mine)} "
@@ -1974,6 +1998,7 @@ def cmd_dispatch(plan, a):
         if key:
             inputs["key"] = key
         rid = dispatch_run(repo, wf, ref, inputs, title)
+        fresh.add(rid)
         append_log(work, label, rid)
         print(f"{label}\t{rid}")
         counts["run"] += 1

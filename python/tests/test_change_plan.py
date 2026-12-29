@@ -130,6 +130,9 @@ class FakeGh:
     A dispatched run with a `key` succeeds at once and uploads
     benchmark-cell-<key>: a results.txt as the reusable cell writes it."""
 
+    answers_id = True  # GitHub's answer to return_run_details (#619)
+    lags = False  # its run list shows no dispatched run
+
     def __init__(self, active=0, caller=CALLER, modules=""):
         self.active = active
         self.caller, self.modules = caller, modules
@@ -212,9 +215,11 @@ class FakeGh:
                     f"##PROV## commit={i['source_sha']} ref=main run_id={self.next_id} attempt=1 "
                     f"image={i['image']} modules={self.modules} key={i['key']}\n",
                 )
+            if self.answers_id and body.get("return_run_details") is True:
+                return json.dumps({"workflow_run_id": self.next_id, "run_url": "", "html_url": ""})
             return ""
         if "event=workflow_dispatch" in url or "/runs?per_page=" in url:
-            return json.dumps({"workflow_runs": list(reversed(self.runs))})
+            return json.dumps({"workflow_runs": [] if self.lags else list(reversed(self.runs))})
         raise AssertionError(f"unexpected gh call {args}")
 
 
@@ -555,7 +560,7 @@ def _dispatch_cap():
         url, body = fake.dispatched[0]
         expect(url == "repos/swarm-routing/AntHocNet/actions/workflows/benchmark-cell.yml/dispatches",
                "dispatch-target", url)  # fmt: skip
-        expect(body == {"ref": "main", "inputs": {
+        expect(body == {"ref": "main", "return_run_details": True, "inputs": {
             "image": IMAGE, "source_sha": SHA, "harness": "anthocnet-compare",
             "args": "--scenario=paper --runs=20 --nNodes=50 --time=300 --areaX=1500 --pause=30 "
                     "--speed=20 --propagation=range --range=300 --diag --mobility=rwp "
@@ -1801,6 +1806,63 @@ def _dispatch_killed():
             err = dispatch(plan, work, fake, arm="control", cap=99)
             expect(cp.read_log(work)["control/grid"] == str(rid) and len(fake.dispatched) == total,
                    "killed-finished", (cp.read_log(work), rid, err))  # fmt: skip
+
+
+@case("dispatch: GitHub's run list lags behind a dispatch (#619)")
+def _run_id():
+    slept, sleep = [], cp.time.sleep
+    cp.time.sleep = slept.append
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            plan = plan_of(d)
+            fake, work = FakeGh(caller=KEY_CALLER, modules=KEY_MODULES), os.path.join(d, "id")
+            fake.lags = True
+            dispatch(plan, work, fake, arm="control", cap=99)
+            log = cp.read_log(work)
+            titles = {str(r["id"]): r["display_title"] for r in fake.runs}
+            expect(len(log) == len(fake.dispatched) > 1 and not slept
+                   and all(titles[r] == f"vtest/{k}" for k, r in log.items()),
+                   "run-id", (log, titles, slept))  # fmt: skip
+
+            fake, work = FakeGh(caller=KEY_CALLER, modules=KEY_MODULES), os.path.join(d, "name")
+            fake.answers_id = False
+            dispatch(plan, work, fake, arm="control", cap=99)
+            expect(cp.read_log(work).keys() == log.keys(), "run-id-by-name", cp.read_log(work))
+
+            # No id, and a list that lags for longer than dispatch waits: held, then taken.
+            fake, work = FakeGh(caller=KEY_CALLER, modules=KEY_MODULES), os.path.join(d, "lag")
+            fake.answers_id, fake.lags = False, True
+            try:
+                dispatch(plan, work, fake, arm="control", cap=99)
+                expect(False, "run-id-none", "no error")
+            except RuntimeError as e:
+                expect("no new run appeared" in str(e), "run-id-none", e)
+            run = fake.runs[-1]
+            label = run["display_title"].removeprefix("vtest/")
+            expect(cp.read_log(work) == {}, "run-id-unlogged", cp.read_log(work))
+            fake.answers_id, fake.lags, run["status"] = True, False, "queued"
+            err = dispatch(plan, work, fake, arm="control", cap=99)
+            expect(f"{label} (run {run['id']})" in err and len(fake.dispatched) == len(log),
+                   "run-id-held", err)  # fmt: skip
+            run.update(status="completed", conclusion="success")
+            dispatch(plan, work, fake, arm="control", cap=99)
+            expect(cp.read_log(work)[label] == str(run["id"]) and len(fake.dispatched) == len(log),
+                   "run-id-taken", cp.read_log(work))  # fmt: skip
+
+            # The cap counts what this call sent and the list does not show.
+            fake, work = FakeGh(caller=KEY_CALLER, modules=KEY_MODULES), os.path.join(d, "cap")
+
+            def queued(*args, **k):
+                if "status=" in args[0] and "per_page=1" in args[0].split("&"):
+                    return "0\n"
+                if re.search(r"/actions/runs/\d+$", args[0]):
+                    return json.dumps({"status": "queued", "conclusion": None})
+                return fake(*args, **k)
+
+            err = dispatch(plan, work, queued, arm="control", cap=1)
+            expect("cap 1 reached" in err and len(cp.read_log(work)) == 1, "run-id-cap", err)
+    finally:
+        cp.time.sleep = sleep
 
 
 @case("dispatch: which run of a cell's name may be taken, and which holds it back (#603)")

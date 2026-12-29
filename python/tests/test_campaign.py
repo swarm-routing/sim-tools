@@ -406,6 +406,10 @@ class FakeGitHub:
         )
         return "\n".join(out) + "\n"
 
+    new_status = None  # of a dispatched run, instead of completed
+    answers_id = True  # GitHub's answer to return_run_details (#619)
+    unlisted = ()  # the runs its list does not show yet
+
     def __call__(self, *args, stdin=None, binary=False):
         path = args[2] if args[0] == "-X" else args[0]
         m = re.match(r"repos/[^/]+/[^/]+/actions/workflows/([^/]+)/dispatches$", path)
@@ -421,8 +425,10 @@ class FakeGitHub:
                 "id": rid,
                 "display_title": title,
                 "wf": wf,
-                "status": "completed",
-                "conclusion": "failure"
+                "status": self.new_status or "completed",
+                "conclusion": None
+                if self.new_status
+                else "failure"
                 if self.failed and title.endswith(self.failed)
                 else "success",
                 "created_at": TODAY + "T10:00:00Z",
@@ -444,6 +450,8 @@ class FakeGitHub:
                 files = {"results.txt": self.results(inputs)}
                 name = "campaign-cell" + (f"-{inputs['key']}" if inputs.get("key") else "")
             self.artifacts[rid] = (name, self.zip_of(files))
+            if self.answers_id and body.get("return_run_details") is True:
+                return json.dumps({"workflow_run_id": rid, "run_url": "", "html_url": ""})
             return ""
         m = re.match(r"repos/[^/]+/[^/]+/actions/workflows/([^/]+)/runs\?(.*)$", path)
         if m:
@@ -453,7 +461,9 @@ class FakeGitHub:
             runs = [
                 r
                 for r in self.runs.values()
-                if r["wf"] == m[1] and (not status or r["status"] == status[1])
+                if r["wf"] == m[1]
+                and (not status or r["status"] == status[1])
+                and r["id"] not in self.unlisted
             ]
             runs.sort(key=lambda r: -r["id"])  # newest first, as GitHub lists them
             page = re.search(r"[?&]page=(\d+)", "&" + m[2])
@@ -559,7 +569,8 @@ def test_campaign():
             check(len(cmds) == 1 + 3 * 3, "manifest: the image dispatch, then 3 commands per job")
             sent = [json.loads(shlex.split(c)[-1]) for c in cmds[0:2]]
             check(
-                sent == [fake.dispatched[0][1], fake.dispatched[1][1]],
+                [{**c, "return_run_details": True} for c in sent]  # it shapes the answer only
+                == [fake.dispatched[0][1], fake.dispatched[1][1]],
                 "manifest: the dispatch commands send exactly the requests made",
             )
             other = os.path.join(d, "copy.toml")
@@ -764,6 +775,93 @@ def test_resend():
     finally:
         cp.CACHE = cache
         os.chdir(old)
+
+
+def test_run_id():
+    """#619: GitHub's run list lags behind a dispatch."""
+    old, cache, sleep = os.getcwd(), cp.CACHE, cp.time.sleep
+    os.chdir(os.path.join(HERE, "..", ".."))
+    path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan = cp.load_plan(path)
+    labels = [j[0] for j in cp.jobs(plan)]
+    everything = range(10**9)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cp.CACHE = os.path.join(d, "cache")
+            slept = []
+            cp.time.sleep = slept.append
+
+            def start(name):
+                fake, work = FakeGitHub(plan), os.path.join(d, name)
+                cp.gh = fake
+                run(["build", path, "--work", work])
+                slept.clear()
+                return fake, work, ["dispatch", path, "--work", work, "--no-reuse"]
+
+            fake, work, cmd = start("id")
+            fake.unlisted = everything
+            code, _o, _e = run(cmd)
+            log = cp.read_log(work)
+            check(
+                code is None and not slept and list(log) == labels
+                and all(fake.runs[int(r)]["display_title"].endswith(k) for k, r in log.items()),
+                f"dispatch: takes the id GitHub answers, whatever its list shows ({code}, {log})",
+            )  # fmt: skip
+
+            fake, work, cmd = start("no-id")
+            fake.answers_id = False
+            code, _o, _e = run(cmd)
+            check(
+                code is None and list(cp.read_log(work)) == labels,
+                f"dispatch: without an id, the run is found by its name ({code})",
+            )
+
+            # No id, and a list that lags for longer than dispatch waits.
+            fake, work, cmd = start("lag")
+            fake.answers_id, fake.unlisted = False, everything
+            try:
+                run(cmd)
+                check(False, "dispatch: no id and no listed run is an error")
+            except RuntimeError as e:
+                check("no new run appeared" in str(e), f"dispatch: says so ({e})")
+            sent, rid = len(fake.dispatched), max(fake.runs)
+            check(cp.read_log(work) == {}, "dispatch: the run it did not find is not logged")
+            fake.answers_id, fake.unlisted = True, ()
+            fake.runs[rid].update(status="in_progress", conclusion=None)
+            code, _o, _e = run(cmd[:-1])
+            check(
+                code and f"{labels[0]} (run {rid})" in code
+                and len(fake.dispatched) == sent + len(labels) - 1,
+                f"dispatch: once listed, it is held, not sent twice ({code})",
+            )  # fmt: skip
+            fake.runs[rid].update(status="completed", conclusion="success")
+            code, _o, _e = run(cmd[:-1])
+            check(
+                code is None and len(fake.dispatched) == sent + len(labels) - 1
+                and cp.read_reused(work) == {labels[0]: f"run:{rid}"},
+                f"dispatch: finished, it is taken ({code})",
+            )  # fmt: skip
+
+            # The cap counts what this call sent and the list does not show.
+            fake, work, cmd = start("cap")
+            fake.unlisted, fake.new_status = everything, "queued"
+            code, _o, err = run([*cmd, "--cap", "1"])
+            check(
+                "cap 1 reached" in err and len(cp.read_log(work)) == 1,
+                f"dispatch: the cap counts a run the list does not show ({err})",
+            )
+    finally:
+        cp.CACHE, cp.time.sleep = cache, sleep
+        os.chdir(old)
+
+    def state(rid):
+        if rid == 4:
+            raise RuntimeError("HTTP 404")
+        return {1: "success", 2: "queued", 3: "queued"}[rid]
+
+    sent = {1, 2, 3, 4}
+    n = cp.change_plan.lagging(sent, {"t": [3]}, state)
+    check(n == 2 and sent == {2, 4}, f"lagging: listed or over leaves, no answer counts ({sent})")
 
 
 def test_resend_guards():
@@ -2103,6 +2201,7 @@ if __name__ == "__main__":
         test_stage()
         test_campaign()
         test_resend()
+        test_run_id()
         test_resend_guards()
         test_resend_reused()
         test_build_inline()
