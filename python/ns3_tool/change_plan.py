@@ -36,7 +36,9 @@ label is logged.
                  freeze: true, ref ({branch, sha, tag}); with rolling_image:
                  true, images (tag -> digest ref); deps, from the first collect
     runs.tsv     label<TAB>run id[<TAB>reused], one line per dispatched job
-    runs.lock    held while runs.tsv is written, empty
+    dropped.tsv  label<TAB>run id<TAB>why (rejected | lost), one line per run that
+                 `collect --redispatch` dropped: `dispatch` never takes it again
+    runs.lock    held while these are written, empty
 
 A campaign whose dispatching session is gone (#497): in a new session, with
 an empty --work, `recover PLAN` rebuilds state.json and runs.tsv from the
@@ -96,7 +98,9 @@ digest. An arm's `pins` entry overrides either for that arm. `collect` reads
 each cell's ##PROV## line and rejects a cell whose commit= or image digest is
 not its arm's pin; it lists the rejected labels for re-dispatch, and
 `--redispatch` drops them from runs.tsv so the next `dispatch` sends them
-again. So it rejects a run that is not whole (#604): one that finished without
+again; so it does with a successful run whose artifact is gone (expired after 7
+days), but never with one still running, or when GitHub does not answer (#603).
+Never edit runs.tsv for this. It also rejects a run that is not whole (#604): one that finished without
 success (not looked at with `--from`; one still running is only not ready), or
 one that lacks a ##RUN## row for a seed of a protocol, or has one for a seed
 that is not the job's. A run that stops at its time limit does so again: cut
@@ -185,7 +189,8 @@ before the first dispatch, the one the tag names now (not recorded;
 reuses; `verdicts` prints `# image <tag> = <digest>` first, so the verdict
 lines carry the image. A new generation (or another `--work`) resolves
 afresh; so does `dispatch --no-reuse` while nothing is logged in runs.tsv,
-and never once a cell is (it then keeps the recorded digest and says so).
+and never once a cell is, or was collected before its artifact was gone (it
+then keeps the recorded digest and says so).
 
 Reuse (#94, #155): when the repository's caller forwards a `key` input to the
 reusable cell (its text names `inputs.key`; `dispatch` reads the caller at the
@@ -206,6 +211,15 @@ image and key, modules in build mode, ##ARGS##) and logs that run for the label
 `--dry-run` prints, per job not yet logged, its key and whether it would be
 reused or run, and dispatches nothing. A caller without `key` gets neither the
 key nor reuse (artifacts live 7 days, so reuse spans a week of change tests).
+
+A `dispatch` killed between GitHub's answer and its line in runs.tsv leaves a
+run that nothing logs (#603). While a run named `<generation>/<label>` is
+queued or running and not logged, the next `dispatch` holds that job back, sends
+the others, and ends with an error that names the run: nothing ties it to this
+plan yet. Once it has finished, `dispatch` takes it by its key, as above, or,
+where the caller forwards none, by its name and the same checks (commit, image,
+command line, seeds, the campaign's dependencies); a run that is not this very
+cell is never recorded, and the job is sent. `--no-reuse` always sends it.
 
 Finish a campaign with the ns3-campaign version that started it. What a key
 covers can change between versions (#559 took the dependencies out of a
@@ -1136,6 +1150,43 @@ def target(plan, a):
     return repo, getattr(a, "workflow", None) or plan["workflow"]
 
 
+class Unusable(RuntimeError):
+    """A finished run that no later `collect` can take: `--redispatch` drops its label.
+    Any other error (still running, GitHub does not answer) never drops one."""
+
+
+def active_titled(repo, wf):
+    """{run-name: [run id]} of the workflow's runs that are queued or running (#603)."""
+    out = {}
+    for status in ("queued", "in_progress"):  # in this order: a run that starts meanwhile is seen
+        page = 1
+        while True:
+            url = f"repos/{repo}/actions/workflows/{wf}/runs?status={status}"
+            runs = json.loads(gh(f"{url}&per_page=100&page={page}")).get("workflow_runs", [])
+            for r in runs:
+                out.setdefault(r.get("display_title"), []).append(r["id"])
+            if len(runs) < 100:
+                break
+            page += 1
+    return out
+
+
+def unlogged(active, title, log):
+    """The newest of the `active` runs named `title` that runs.tsv does not log, or None."""
+    logged = {str(rid) for rid in log.values()}
+    return max((rid for rid in active.get(title, []) if str(rid) not in logged), default=None)
+
+
+def held_text(waiting):
+    """What dispatch says of the labels it held back: {label: run id}."""
+    runs = ", ".join(f"{label} (run {rid})" for label, rid in waiting.items())
+    return (
+        f"{len(waiting)} job(s) not sent: {runs}: a run of that name is queued or running and "
+        "runs.tsv does not log it (a dispatch killed before its line?). Run dispatch again once "
+        "it finishes: it takes the run when it is this very cell, and sends the cell otherwise"
+    )
+
+
 def active_runs(repo, wf):
     """Cell runs holding or waiting for a runner."""
     n = 0
@@ -1249,9 +1300,10 @@ def run_state(repo, rid):
 def fetch(repo, rid, dest):
     """Extract run `rid`'s benchmark-cell artifact (benchmark-cell-<key> when keyed) into dest."""
     arts = json.loads(gh(f"repos/{repo}/actions/runs/{rid}/artifacts"))["artifacts"]
-    art = next((x for x in arts if ARTIFACT_RE.fullmatch(x["name"])), None)
+    found = [x for x in arts if ARTIFACT_RE.fullmatch(x["name"])]
+    art = next((x for x in found if not x.get("expired")), None)
     if art is None:
-        raise RuntimeError(f"run {rid} has no artifact '{ARTIFACT}' (expired after 7 days?)")
+        raise Unusable(f"run {rid} has no artifact '{ARTIFACT}' (expired after 7 days?)")
     data = gh(f"repos/{repo}/actions/artifacts/{art['id']}/zip", binary=True)
     with tempfile.NamedTemporaryFile(suffix=".zip") as z:
         z.write(data)
@@ -1465,8 +1517,9 @@ def prov_modules(sha, caller):
     return {f"{tok.split('=', 1)[0]}@{sha}" for tok in own} | {f"{d[1]}@{d[2]}" for d in deps}
 
 
-def keyed_run(repo, key):
-    """The newest successful run with an unexpired benchmark-cell-<key> artifact, or None."""
+def keyed_run(repo, key, dropped=()):
+    """The newest successful run with an unexpired benchmark-cell-<key> artifact that is
+    not one of `dropped` (run ids), or None."""
     data = json.loads(gh(f"repos/{repo}/actions/artifacts?name={ARTIFACT}-{key}&per_page=100"))
     rids = sorted(
         {
@@ -1476,6 +1529,7 @@ def keyed_run(repo, key):
         },
         reverse=True,
     )
+    rids = [rid for rid in rids if str(rid) not in dropped]
     return next((rid for rid in rids if run_state(repo, rid) == "success"), None)
 
 
@@ -1513,6 +1567,24 @@ def check_reused(repo, work, rid, sha, image, key, own, command, args):
     if want and (why := seeds_problem(want, text)):  # collect would reject it again (#604)
         bad.append(why)
     return "; ".join(bad)
+
+
+def unkeyed_run(runs, title, log, check, dropped=()):
+    """The newest successful one of `runs` named `title` that runs.tsv does not log, that
+    `collect --redispatch` did not drop (`dropped`, run ids) and that is this very cell (`check(run id)` finds nothing wrong), or None: what ties a run to a
+    cell where the caller forwards no key (#603)."""
+    logged = {str(rid) for rid in log.values()} | set(dropped)
+    for r in sorted(runs, key=lambda r: r["id"], reverse=True):
+        if r.get("display_title") != title or r.get("conclusion") != "success":
+            continue
+        if str(r["id"]) in logged:
+            continue
+        try:
+            if not check(r["id"]):
+                return r["id"]
+        except Unusable:  # no artifact left: nothing ties it to the cell
+            pass
+    return None
 
 
 # --- state --------------------------------------------------------------------
@@ -1567,6 +1639,27 @@ def write_log(work, log):
     with open(p + ".tmp", "w") as f:
         f.writelines(f"{label}\t{rid}\n" for label, rid in log.items())
     os.replace(p + ".tmp", p)  # a reader sees the old rows or the new ones
+
+
+def drop_runs(work, gone):
+    """Take `gone` ({(label, run id): "rejected" | "lost" | "replaced"}) out of runs.tsv, so that
+    `dispatch` sends those labels again, and into dropped.tsv, so that it never takes
+    one of these runs for its cell again. Reads the log anew: a `dispatch` may have
+    logged runs since, a replacement of a dropped one included."""
+    with log_lock(work):
+        with open(os.path.join(work, "dropped.tsv"), "a") as f:
+            f.writelines(f"{label}\t{rid}\t{why}\n" for (label, rid), why in gone.items())
+        write_log(work, {k: v for k, v in read_log(work).items() if (k, v) not in gone})
+
+
+def read_dropped(work):
+    """{run id: why} of the runs `dispatch` never takes again: "rejected" or "lost"
+    (`collect --redispatch`), "replaced" (a TOML plan's `dispatch --no-reuse`)."""
+    p = os.path.join(work, "dropped.tsv")
+    if not os.path.exists(p):
+        return {}
+    with open(p) as f:
+        return dict(line.rstrip("\n").split("\t")[1:3] for line in f if line.count("\t") == 2)
 
 
 # --- commands -----------------------------------------------------------------
@@ -1729,10 +1822,12 @@ def cmd_dispatch(plan, a):
     state = load_state(work)
     refresh = False
     if rolling_tags(plan):  # one digest per tag for the campaign's whole life
-        # before the guard, which prices the image the jobs will run (#580); saved after it
-        refresh = not a.reuse and not sent
+        # before the guard, which prices the image the jobs will run (#580); saved after it.
+        # A dropped run whose results are gone may have been collected before: its
+        # file ran on the recorded digest, and verdicts would name the new one.
+        refresh = not a.reuse and not sent and "lost" not in read_dropped(work).values()
         if not a.reuse and not refresh and state.get("images"):
-            print(f"--no-reuse: {work}/runs.tsv logs cells already, so the recorded digest "
+            print(f"--no-reuse: {work} logs or collected cells already, so the recorded digest "
                   "stays (start a new generation to follow the tag)", file=sys.stderr)  # fmt: skip
         if refresh and state.get("images"):
             state["pins"] = {}  # nothing ran on them: the arms' pins follow the new digest
@@ -1787,6 +1882,8 @@ def cmd_dispatch(plan, a):
         print(f"{repo} {wf} at {ref} forwards no `key`: no cell key, no reuse",
               file=sys.stderr)  # fmt: skip
     cap = a.cap or plan["cap"]
+    active = active_titled(repo, wf)  # before the log: a parallel dispatch's run is in one of them
+    runs = None  # the caller's runs, listed once, and only when it forwards no key
     done = read_log(work)
     # A label a parallel `collect --redispatch` dropped since is not in the
     # budget's estimate: the next `dispatch` sends it.
@@ -1802,6 +1899,11 @@ def cmd_dispatch(plan, a):
     if flagged or a.dry_run:
         print("\n".join(lines), file=sys.stderr)
     counts = {"reuse": 0, "run": 0}
+    # label -> the active run that may be its own: never a second run of it (#603)
+    waiting = {j[0]: unlogged(active, f"{plan['generation']}/{j[0]}", done)
+               for j in mine if j[0] not in done}  # fmt: skip
+    waiting = {label: rid for label, rid in waiting.items() if rid}
+    dropped = read_dropped(work)
     for label, cell, arm, jwf, inp in mine:
         if label in done:
             continue
@@ -1809,11 +1911,33 @@ def cmd_dispatch(plan, a):
             sys.exit(f"cell '{cell}' is not [a-z0-9][a-z0-9._-]*")
         harness, args, _version = legacy_command(jwf, inp, plan["program"])
         sha, image = pins[arm]
+        title = f"{plan['generation']}/{label}"
+        if label in waiting:
+            if a.dry_run:
+                print(f"{label}\t-\theld: run {waiting[label]} is active and not logged")
+            continue
         key = reused = None
         if caller is not None:
             built = for_image(caller, image)
             key = campaign_module().cell_key(image, cell_modules(repo, sha, built), harness, args)
-            reused = keyed_run(repo, key) if a.reuse else None
+            reused = keyed_run(repo, key, dropped) if a.reuse else None
+        elif a.reuse and not a.dry_run:
+
+            def wrong(rid, sha=sha, image=image, command=f"{harness} {args}", args=args):
+                return check_reused(
+                    repo, work, rid, sha, image, None, None, command, args
+                ) or own_deps_problem(plan, state, work, rid, sha)
+
+            runs = dispatched_runs(repo, wf) if runs is None else runs
+            if rid := unkeyed_run(runs, title, done, wrong, dropped):
+                append_log(work, label, rid)
+                prov = prov_of(results_text(os.path.join(work, "artifacts", str(rid))))
+                deps = None if plan.get("dependencies") else deps_of(prov, sha)
+                if deps is not None and "deps" not in state:  # as collect: the first run's
+                    state["deps"] = deps
+                    save_state(work, state)
+                print(f"{label}\t{rid}\tfound, not logged")
+                continue
         if a.dry_run:
             counts["reuse" if reused else "run"] += 1
             print(f"{label}\t{key or '-'}\t" + (f"reuse run {reused}" if reused else "run"))
@@ -1838,9 +1962,10 @@ def cmd_dispatch(plan, a):
                     "dispatched, run again later",
                     file=sys.stderr,
                 )
+                if waiting:
+                    sys.exit(held_text(waiting))
                 return
             time.sleep(POLL * 8)
-        title = f"{plan['generation']}/{label}"
         inputs = {"image": image, "source_sha": sha, "harness": harness, "args": args,
                   "cell": cell, "label": title}  # fmt: skip
         if key:
@@ -1851,11 +1976,15 @@ def cmd_dispatch(plan, a):
         counts["run"] += 1
     if a.dry_run:
         print(
-            f"{len(mine)} job(s): {len(mine) - counts['reuse'] - counts['run']} logged, "
+            f"{len(mine)} job(s): {len(mine) - sum(counts.values()) - len(waiting)} logged, "
             f"{counts['reuse']} reusable, {counts['run']} to run (dry run: nothing dispatched)",
             file=sys.stderr,
         )
+        if waiting:
+            print(held_text(waiting), file=sys.stderr)
         return
+    if waiting:
+        sys.exit(held_text(waiting))
     note = f" ({counts['reuse']} reused)" if counts["reuse"] else ""
     if held:
         print(f"{len(mine) - len(held)} of {len(mine)} job(s) dispatched{note}; dropped from "
@@ -2099,6 +2228,16 @@ def named_deps_problem(prov, sha, named):
     return why and f"dependencies {why} (the plan)"
 
 
+def own_deps_problem(plan, state, work, rid, sha):
+    """Why run `rid`'s dependencies are not the campaign's, as `collect` decides ("" when
+    they are): the plan's own, else the set state.json records."""
+    prov = prov_of(results_text(os.path.join(work, "artifacts", str(rid))) or "")
+    if plan.get("dependencies"):
+        return named_deps_problem(prov, sha, plan["dependencies"])
+    deps = deps_of(prov, sha)
+    return "" if deps is None else deps_problem(deps, state.get("deps", deps))
+
+
 def declared_seeds(args, text):
     """{protocol: seeds} one job had to run: from its own flags and, for what they
     leave to the harness, the ##CONFIG## line it printed; None when neither names them.
@@ -2155,6 +2294,7 @@ def cmd_collect(plan, a):
     written = skipped = 0
     rejected = []  # (label, run id, why)
     partial = set()  # the labels rejected because their run is not whole
+    lost = set()  # those whose results are gone: nothing says that they were wrong
     accepted = []  # (run id, text, dispatched): the cost samples (#467)
     for (cell, arm), labels in groups.items():
         sha, image = pin(plan, arm)
@@ -2195,6 +2335,10 @@ def cmd_collect(plan, a):
                         continue
                     if results_text(src) is None:
                         fetch(repo, rid, src)
+                except Unusable as e:  # it succeeded, but its results are gone (#603)
+                    rejected.append((label, rid, str(e)))
+                    lost.add(label)
+                    continue
                 except RuntimeError as e:
                     print(f"{label}: {e}", file=sys.stderr)
                     continue  # not ready; the cell's other runs are checked all the same
@@ -2238,7 +2382,10 @@ def cmd_collect(plan, a):
             print(f"SKIP {name}: {len(bodies)} of {len(labels)} run(s) ready", file=sys.stderr)
             if os.path.exists(os.path.join(a.out, name)) and (
                 partial & set(labels)
-                or (plan.get("dependencies") and any(r[0] in labels for r in rejected))
+                or (
+                    plan.get("dependencies")
+                    and any(r[0] in labels and r[0] not in lost for r in rejected)
+                )
             ):
                 old = os.path.join(a.out, name)  # verdicts must not read it
                 os.replace(old, old + ".rejected")
@@ -2287,11 +2434,8 @@ def cmd_collect(plan, a):
                 file=sys.stderr,
             )
         if a.redispatch:
-            # Read again: a dispatch may have logged runs since, a replacement of
-            # a rejected one included.
-            gone = {(label, rid) for label, rid, _why in rejected}
-            with log_lock(work):
-                write_log(work, {k: v for k, v in read_log(work).items() if (k, v) not in gone})
+            drop_runs(work, {(label, rid): "lost" if label in lost else "rejected"
+                             for label, rid, _why in rejected})  # fmt: skip
             print(
                 f"dropped {len(rejected)} label(s) from {work}/runs.tsv; run dispatch again",
                 file=sys.stderr,
@@ -2312,8 +2456,10 @@ def cmd_verdicts(plan, a):
     control = getattr(a, "control", None) or plan["control"]
     if control not in plan["arms"]:
         sys.exit(f"--control {control}: the plan's arms are {', '.join(plan['arms'])}")
-    if control == a.arm:
-        sys.exit(f"--arm {a.arm} is the control: no pair to read")
+    if control != plan["control"]:
+        if control == a.arm:
+            sys.exit(f"--arm {a.arm} is the control: no pair to read")
+        print(f"# control {control} (the plan's is {plan['control']})")
     pairs = sorted(
         {
             (cell, arm)
@@ -2328,8 +2474,6 @@ def cmd_verdicts(plan, a):
         got = roll(plan, load_state(work), "recorded", work)
         for tag in tags:
             print(f"# image {tag} = {got.get(tag, f'? (no digest in {work}/state.json)')}")
-    if control != plan["control"]:
-        print(f"# control {control} (the plan's is {plan['control']})")
     for cell, arm in pairs:
         base = os.path.join(a.dir, out_name(plan, cell, control))
         test = os.path.join(a.dir, out_name(plan, cell, arm))

@@ -464,7 +464,11 @@ class FakeGitHub:
         m = re.match(r"repos/[^/]+/[^/]+/actions/runs/(\d+)/artifacts$", path)
         if m:
             rid = int(m[1])
-            arts = [{"id": rid, "name": self.artifacts[rid][0]}] if rid in self.artifacts else []
+            arts = [
+                {"id": rid, "name": self.artifacts[r][0], "expired": rid in self.expired}
+                for r in self.artifacts
+                if r == rid
+            ]
             return json.dumps({"artifacts": arts})
         m = re.match(r"repos/[^/]+/[^/]+/actions/artifacts\?name=([^&]+)", path)
         if m:
@@ -657,6 +661,306 @@ def test_campaign():
                 code and "has modules" in code, "collect: refuses a cell built from other commits"
             )
     finally:
+        os.chdir(old)
+
+
+def test_resend():
+    """#603: one cell again, and a killed dispatch's run, without editing runs.tsv."""
+    old, cache = os.getcwd(), cp.CACHE
+    os.chdir(os.path.join(HERE, "..", ".."))
+    path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan, bad = cp.load_plan(path), "static-mesh-s1"
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cp.CACHE = os.path.join(d, "cache")
+            work, out = os.path.join(d, "work"), os.path.join(d, "runs")
+            fake = cp.gh = FakeGitHub(plan, failed=[bad])
+            run(["build", path, "--work", work])
+            run(["dispatch", path, "--work", work])
+            log = cp.read_log(work)
+            collect = ["collect", path, "--work", work, "--out", out]
+            code, _o, _e = run(collect)
+            check(
+                "--redispatch drops the 1 finished run(s)" in code and cp.read_log(work) == log,
+                f"collect: says how to send a failed cell again ({code})",
+            )
+            first = fake.runs[int(log[bad])]
+            first.update(status="in_progress", conclusion=None)
+            code, _o, _e = run([*collect, "--redispatch"])
+            check(
+                "is in_progress" in code and cp.read_log(work) == log,
+                "collect --redispatch: a run still running is kept",
+            )
+            first.update(status="completed", conclusion="failure")
+
+            def silent(*args, **k):
+                if "/actions/runs/" in args[0]:
+                    raise RuntimeError("HTTP 502")
+                return fake(*args, **k)
+
+            cp.gh = silent
+            code, _o, _e = run([*collect, "--redispatch"])
+            check(
+                "502" in code and cp.read_log(work) == log,
+                "collect --redispatch: no answer from GitHub drops nothing",
+            )
+            cp.gh = fake
+            code, _o, _e = run([*collect, "--redispatch"])
+            rest = {k: v for k, v in log.items() if k != bad}
+            check(
+                "dropped 1 label(s)" in code
+                and cp.read_log(work) == rest
+                and not os.path.exists(out),
+                "collect --redispatch: only the failed run is dropped",
+            )
+            fake.failed, sent = (), len(fake.dispatched)
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            now = cp.read_log(work)
+            check(
+                code is None
+                and len(fake.dispatched) == sent + 1
+                and {**now, bad: 0} == {**log, bad: 0},
+                f"dispatch: sends only that cell again ({code}, {now})",
+            )
+            code, _o, _e = run(collect)
+            check(code is None, f"collect: succeeds then ({code})")
+
+            # Killed before its line in runs.tsv, the run active, then finished.
+            shutil.rmtree(cp.CACHE)
+            shutil.rmtree(os.path.join(work, "artifacts"))
+            sent, rid = len(fake.dispatched), int(now[bad])
+            with open(os.path.join(work, "runs.tsv"), "w") as f:
+                f.writelines(f"{k}\t{v}\n" for k, v in rest.items())
+            for status in ("queued", "in_progress"):
+                fake.runs[rid].update(status=status, conclusion=None)
+                code, _o, _e = run(["dispatch", path, "--work", work])
+                check(
+                    code and f"{bad} (run {rid})" in code and len(fake.dispatched) == sent
+                    and cp.read_log(work) == rest and not cp.read_reused(work),
+                    f"dispatch: a {status} run that nothing logs is not sent twice ({code})",
+                )  # fmt: skip
+            fake.runs[rid].update(status="completed", conclusion="success")
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent
+                and cp.read_reused(work) == {bad: f"run:{rid}"},
+                f"dispatch: nor once it has finished ({code})",
+            )  # fmt: skip
+            # Of another version of the plan (another key): held while active, then not taken.
+            os.remove(os.path.join(work, "reused.tsv"))
+            shutil.rmtree(cp.CACHE, ignore_errors=True)
+            name, data = fake.artifacts[rid]
+            fake.artifacts[rid] = (name[:-4] + "0000", data)
+            fake.artifacts = {
+                r: x for r, x in fake.artifacts.items()
+                if r == rid or fake.runs[r]["display_title"] != fake.runs[rid]["display_title"]
+            }  # fmt: skip
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent + 1
+                and cp.read_log(work)[bad] != str(rid),
+                f"dispatch: a run of another version of the plan is not taken ({code})",
+            )  # fmt: skip
+    finally:
+        cp.CACHE = cache
+        os.chdir(old)
+
+
+def test_resend_guards():
+    """#612's review: what a drop may not undo, and what a held cell may not hide."""
+    old, cache = os.getcwd(), cp.CACHE
+    os.chdir(os.path.join(HERE, "..", ".."))
+    path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan = cp.load_plan(path)
+    labels = [j[0] for j in cp.jobs(plan)]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cp.CACHE = os.path.join(d, "cache")
+            work, out = os.path.join(d, "work"), os.path.join(d, "runs")
+            # A successful run without all its seeds: its artifact stays, under the cell's key.
+            fake = cp.gh = FakeGitHub(plan, partial=[labels[0]])
+            run(["build", path, "--work", work])
+            run(["dispatch", path, "--work", work])
+            log, sent = cp.read_log(work), len(fake.dispatched)
+            with open(os.path.join(work, "reused.tsv"), "w") as f:  # what it was run to replace
+                f.write(f"{labels[0]}\trun:7\n{labels[1]}\trun:8\n")
+            run(["collect", path, "--work", work, "--out", out, "--redispatch"])
+            check(
+                labels[0] not in cp.read_log(work) and cp.read_reused(work) == {labels[1]: "run:8"},
+                "collect --redispatch: a dropped cell does not fall back to an older source",
+            )
+            os.remove(os.path.join(work, "reused.tsv"))
+            fake.partial = ()
+            # An earlier collect cached it whole, before a re-run on GitHub under its id.
+            _title, inputs = cp.cell_inputs(
+                plan, cp.load_state(work), labels[0], cp.jobs(plan)[0][2]
+            )
+            cp.cache_put(inputs["key"], fake.results(inputs), f"run:{log[labels[0]]}")
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent + 1
+                and cp.read_log(work)[labels[0]] != log[labels[0]],
+                f"dispatch: the rejected run is not found by its key again ({code})",
+            )  # fmt: skip
+
+            # A label dropped after the budget and the step limit were checked.
+            sent, rid = len(fake.dispatched), cp.read_log(work)[labels[0]]
+
+            def meanwhile(*args, **k):
+                if "status=queued" in args[0] and "per_page=100" in args[0]:
+                    cp.change_plan.drop_runs(work, {(labels[0], rid): "rejected"})
+                return fake(*args, **k)
+
+            cp.gh = meanwhile
+            code, _o, err = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent
+                and f"dropped from runs.tsv meanwhile, run dispatch again: {labels[0]}" in err,
+                f"dispatch: sends no cell its guards did not check ({code}, {err})",
+            )  # fmt: skip
+
+            # The cap is reached before the held cell's turn.
+            cp.gh = fake
+            last = labels[-1]
+            fake.runs[int(log[last])].update(status="in_progress", conclusion=None)
+            os.remove(os.path.join(work, "runs.tsv"))
+            for r in fake.artifacts:
+                fake.expired.add(r)
+            shutil.rmtree(cp.CACHE, ignore_errors=True)
+            fake.active = 99
+            code, _o, err = run(["dispatch", path, "--work", work])
+            check(
+                "cap" in err and code and f"{last} (run {log[last]})" in code
+                and len(fake.dispatched) == sent,
+                f"dispatch: at the cap, a held cell further on is named, and it fails ({code})",
+            )  # fmt: skip
+    finally:
+        cp.CACHE = cache
+        os.chdir(old)
+
+
+def test_resend_reused():
+    """#612's second review: the cells that reused.tsv names, and the cache's removal."""
+    old, cache = os.getcwd(), cp.CACHE
+    os.chdir(os.path.join(HERE, "..", ".."))
+    path = "campaigns/anthocnet-aodv-smoke.toml"
+    plan = cp.load_plan(path)
+    label, _cell, args = cp.jobs(plan)[0]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cp.CACHE = os.path.join(d, "cache")
+            first, work, out = (os.path.join(d, n) for n in ("first", "work", "runs"))
+            fake = cp.gh = FakeGitHub(plan)
+            run(["build", path, "--work", first])
+            run(["dispatch", path, "--work", first])
+            run(["build", path, "--work", work])
+            run(["dispatch", path, "--work", work])
+            was, sent = cp.read_reused(work), len(fake.dispatched)
+            check(len(was) == 3 and not cp.read_log(work), f"every cell is reused ({was})")
+            source = int(was[label].removeprefix("run:"))
+
+            # Its source's artifact expires before the collect, no copy of it left here.
+            shutil.rmtree(cp.CACHE)
+            shutil.rmtree(os.path.join(work, "artifacts"))
+            fake.expired.add(source)
+            collect = ["collect", path, "--work", work, "--out", out]
+            code, _o, _e = run(collect)
+            check(
+                "--redispatch drops the 1 finished" in code and cp.read_reused(work) == was,
+                f"collect: a reused source that is gone can be dropped ({code})",
+            )
+            code, _o, _e = run([*collect, "--redispatch"])
+            rest = {k: v for k, v in was.items() if k != label}
+            check(
+                "dropped 1 label(s)" in code and cp.read_reused(work) == rest,
+                f"collect --redispatch: only that source is dropped ({code})",
+            )
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent + 1
+                and list(cp.read_log(work)) == [label],
+                f"dispatch: sends only that cell ({code})",
+            )  # fmt: skip
+            code, _o, _e = run(collect)
+            check(code is None, f"collect: succeeds then ({code})")
+
+            # --no-reuse killed before its line: the replacement is held, then taken.
+            fake.expired.clear()
+            os.remove(os.path.join(work, "runs.tsv"))
+            os.remove(os.path.join(work, "dropped.tsv"))
+            with open(os.path.join(work, "reused.tsv"), "w") as f:
+                f.writelines(f"{k}\t{v}\n" for k, v in was.items())
+            key = cp.job_key(plan, cp.load_state(work), args)
+            cp.cache_put(key, cp.source_text(work, key, was[label]), was[label])
+
+            def killed(*a, **k):
+                answer = fake(*a, **k)
+                if a[0] == "-X":
+                    raise KeyboardInterrupt
+                return answer
+
+            cp.gh = killed
+            try:
+                run(["dispatch", path, "--work", work, "--no-reuse"])
+                raise AssertionError("the dispatch was to be killed")
+            except KeyboardInterrupt:
+                pass
+            cp.gh, sent = fake, len(fake.dispatched)
+            rid = max(fake.runs)
+            check(
+                not cp.read_log(work) and cp.read_reused(work) == rest,
+                "dispatch --no-reuse: the cell it sends leaves reused.tsv, the others stay",
+            )
+            fake.runs[rid].update(status="in_progress", conclusion=None)
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code and f"{label} (run {rid})" in code and len(fake.dispatched) == sent,
+                f"dispatch: the unlogged replacement is held ({code})",
+            )
+            fake.runs[rid].update(status="completed", conclusion="success")
+            code, _o, _e = run(["dispatch", path, "--work", work])
+            check(
+                code is None and len(fake.dispatched) == sent
+                and cp.read_reused(work) == {**rest, label: f"run:{rid}"},
+                f"dispatch: then taken, not the source it replaces ({code})",
+            )  # fmt: skip
+
+            # Two commands remove the cache entry of a dropped run at once.
+            cp.change_plan.drop_runs(work, {(label, str(rid)): "rejected"})
+            rmtree = shutil.rmtree
+
+            def twice(p, *a, **k):
+                rmtree(p)
+                return rmtree(p, *a, **k)
+
+            shutil.rmtree = twice
+            try:
+                code, _o, err = run(["plan", path, "--work", work])
+            finally:
+                shutil.rmtree = rmtree
+            check(
+                code is None and not os.path.exists(os.path.join(cp.CACHE, key)),
+                f"plan: a cache entry removed meanwhile is a miss ({code})",
+            )
+
+            # A replaced benchmarks cell is not found there again; its file's others are.
+            fake.expired.update(fake.artifacts)
+            path_b, find = "benchmarks:/b/cells/x.txt", cp.benchmarks_cell
+            cp.change_plan.drop_runs(work, {(label, cp.dropped_id(path_b, key)): "replaced"})
+            cp.benchmarks_cell = lambda _root, _key: (path_b, "text")
+            try:
+                found = [
+                    cp.find_reuse(plan, {}, work, label, args, k, "/b", verify=False)
+                    for k in (key, "f" * 64)
+                ]
+            finally:
+                cp.benchmarks_cell = find
+            check(
+                found == [None, (path_b, "text")],
+                f"dropped.tsv names a benchmarks source by the cell's key ({found})",
+            )
+    finally:
+        cp.CACHE = cache
         os.chdir(old)
 
 
@@ -1741,6 +2045,9 @@ if __name__ == "__main__":
         test_plan_and_inputs()
         test_stage()
         test_campaign()
+        test_resend()
+        test_resend_guards()
+        test_resend_reused()
         test_build_inline()
         test_recover()
         test_pinned_base()
