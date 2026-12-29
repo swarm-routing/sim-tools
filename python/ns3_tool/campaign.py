@@ -90,7 +90,10 @@ running and not logged, the next `dispatch` holds that cell back, sends the
 others, and ends with an error that names the run. Once it has finished,
 `dispatch` finds it by its key, as any reuse, or sends the cell; `--no-reuse`
 always sends it. A cell in reused.tsv leaves it when `--no-reuse` sends it, so
-that a killed one's replacement is held, then taken, in the same way.
+that a killed one's replacement is held, then taken, in the same way. The same
+holds for a run whose id GitHub's answer did not give (#619). Both need GitHub's
+run list to show the run: it can lag by minutes, and a `dispatch` run again
+before that sends the cell twice.
 
 Plan (TOML, committed under campaigns/ before the campaign runs: it is the
 pre-registration, copied into the run directory):
@@ -627,10 +630,10 @@ def cell_command(plan, state, args):
 
 
 def dispatch_run(workflow, ref, inputs, title):
-    """Dispatch and return the new run's id, found by its run-name `title`."""
+    """Dispatch and return the new run's id: GitHub's answer, else by its run-name `title`."""
     before = runs_titled(workflow, title)
-    body = {"ref": ref, "inputs": inputs}
-    gh(
+    body = {"ref": ref, "inputs": inputs, "return_run_details": True}
+    out = gh(
         "-X",
         "POST",
         f"repos/{REPO}/actions/workflows/{workflow}/dispatches",
@@ -638,7 +641,9 @@ def dispatch_run(workflow, ref, inputs, title):
         "-",
         stdin=json.dumps(body),
     )
-    for _ in range(30):  # the dispatch API returns no run id
+    if rid := json.loads(out or "{}").get("workflow_run_id"):
+        return rid
+    for _ in range(30):  # an answer without the id
         new = runs_titled(workflow, title) - before
         if new:
             return max(new)
@@ -1396,6 +1401,7 @@ def cmd_dispatch(plan, a):
     save_state(work, state)
     cap = a.cap or plan["cap"]
     checked = False
+    fresh = set()  # this call's runs that GitHub's list may not show yet
     active = active_titled()
     now = read_log(work)  # after it: a parallel dispatch's run is in one of them
     # What a parallel `collect --redispatch` dropped since is in neither estimate
@@ -1427,7 +1433,10 @@ def cmd_dispatch(plan, a):
                 reused[label] = hit[0]
                 print(f"{label}\treused {hit[0]}")
                 continue
-        while active_runs() >= cap:
+        while True:
+            late = change_plan.lagging(fresh, active_titled(), run_state) if fresh else 0
+            if late + active_runs() < cap:
+                break
             if not a.wait:
                 print(
                     f"cap {cap} reached; {len(read_log(work))} of {len(jobs(plan))} "
@@ -1453,6 +1462,7 @@ def cmd_dispatch(plan, a):
             change_plan.drop_runs(work, {(label, source): "replaced"})
             forget_reused(work, {label})
         rid = dispatch_run(CELL_WORKFLOW, state.get("ref", "main"), inputs, title)
+        fresh.add(rid)
         change_plan.append_log(work, label, rid)
         print(f"{label}\t{rid}")
     if waiting:
