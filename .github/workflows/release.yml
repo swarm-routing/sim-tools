@@ -68,7 +68,7 @@ jobs:
     permissions: {}
     steps:
       - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         timeout-minutes: 2
         with:
           egress-policy: audit
@@ -131,7 +131,7 @@ jobs:
       VER: ${{ needs.release.outputs.version }}
     steps:
       - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         timeout-minutes: 2
         with:
           egress-policy: audit
@@ -171,7 +171,7 @@ jobs:
       id-token: write   # the trusted-publishing token exchange
     steps:
       - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         timeout-minutes: 2
         with:
           egress-policy: audit
@@ -227,7 +227,7 @@ jobs:
     permissions: {}
     steps:
       - name: Harden the runner (audit egress)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         timeout-minutes: 2
         with:
           egress-policy: audit
